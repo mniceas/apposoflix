@@ -1,0 +1,79 @@
+# Flatpak do ApposoFlix.
+# Construir e instalar (usuário):
+#   flatpak-builder --user --install --force-clean build-flatpak packaging/io.github.mniceas.ApposoFlix.yml
+# Gerar um arquivo .flatpak para outras máquinas: ver tools/empacotar.sh
+app-id: io.github.mniceas.ApposoFlix
+runtime: org.kde.Platform
+runtime-version: '6.11'
+sdk: org.kde.Sdk
+base: io.qt.PySide.BaseApp
+base-version: '6.11'
+command: apposoflix
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri                 # compressão AV1 pela placa de vídeo (VAAPI)
+  - --filesystem=home
+  - --filesystem=/mnt            # SSDs e HDs montados (ex.: o do Jellyfin)
+  - --filesystem=/media
+  - --filesystem=/run/media
+cleanup-commands:
+  - /app/cleanup-BaseApp.sh
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/doc
+  - /share/man
+  - '*.a'
+modules:
+  - name: svt-av1
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_APPS=OFF
+      - -DBUILD_TESTING=OFF
+      - -DBUILD_SHARED_LIBS=ON
+    sources:
+      - type: git
+        url: https://gitlab.com/AOMediaCodec/SVT-AV1.git
+        tag: v3.1.2
+        commit: b33dcc56cc64fcb3b3569094af8ab1d0d81ab4c1
+
+  # ffmpeg próprio: o do runtime não traz os programas ffmpeg/ffprobe nem o SVT-AV1
+  - name: ffmpeg
+    config-opts:
+      - --enable-gpl
+      - --enable-shared
+      - --disable-static
+      - --disable-doc
+      - --disable-ffplay
+      - --enable-libsvtav1
+      - --enable-vaapi
+      - --enable-libdav1d
+    cleanup:
+      - /share/ffmpeg/examples
+    sources:
+      - type: git
+        url: https://git.ffmpeg.org/ffmpeg.git
+        tag: n9.0.3
+        commit: 76c070aa057b590b75343e848f8b98b03c496572
+
+  - name: apposoflix
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/share/apposoflix
+      - cp -r apposoflix /app/share/apposoflix/
+      - install -Dm755 packaging/apposoflix.sh /app/bin/apposoflix
+      - install -Dm644 data/io.github.mniceas.ApposoFlix.desktop -t /app/share/applications
+      - install -Dm644 icons/apposoflix.svg /app/share/icons/hicolor/scalable/apps/io.github.mniceas.ApposoFlix.svg
+      - install -Dm644 icons/png/48x48/apposoflix.png /app/share/icons/hicolor/48x48/apps/io.github.mniceas.ApposoFlix.png
+      - install -Dm644 icons/png/128x128/apposoflix.png /app/share/icons/hicolor/128x128/apps/io.github.mniceas.ApposoFlix.png
+      - install -Dm644 icons/png/256x256/apposoflix.png /app/share/icons/hicolor/256x256/apps/io.github.mniceas.ApposoFlix.png
+      - install -Dm644 icons/png/512x512/apposoflix.png /app/share/icons/hicolor/512x512/apps/io.github.mniceas.ApposoFlix.png
+      - install -Dm644 data/io.github.mniceas.ApposoFlix.metainfo.xml -t /app/share/metainfo
+    sources:
+      - type: dir
+        path: ..
+        skip: [.flatpak-builder, dist, build, .git]

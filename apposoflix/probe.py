@@ -1,0 +1,94 @@
+"""Lê as faixas de um arquivo de mídia com o ffprobe."""
+from __future__ import annotations
+
+import json
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# Legendas de imagem (não viram texto: não entram em MP4)
+IMAGE_SUB_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
+# Áudios que o MP4 não aceita bem (TrueHD só com -strict, alguns DTS…): avisar e sugerir MKV
+MP4_BAD_AUDIO = {"truehd", "mlp", "pcm_s16be", "pcm_s24be", "pcm_bluray", "pcm_dvd", "vorbis", "wmav2", "cook", "ra_144"}
+
+
+@dataclass
+class Stream:
+    index: int            # índice absoluto no arquivo (para o -map 0:N)
+    kind: str             # video | audio | subtitle | attachment | data
+    codec: str
+    language: str = "und"
+    title: str = ""
+    default: bool = False
+    forced: bool = False
+    channels: int = 0
+    attached_pic: bool = False  # capa (mjpeg/png) marcada como vídeo
+
+    def describe(self) -> str:
+        parts = [self.language if self.language != "und" else "?", self.codec]
+        if self.channels:
+            parts.append({1: "mono", 2: "estéreo", 6: "5.1", 8: "7.1"}.get(self.channels, f"{self.channels} canais"))
+        if self.title:
+            parts.append(f"“{self.title}”")
+        return " · ".join(parts)
+
+
+@dataclass
+class MediaInfo:
+    path: Path
+    duration: float = 0.0          # segundos
+    size: int = 0
+    format_name: str = ""
+    streams: list[Stream] = field(default_factory=list)
+
+    def of(self, kind: str) -> list[Stream]:
+        return [s for s in self.streams if s.kind == kind]
+
+    @property
+    def videos(self):
+        return [s for s in self.of("video") if not s.attached_pic]
+
+    @property
+    def audios(self):
+        return self.of("audio")
+
+    @property
+    def subtitles(self):
+        return self.of("subtitle")
+
+    @property
+    def attachments(self):
+        return self.of("attachment")
+
+
+class ProbeError(RuntimeError):
+    pass
+
+
+def probe(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
+    path = Path(path)
+    cmd = [ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=True).stdout
+    except FileNotFoundError as e:
+        raise ProbeError("ffprobe não encontrado (instale o ffmpeg)") from e
+    except subprocess.CalledProcessError as e:
+        raise ProbeError(f"não deu para ler {path.name}: {e.stderr.strip()[:200]}") from e
+    data = json.loads(out or "{}")
+    fmt = data.get("format", {})
+    info = MediaInfo(path, float(fmt.get("duration") or 0), int(fmt.get("size") or 0), fmt.get("format_name", ""))
+    for s in data.get("streams", []):
+        tags = {k.lower(): v for k, v in (s.get("tags") or {}).items()}
+        disp = s.get("disposition") or {}
+        info.streams.append(Stream(
+            index=int(s["index"]),
+            kind=s.get("codec_type", "data"),
+            codec=s.get("codec_name") or tags.get("mimetype", "?"),
+            language=tags.get("language", "und") or "und",
+            title=tags.get("title", "") or tags.get("filename", ""),
+            default=bool(disp.get("default")),
+            forced=bool(disp.get("forced")),
+            channels=int(s.get("channels") or 0),
+            attached_pic=bool(disp.get("attached_pic")),
+        ))
+    return info

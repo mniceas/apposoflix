@@ -1,0 +1,59 @@
+Name:           apposoflix
+Version:        0.1.0
+Release:        1%{?dist}
+Summary:        Batch subtitle and audio track muxer for MKV/MP4
+License:        MIT
+URL:            https://github.com/mniceas/apposoflix
+Source0:        %{name}-%{version}.tar.gz
+BuildArch:      noarch
+
+BuildRequires:  python3-devel
+BuildRequires:  pyproject-rpm-macros
+BuildRequires:  desktop-file-utils
+Requires:       python3-pyside6
+# ffmpeg completo (RPM Fusion) ou ffmpeg-free (Fedora); ambos trazem ffmpeg e ffprobe
+Requires:       /usr/bin/ffmpeg
+Requires:       /usr/bin/ffprobe
+Recommends:     glib2
+
+%description
+Drop a season folder: ApposoFlix matches each subtitle to its episode by number,
+sets language/default/forced flags for all episodes at once, lets you choose
+which audio tracks to keep and writes MKV or MP4 without re-encoding the audio.
+
+%prep
+%autosetup
+
+%generate_buildrequires
+%pyproject_buildrequires
+
+%build
+%pyproject_wheel
+
+%install
+%pyproject_install
+%pyproject_save_files apposoflix
+install -Dm644 data/io.github.mniceas.ApposoFlix.desktop %{buildroot}%{_datadir}/applications/io.github.mniceas.ApposoFlix.desktop
+install -Dm644 icons/apposoflix.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/io.github.mniceas.ApposoFlix.svg
+install -Dm644 icons/png/48x48/apposoflix.png %{buildroot}%{_datadir}/icons/hicolor/48x48/apps/io.github.mniceas.ApposoFlix.png
+install -Dm644 icons/png/128x128/apposoflix.png %{buildroot}%{_datadir}/icons/hicolor/128x128/apps/io.github.mniceas.ApposoFlix.png
+install -Dm644 icons/png/256x256/apposoflix.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/io.github.mniceas.ApposoFlix.png
+install -Dm644 icons/png/512x512/apposoflix.png %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/io.github.mniceas.ApposoFlix.png
+install -Dm644 data/io.github.mniceas.ApposoFlix.metainfo.xml %{buildroot}%{_metainfodir}/io.github.mniceas.ApposoFlix.metainfo.xml
+
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.ApposoFlix.desktop
+%{py3_test_envvars} %{python3} -m unittest discover -s tests -t . -k naming
+
+%files -f %{pyproject_files}
+%license LICENSE
+%doc README.md
+%{_bindir}/apposoflix
+%{_datadir}/applications/io.github.mniceas.ApposoFlix.desktop
+%{_datadir}/icons/hicolor/scalable/apps/io.github.mniceas.ApposoFlix.svg
+%{_datadir}/icons/hicolor/*/apps/io.github.mniceas.ApposoFlix.png
+%{_metainfodir}/io.github.mniceas.ApposoFlix.metainfo.xml
+
+%changelog
+* Thu Dec 17 2026 Matheus Nicéas - 0.1.0-1
+- Primeira versão

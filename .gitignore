@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+
+# notas locais
+CLAUDE.md
+
+# saídas de teste e pacotes
+/build/
+/dist/
+/.flatpak-builder/
+tests/_media/
+/build-flatpak/
+/repo/
+
+# pacote de ícones original (os arquivos já estão soltos em icons/)
+icons/*.zip

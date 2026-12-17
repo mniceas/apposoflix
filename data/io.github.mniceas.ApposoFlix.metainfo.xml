@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.mniceas.ApposoFlix</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>ApposoFlix</name>
+  <summary>Add subtitles and pick audio tracks for a whole season at once</summary>
+  <summary xml:lang="pt-BR">Junte legendas e escolha áudios de uma temporada inteira de uma vez</summary>
+  <description>
+    <p>Drop a season folder: ApposoFlix matches each subtitle to its episode by number (even when
+    the names are different), lets you set language, default and forced flags once for all
+    episodes, choose which audio tracks (dubs) to keep, and writes MKV or MP4 without re-encoding
+    the audio. Optionally compresses the video to AV1 to save space.</p>
+    <p xml:lang="pt-BR">Arraste a pasta da temporada: o ApposoFlix casa cada legenda com o episódio
+    pelo número (mesmo com nomes diferentes), deixa definir idioma, padrão e forçada uma vez para
+    todos, escolher quais áudios (dublagens) manter e gera MKV ou MP4 sem recomprimir o áudio.
+    Opcionalmente comprime o vídeo em AV1 para ocupar menos espaço.</p>
+  </description>
+  <launchable type="desktop-id">io.github.mniceas.ApposoFlix.desktop</launchable>
+  <url type="homepage">https://github.com/mniceas/apposoflix</url>
+  <developer id="io.github.mniceas"><name>Matheus Nicéas</name></developer>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="0.1.0" date="2026-12-17"/></releases>
+</component>
