@@ -62,7 +62,8 @@ class PairTest(unittest.TestCase):
 
     def test_ignora_lixeira_temporarios_e_saidas(self):
         self.make("Show/Show - 01.mkv", "Show/Show - 01 [ApposoFlix].mkv",
-                  "Show/Show - 01.apposoflix-tmp.mkv", "$RECYCLE.BIN/x - 01.mkv", "Show/.oculto - 01.mkv")
+                  "Show/Show - 01.apposoflix-tmp.mkv", "$RECYCLE.BIN/x - 01.mkv", "Show/.oculto - 01.mkv",
+                  "Show/Show-apposoflix/Show S01E01.mkv")
         got, _ = self.result()
         self.assertEqual(list(got), ["Show/Show - 01.mkv"])
 

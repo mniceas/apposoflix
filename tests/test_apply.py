@@ -47,6 +47,16 @@ class ApplyTest(unittest.TestCase):
         self.assertFalse(next(t for t in alvo if t.external and t.language == "eng").keep)
         self.assertTrue(next(t for t in alvo if t.external and t.language == "pt-br").keep)
 
+    def test_copia_ordem_e_sincronia(self):
+        modelo = episode(1, ["cyber.s01e{n:02d}.pt-BR.srt"])
+        modelo[2], modelo[3] = modelo[3], modelo[2]       # legenda nova antes da embutida
+        modelo[2].offset = -0.8
+        modelo[0], modelo[1] = modelo[1], modelo[0]       # 2º áudio primeiro
+        alvo = episode(2, ["cyber.s01e{n:02d}.pt-BR.srt"])
+        apply_to(modelo, alvo)
+        self.assertEqual([(t.stream, t.external) for t in alvo], [(2, False), (1, False), (None, True), (3, False)])
+        self.assertEqual(alvo[2].offset, -0.8)
+
     def test_so_um_padrao(self):
         modelo = episode(1, ["cyber.s01e{n:02d}.pt-BR.srt"])
         alvo = episode(2)  # sem a legenda externa: a embutida continua padrão

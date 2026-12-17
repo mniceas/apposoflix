@@ -90,7 +90,7 @@ class MuxTest(unittest.TestCase):
         tracks[1].keep = False            # tira o áudio japonês
         tracks[0].default = True          # português padrão
         tracks[2].title = "Inglês (original)"  # renomeia a legenda que já estava no vídeo
-        plan = build(info, tracks, Options(container="mkv", output_dir=self.tmp / "out"))
+        plan = build(info, tracks, Options(container="mkv", output_mode="custom", output_dir=self.tmp / "out"))
         self.assertTrue(plan.ok, plan.errors)
         final = run(plan)
         self.assertEqual(final.name, "Show - 05 [BD-1080p].mkv")
@@ -112,14 +112,14 @@ class MuxTest(unittest.TestCase):
     def test_tirar_legenda_que_ja_estava_no_video(self):
         info, tracks = self.tracks()
         tracks[2].keep = False
-        final = run(build(info, tracks, Options(container="mkv", output_dir=self.tmp / "out-sem")))
+        final = run(build(info, tracks, Options(container="mkv", output_mode="custom", output_dir=self.tmp / "out-sem")))
         subs = [s for s in ffprobe_streams(final) if s["codec_type"] == "subtitle"]
         self.assertEqual(len(subs), 3)
         self.assertNotIn("Embedded", "".join(self.sub_text(final, n) for n in range(3)))
 
     def test_mp4(self):
         info, tracks = self.tracks()
-        plan = build(info, tracks, Options(container="mp4", output_dir=self.tmp / "out-mp4"))
+        plan = build(info, tracks, Options(container="mp4", output_mode="custom", output_dir=self.tmp / "out-mp4"))
         self.assertTrue(plan.ok, plan.errors)
         self.assertTrue(any("ASS perde" in w for w in plan.warnings))
         final = run(plan)
@@ -133,6 +133,17 @@ class MuxTest(unittest.TestCase):
         self.assertEqual((pt["tags"]["language"], pt["disposition"]["default"]), ("por", 1))
         self.assertEqual(pt["tags"].get("handler_name"), "Português (Brasil)")
         self.assertIn("Ação! Você está aí?", self.sub_text(final, 3))
+
+    def test_atrasar_legenda(self):
+        info, tracks = self.tracks()
+        pt = next(t for t in tracks if t.external and t.language == "pt-br" and not t.forced)
+        emb = tracks[2]
+        pt.offset, emb.offset = 1.5, -0.25
+        final = run(build(info, tracks, Options(container="mkv", output_mode="custom", output_dir=self.tmp / "out-sync")))
+        self.assertIn("00:00:02,000 --> 00:00:03,000", self.sub_text(final, 3))   # 0,5 → 2,0
+        self.assertIn("00:00:00,000 --> 00:00:00,750", self.sub_text(final, 0))   # 0–1 → 0–0,75
+        streams = ffprobe_streams(final)
+        self.assertLess(float(streams[0].get("start_time", 0)), 0.05, "o vídeo não pode ser empurrado")
 
     def test_sem_audio_nao_deixa(self):
         info, tracks = self.tracks()
@@ -150,7 +161,7 @@ class MuxTest(unittest.TestCase):
             info, tracks = self.tracks()
             subs = [t for t in tracks if t.external]
             plan = build(info, tracks,
-                         Options(container="mp4", output_dir=self.tmp / "out-lixo", trash_subtitles=True))
+                         Options(container="mp4", output_mode="custom", output_dir=self.tmp / "out-lixo", trash_subtitles=True))
             run(plan)
         finally:
             runner.trash = original
@@ -164,7 +175,7 @@ class MuxTest(unittest.TestCase):
         runner.trash = lixeira.append
         try:
             plan = build(*self.tracks(),
-                         Options(container="mkv", output_dir=self.tmp / "out-falha", trash_subtitles=True))
+                         Options(container="mkv", output_mode="custom", output_dir=self.tmp / "out-falha", trash_subtitles=True))
             plan.args[plan.args.index("-c:a") + 1] = "codec_que_nao_existe"
             with self.assertRaises(RuntimeError):
                 run(plan)

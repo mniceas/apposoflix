@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Callable
 
 from .plan import Plan
+from .subshift import shift_file
 
 
 class Cancelled(Exception):
@@ -31,6 +32,32 @@ def run(plan: Plan, replace_original: bool | None = None,
     if not plan.ok:
         raise RuntimeError("; ".join(plan.errors))
     plan.temp_output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _prepare(plan)
+        return _mux(plan, replace_original, progress, should_stop)
+    finally:
+        if plan.workdir:
+            shutil.rmtree(plan.workdir, ignore_errors=True)
+
+
+def _prepare(plan: Plan) -> None:
+    """Legendas com tempo ajustado: extrai do vídeo (se preciso) e desloca, numa pasta temporária."""
+    if not plan.prepare:
+        return
+    plan.workdir.mkdir(parents=True, exist_ok=True)
+    for step in plan.prepare:
+        if step[0] == "extract":
+            _, video, stream, dst = step
+            r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(video), "-map", f"0:{stream}",
+                                str(dst)], capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"não deu para extrair a legenda do vídeo: {r.stderr.strip()[-200:]}")
+        else:
+            _, src, dst, offset = step
+            shift_file(Path(src), Path(dst), offset)
+
+
+def _mux(plan: Plan, replace_original: bool, progress, should_stop) -> Path:
     duration_us = plan.source.duration * 1_000_000
     with subprocess.Popen(plan.args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
         try:

@@ -31,7 +31,9 @@ TEMP_MARK = ".apposoflix-tmp"
 def _walk(root: Path):
     """Arquivos de uma pasta e de todas as subpastas, sem seguir links e ignorando o que não abre."""
     for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: None):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d.lower() not in SKIP_DIRS)
+        # pula também as pastas de saída do próprio app ("S1-apposoflix", "Filme-apposoflix")
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d.lower() not in SKIP_DIRS
+                             and "apposoflix" not in d.lower())
         for name in sorted(filenames):
             if not name.startswith("."):
                 yield Path(dirpath) / name

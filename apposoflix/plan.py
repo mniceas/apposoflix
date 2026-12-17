@@ -8,7 +8,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .naming import LANGUAGES, SubTags
+import os
+import re
+import shutil
+import tempfile
+import uuid
+
+from .naming import LANGUAGES, EpisodeKey, SubTags, guess_language, series_name
 from .probe import IMAGE_SUB_CODECS, MP4_BAD_AUDIO, MediaInfo
 
 TEMP_TAG = ".apposoflix-tmp"
@@ -55,6 +61,7 @@ class Track:
     default: bool = False
     forced: bool = False
     sdh: bool = False
+    offset: float = 0.0            # segundos: + atrasa a legenda, − adianta
     orig_title: str = ""           # nome que a faixa tinha no arquivo
     # Como a faixa foi reconhecida (para copiar a configuração de um episódio para os outros)
     origin: tuple = ()
@@ -91,7 +98,13 @@ class Track:
 
 
 def external_track(path: Path, tags: SubTags, origin: bool = True) -> Track:
-    return Track("subtitle", path=path, codec=path.suffix.lower().lstrip("."), language=tags.language,
+    language = tags.language
+    if language == "und":   # nome não diz o idioma: tenta pelo texto
+        try:
+            language = guess_language(path) or "und"
+        except OSError:
+            pass
+    return Track("subtitle", path=path, codec=path.suffix.lower().lstrip("."), language=language,
                  forced=tags.forced, sdh=tags.sdh,
                  origin=("file", tags.language, tags.forced, tags.sdh, path.suffix.lower()) if origin else ())
 
@@ -132,8 +145,12 @@ class Options:
     video: str = "copy"                     # copy | av1
     av1_encoder: str = "libsvtav1"          # libsvtav1 (CPU, menor e melhor) | av1_vaapi (GPU, ~10x mais rápida)
     av1_preset: str = "balanced"            # high | balanced | compact (ver AV1_PRESETS)
-    output_dir: Path | None = None          # None = mesma pasta do vídeo
-    name_template: str = "{name}"           # {name} = nome do vídeo sem extensão
+    output_mode: str = "same"               # same (pasta do vídeo) | subfolder (pasta nova lá dentro) | custom
+    output_dir: Path | None = None          # para custom
+    source_root: Path | None = None         # custom: recria as subpastas a partir daqui (S1/, S2/…)
+    subfolder_template: str = "{pasta}-apposoflix"
+    name_template: str = "{name}"           # {name} vídeo sem extensão · {serie} · {ep} (S01E05)
+    title_mode: str = "keep"                # título interno do arquivo: keep | name (nome do arquivo) | clear
     replace_original: bool = False          # manda o original para a lixeira no fim
     trash_subtitles: bool = False           # manda as legendas embutidas para a lixeira no fim
     vaapi_device: str = "/dev/dri/renderD128"
@@ -150,6 +167,9 @@ class Plan:
     used_subtitles: list[Path] = field(default_factory=list)  # arquivos de legenda que entraram no vídeo
     replace_original: bool = False
     trash_subtitles: bool = False
+    # Passos antes do ffmpeg principal (legendas com tempo ajustado), numa pasta temporária
+    workdir: Path | None = None
+    prepare: list[tuple] = field(default_factory=list)   # ("extract", vídeo, índice, destino) | ("shift", origem, destino, s)
 
     @property
     def ok(self) -> bool:
@@ -168,18 +188,74 @@ def detect_charset(path: Path) -> str:
         return "CP1252"
 
 
-def output_path(info: MediaInfo, opt: Options) -> Path:
-    folder = opt.output_dir or info.path.parent
-    name = opt.name_template.format(name=info.path.stem).strip() or info.path.stem
+TEMPLATE_FIELDS = ("name", "serie", "ep", "pasta")
+
+
+def _fill(template: str, src: Path, key: EpisodeKey | None) -> str:
+    """Preenche {name}, {serie}, {ep}, {pasta}. Sem episódio reconhecido, {ep} some (filmes)."""
+    values = {"name": src.stem, "serie": series_name(src), "pasta": src.parent.name,
+              "ep": f"S{key.season if key.season is not None else 1:02d}E{key.episode:02d}" if key else ""}
+    if not key and "{ep}" in template:
+        return src.stem  # sem número de episódio o padrão "série + episódio" não faz sentido
+    text = template.format(**values)
+    text = re.sub(r"[/\\:*?\"<>|]+", " ", text)   # caracteres que o NTFS/Windows não aceitam
+    return re.sub(r"\s+", " ", text).strip(" .") or src.stem
+
+
+def output_path(info: MediaInfo, opt: Options, key: EpisodeKey | None = None) -> Path:
+    src = info.path
+    if opt.output_mode == "subfolder":
+        folder = src.parent / _fill(opt.subfolder_template, src, key)
+    elif opt.output_mode == "custom" and opt.output_dir:
+        folder = opt.output_dir
+        if opt.source_root:
+            try:
+                folder = folder / src.parent.relative_to(opt.source_root)
+            except ValueError:
+                pass
+    else:
+        folder = src.parent
+    name = _fill(opt.name_template, src, key)
     out = folder / f"{name}.{opt.container}"
-    if out == info.path and not opt.replace_original:
+    if out == src and not opt.replace_original:
         out = folder / f"{name} [ApposoFlix].{opt.container}"
     return out
 
 
-def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffmpeg") -> Plan:
+def estimate_size(plan: "Plan", opt: Options) -> int:
+    """Tamanho aproximado do arquivo novo (para checar o espaço livre antes)."""
+    size = plan.source.size or plan.source.path.stat().st_size
+    if opt.video == "av1":
+        size = int(size * 0.35)   # AV1 fica bem menor; margem folgada
+    size += sum(p.stat().st_size for p in plan.used_subtitles if p.exists())
+    return size
+
+
+def space_problems(plans: list["Plan"], opt: Options, margin: int = 2 * 1024**3) -> list[str]:
+    """Agrupa as saídas por disco e diz onde não cabe (com 2 GB de folga)."""
+    need: dict[int, list] = {}
+    for p in plans:
+        folder = p.output.parent
+        probe_dir = next((d for d in (folder, *folder.parents) if d.exists()), Path("/"))
+        dev = os.stat(probe_dir).st_dev
+        entry = need.setdefault(dev, [probe_dir, 0])
+        entry[1] += estimate_size(p, opt)
+    out = []
+    for probe_dir, total in need.values():
+        free = shutil.disk_usage(probe_dir).free
+        if total + margin > free:
+            out.append(f"{probe_dir}: precisa de ~{total / 1024**3:.1f} GB e tem {free / 1024**3:.1f} GB livres")
+    return out
+
+
+TEXT_SUB_CODECS = {"subrip": ".srt", "srt": ".srt", "ass": ".ass", "ssa": ".ass", "webvtt": ".srt", "mov_text": ".srt",
+                   "text": ".srt"}
+
+
+def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffmpeg",
+          key: EpisodeKey | None = None) -> Plan:
     mp4 = opt.container == "mp4"
-    out = output_path(info, opt)
+    out = output_path(info, opt, key)
     temp = out.with_name(out.stem + TEMP_TAG + out.suffix)
     plan = Plan(info, out, temp, [], replace_original=opt.replace_original, trash_subtitles=opt.trash_subtitles)
     w, err = plan.warnings, plan.errors
@@ -191,6 +267,12 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
 
     audios, subs = [], []   # (Track, origem para o -map)
     next_input = 1
+    shifted_ext: dict[int, str] = {}   # id(track) → extensão do arquivo de legenda já ajustado
+
+    def workfile(name: str) -> Path:
+        if plan.workdir is None:
+            plan.workdir = Path(tempfile.gettempdir()) / f"apposoflix-{uuid.uuid4().hex[:12]}"
+        return plan.workdir / name
     for t in tracks:
         if not t.keep:
             continue
@@ -204,12 +286,39 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
             if not t.path.exists():
                 err.append(f"a legenda {t.path.name} não existe mais")
                 continue
-            if not t.image:
-                args += ["-sub_charenc", detect_charset(t.path)]
-            args += ["-i", str(t.path)]
+            if t.offset and not t.image:
+                dst = workfile(f"{len(plan.prepare)}{t.path.suffix.lower()}")
+                plan.prepare.append(("shift", t.path, dst, t.offset))
+                shifted_ext[id(t)] = t.path.suffix.lower()
+                args += ["-sub_charenc", "UTF-8", "-i", str(dst)]
+            elif t.offset and t.offset < 0:
+                err.append(f"não dá para adiantar a legenda de imagem {t.path.name} (só atrasar)")
+                continue
+            else:
+                if not t.image:
+                    args += ["-sub_charenc", detect_charset(t.path)]
+                if t.offset:
+                    args += ["-itsoffset", f"{t.offset:.3f}"]
+                args += ["-i", str(t.path)]
             src = f"{next_input}:0"
             next_input += 1
             plan.used_subtitles.append(t.path)
+        elif t.offset and t.kind == "subtitle":
+            if t.codec in TEXT_SUB_CODECS:
+                # legenda do vídeo fora de sincronia: extrai como texto, ajusta e põe de volta
+                ext = TEXT_SUB_CODECS[t.codec]
+                raw, dst = workfile(f"{len(plan.prepare)}-orig{ext}"), workfile(f"{len(plan.prepare)}{ext}")
+                plan.prepare += [("extract", info.path, t.stream, raw), ("shift", raw, dst, t.offset)]
+                shifted_ext[id(t)] = ext
+                args += ["-sub_charenc", "UTF-8", "-i", str(dst)]
+                src = f"{next_input}:0"
+            elif t.offset > 0:
+                args += ["-itsoffset", f"{t.offset:.3f}", "-i", str(info.path)]
+                src = f"{next_input}:{t.stream}"
+            else:
+                err.append(f"não dá para adiantar a legenda de imagem {name} (só atrasar)")
+                continue
+            next_input += 1
         else:
             src = f"0:{t.stream}"
         (audios if t.kind == "audio" else subs).append((t, src))
@@ -256,9 +365,13 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
     for letter, items in (("a", audios), ("s", subs)):
         for n, (t, _) in enumerate(items):
             if letter == "s":
-                ext = t.path.suffix.lower() if t.external else ""
-                codec = "mov_text" if mp4 else ("copy" if (not t.external or t.image)
-                                                else "ass" if ext in (".ass", ".ssa") else "srt")
+                ext = shifted_ext.get(id(t)) or (t.path.suffix.lower() if t.external else "")
+                if mp4:
+                    codec = "mov_text"
+                elif t.image or not ext:
+                    codec = "copy"          # imagem, ou faixa do vídeo sem ajuste de tempo
+                else:
+                    codec = "ass" if ext in (".ass", ".ssa") else "srt"
                 args += [f"-c:s:{n}", codec]
             title = t.final_title()
             args += [f"-metadata:s:{letter}:{n}", f"language={language_code(t.language)}",
@@ -269,6 +382,12 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
             disp = "+".join(x for x, on in flags if on)
             args += [f"-disposition:{letter}:{n}", disp or "0"]
 
+    if opt.title_mode == "name":
+        args += ["-metadata", f"title={out.stem}"]
+    elif opt.title_mode == "clear":
+        args += ["-metadata", "title="]
+    if opt.title_mode != "keep" and videos:
+        args += ["-metadata:s:v:0", "title="]   # títulos de release no vídeo ("[Grupo] … Episode 003")
     if mp4:
         args += ["-movflags", "+faststart"]
     args += ["-f", "matroska" if not mp4 else "mp4", str(temp)]
@@ -301,7 +420,7 @@ def apply_to(source: list[Track], target: list[Track]) -> tuple[int, int]:
             continue
         for t in matches:
             touched.add(id(t))
-            t.keep, t.language, t.forced, t.sdh = s.keep, s.language, s.forced, s.sdh
+            t.keep, t.language, t.forced, t.sdh, t.offset = s.keep, s.language, s.forced, s.sdh, s.offset
             if copy_default[s.kind]:
                 t.default = s.default
             if s.external:
@@ -309,6 +428,10 @@ def apply_to(source: list[Track], target: list[Track]) -> tuple[int, int]:
             elif s.title != s.orig_title:
                 t.title = s.title            # só se o nome foi mudado no episódio modelo
             done += 1
+    # Mesma ordem do modelo (as faixas sem correspondente ficam depois, na ordem em que estavam)
+    rank = {s.origin: i for i, s in enumerate(source) if s.origin}
+    order = {id(t): (rank.get(t.origin, len(source)), i) for i, t in enumerate(target)}
+    target.sort(key=lambda t: order[id(t)])
     # No máximo um áudio e uma legenda padrão: vale a escolha copiada do modelo
     for kind in ("audio", "subtitle"):
         defaults = [t for t in target if t.kind == kind and t.default]

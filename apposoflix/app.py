@@ -1,23 +1,26 @@
 """Interface do ApposoFlix (PySide6)."""
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSettings, Qt, QThread, Signal
-from PySide6.QtGui import QAction, QIcon
+from PySide6.QtCore import QObject, QSettings, QStandardPaths, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-    QSplitter, QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget,
+    QSplitter, QTableWidget, QTableWidgetItem, QToolBar, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import __version__
 from .match import Pair, SubtitleFile, pair, scan
 from .naming import LANGUAGES, SUB_EXTS, subtitle_tags
-from .plan import Options, Track, apply_to, build, external_track, language_name, tracks_from
+from .plan import Options, Track, apply_to, build, external_track, language_name, space_problems, tracks_from
+from .portal import host_path
+from .preview import audio_clip, subtitle_lines
 from .probe import MediaInfo, ProbeError, probe
 from .runner import Cancelled, run
 
@@ -84,7 +87,9 @@ class MuxWorker(QObject):
 # ------------------------------------------------------------------ janela
 
 COL_EP, COL_VIDEO, COL_AUDIO, COL_SUBS, COL_STATUS = range(5)
-T_KEEP, T_KIND, T_FROM, T_FMT, T_LANG, T_TITLE, T_DEFAULT, T_FORCED = range(8)
+TRACK_HEADERS = ["Manter", "Tipo", "De onde", "Formato", "Idioma", "Nome da faixa", "Padrão", "Forçada",
+                 "Sincronia", ""]
+T_KEEP, T_KIND, T_FROM, T_FMT, T_LANG, T_TITLE, T_DEFAULT, T_FORCED, T_SYNC, T_PREVIEW = range(len(TRACK_HEADERS))
 
 
 def app_icon() -> QIcon:
@@ -133,16 +138,18 @@ class MainWindow(QMainWindow):
         self.table.setHorizontalHeaderLabels(["Ep.", "Vídeo", "Áudios", "Legendas", "Situação"])
         self.table.verticalHeader().hide()
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setToolTip("Clique num vídeo para ver e mudar as faixas dele. "
-                              "★ = padrão · F = forçada · a caixinha marca quem será processado")
+        self.table.setToolTip("Clique num vídeo para ver e mudar as faixas dele (Ctrl/Shift: vários, para "
+                              "“Aplicar aos selecionados”). ★ = padrão · F = forçada · + = de arquivo · "
+                              "a caixinha marca quem será processado")
         h = self.table.horizontalHeader()
         for c, mode in ((COL_EP, QHeaderView.ResizeToContents), (COL_VIDEO, QHeaderView.Stretch),
                         (COL_AUDIO, QHeaderView.ResizeToContents), (COL_SUBS, QHeaderView.ResizeToContents),
                         (COL_STATUS, QHeaderView.Stretch)):
             h.setSectionResizeMode(c, mode)
         self.table.currentCellChanged.connect(lambda row, *_: self._select(row))
+        self.table.itemSelectionChanged.connect(lambda: self._refresh_apply_label())
         split.addWidget(self.table)
 
         bottom = QWidget()
@@ -173,6 +180,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.setAcceptDrops(True)
         self.resize(1300, 820)
+        self._load_settings()
         self._show_tracks()
 
     # ---------------------------------------------------------------- montagem
@@ -198,18 +206,21 @@ class MainWindow(QMainWindow):
     def _tracks_box(self):
         self.tracks_box = QGroupBox("Faixas")
         v = QVBoxLayout(self.tracks_box)
-        self.tracks = QTableWidget(0, 8)
-        self.tracks.setHorizontalHeaderLabels(["Manter", "Tipo", "De onde", "Formato", "Idioma", "Nome da faixa",
-                                               "Padrão", "Forçada"])
+        self.tracks = QTableWidget(0, len(TRACK_HEADERS))
+        self.tracks.setHorizontalHeaderLabels(TRACK_HEADERS)
         self.tracks.verticalHeader().hide()
         self.tracks.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.tracks.setSelectionMode(QAbstractItemView.SingleSelection)
         self.tracks.setEditTriggers(QAbstractItemView.NoEditTriggers)
         th = self.tracks.horizontalHeader()
-        for c in range(8):
+        for c in range(len(TRACK_HEADERS)):
             th.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         th.setSectionResizeMode(T_FROM, QHeaderView.Stretch)
         th.setSectionResizeMode(T_TITLE, QHeaderView.Stretch)
+        self.tracks.setTextElideMode(Qt.ElideMiddle)
+        self.tracks.horizontalHeaderItem(T_SYNC).setToolTip(
+            "Ajuste de tempo da legenda em segundos: + atrasa (aparece depois), − adianta.")
+        self.tracks.horizontalHeaderItem(T_PREVIEW).setToolTip("Ouvir 20 s do áudio / ver as primeiras falas")
         self.tracks.currentCellChanged.connect(lambda *_: self._update_buttons())
         v.addWidget(self.tracks)
 
@@ -217,16 +228,23 @@ class MainWindow(QMainWindow):
         self.add_sub = QPushButton(QIcon.fromTheme("add-subtitle", QIcon.fromTheme("list-add")), "Adicionar legenda…")
         self.add_sub.setToolTip("Escolher um arquivo de legenda para este vídeo")
         self.add_sub.clicked.connect(self.add_subtitle_dialog)
-        self.del_sub = QPushButton(QIcon.fromTheme("list-remove"), "Tirar legenda adicionada")
+        self.del_sub = QPushButton(QIcon.fromTheme("list-remove"), "Tirar")
         self.del_sub.setToolTip("Tira da lista a legenda de arquivo selecionada (o arquivo não é apagado).\n"
                                 "Para tirar uma faixa que já está no vídeo, desmarque “Manter”.")
         self.del_sub.clicked.connect(self.remove_subtitle)
+        self.up = QPushButton(QIcon.fromTheme("go-up"), "")
+        self.up.setToolTip("Subir a faixa (ordem no arquivo final e no Jellyfin)")
+        self.up.clicked.connect(lambda: self.move_track(-1))
+        self.down = QPushButton(QIcon.fromTheme("go-down"), "")
+        self.down.setToolTip("Descer a faixa")
+        self.down.clicked.connect(lambda: self.move_track(1))
         self.apply_all = QPushButton(QIcon.fromTheme("edit-copy"), "Aplicar a todos os vídeos")
-        self.apply_all.setToolTip("Copia estas escolhas para os outros vídeos, faixa por faixa:\n"
-                                  "faixas do vídeo pela posição (1º áudio, 2º áudio…), legendas de arquivo pelo idioma.")
+        self.apply_all.setToolTip("Copia estas escolhas para os outros vídeos (ou só para os selecionados na lista),\n"
+                                  "faixa por faixa: faixas do vídeo pela posição (1º áudio, 2º áudio…),\n"
+                                  "legendas de arquivo pelo idioma. Para selecionar vários: Ctrl ou Shift + clique.")
         self.apply_all.clicked.connect(self.apply_to_all)
-        row.addWidget(self.add_sub)
-        row.addWidget(self.del_sub)
+        for w in (self.add_sub, self.del_sub, self.up, self.down):
+            row.addWidget(w)
         row.addStretch()
         row.addWidget(self.apply_all)
         v.addLayout(row)
@@ -260,18 +278,53 @@ class MainWindow(QMainWindow):
         f.addRow("Usar:", self.encoder)
         self.compress.currentIndexChanged.connect(lambda: self.encoder.setEnabled(self.compress.currentData() is not None))
         self.encoder.setEnabled(False)
+
+        self.out_mode = QComboBox()
+        self.out_mode.addItem("Na mesma pasta do vídeo", "same")
+        self.out_mode.addItem("Numa pasta nova junto do vídeo", "subfolder")
+        self.out_mode.addItem("Em outra pasta…", "custom")
+        self.out_mode.currentIndexChanged.connect(self._refresh_output_rows)
+        f.addRow("Salvar:", self.out_mode)
+        self.sub_tpl = QLineEdit("{pasta}-apposoflix")
+        self.sub_tpl.setToolTip("Nome da pasta nova. {pasta} = pasta do vídeo · {name} = nome do vídeo "
+                                "(uma pasta por vídeo) · {serie}")
+        self.sub_tpl_label = QLabel("Pasta nova:")
+        f.addRow(self.sub_tpl_label, self.sub_tpl)
         out_row = QHBoxLayout()
         self.out_dir = QLineEdit()
-        self.out_dir.setPlaceholderText("mesma pasta do vídeo")
+        self.out_dir.setPlaceholderText("escolha a pasta")
+        self.out_dir.setToolTip("As subpastas (temporadas, filmes) são recriadas lá dentro.")
         pick = QPushButton(QIcon.fromTheme("folder"), "")
         pick.setToolTip("Escolher pasta de saída")
         pick.clicked.connect(self._pick_out)
         out_row.addWidget(self.out_dir)
         out_row.addWidget(pick)
-        f.addRow("Salvar em:", out_row)
+        self.out_dir_label = QLabel("Pasta:")
+        self.out_dir_row = QWidget()
+        self.out_dir_row.setLayout(out_row)
+        out_row.setContentsMargins(0, 0, 0, 0)
+        f.addRow(self.out_dir_label, self.out_dir_row)
+
+        self.name_mode = QComboBox()
+        self.name_mode.addItem("Igual ao original", "{name}")
+        self.name_mode.addItem("Padrão do Jellyfin (Série S01E01)", "{serie} {ep}")
+        self.name_mode.addItem("Personalizado…", None)
+        self.name_mode.setToolTip("Padrão do Jellyfin: o nome da série vem da pasta (a de cima, se a pasta for "
+                                  "“S1”/“Season 1”). Filmes e vídeos sem episódio mantêm o nome original.")
+        self.name_mode.currentIndexChanged.connect(self._refresh_output_rows)
+        f.addRow("Nome do arquivo:", self.name_mode)
         self.name_tpl = QLineEdit("{name}")
-        self.name_tpl.setToolTip("{name} = nome do vídeo original sem extensão")
-        f.addRow("Nome do arquivo:", self.name_tpl)
+        self.name_tpl.setToolTip("{name} = nome original · {serie} = série · {ep} = S01E05 · {pasta} = pasta do vídeo")
+        self.name_tpl_label = QLabel("Modelo:")
+        f.addRow(self.name_tpl_label, self.name_tpl)
+        self.title_mode = QComboBox()
+        self.title_mode.addItem("Manter o que está no arquivo", "keep")
+        self.title_mode.addItem("Usar o nome do arquivo novo", "name")
+        self.title_mode.addItem("Apagar", "clear")
+        self.title_mode.setToolTip("Título gravado dentro do vídeo (players mostram; releases costumam trazer\n"
+                                   "lixo como “[Grupo] Série - Episode 003”). Também limpa o título da faixa de vídeo.")
+        f.addRow("Título interno:", self.title_mode)
+
         self.replace = QCheckBox("Mandar o original para a lixeira")
         self.replace.setToolTip("Só depois que o novo arquivo ficar pronto. Dá para recuperar pela lixeira.")
         f.addRow(self.replace)
@@ -283,7 +336,22 @@ class MainWindow(QMainWindow):
         self.warn.setWordWrap(True)
         self.warn.setStyleSheet("color: palette(link);")
         f.addRow(self.warn)
+        self._form = f
         return box
+
+    def _refresh_output_rows(self):
+        mode = self.out_mode.currentData()
+        for w in (self.sub_tpl_label, self.sub_tpl):
+            w.setVisible(mode == "subfolder")
+        for w in (self.out_dir_label, self.out_dir_row):
+            w.setVisible(mode == "custom")
+        custom = self.name_mode.currentData() is None
+        for w in (self.name_tpl_label, self.name_tpl):
+            w.setVisible(custom)
+        if not custom:
+            self.name_tpl.setText(self.name_mode.currentData())
+        if mode == "custom" and not self.out_dir.text() and self.isVisible():
+            self._pick_out()
 
     def _pick_out(self):
         d = QFileDialog.getExistingDirectory(self, "Pasta de saída", self.out_dir.text() or str(Path.home()))
@@ -295,6 +363,41 @@ class MainWindow(QMainWindow):
                           "ficam de fora. O app avisa por vídeo antes de começar."
                           if self.container.currentData() == "mp4" else "")
 
+    # ---------------------------------------------------------------- configurações lembradas
+
+    SAVED = (("container", "container"), ("compress", "compress"), ("encoder", "encoder"),
+             ("out_mode", "out_mode"), ("name_mode", "name_mode"), ("title_mode", "title_mode"))
+
+    def _load_settings(self):
+        s = self.settings
+        for attr, key in self.SAVED:
+            box: QComboBox = getattr(self, attr)
+            value = s.value(f"saida/{key}")
+            if value is not None:
+                i = next((i for i in range(box.count()) if str(box.itemData(i)) == value), -1)
+                if i >= 0:
+                    box.setCurrentIndex(i)
+        for attr in ("sub_tpl", "out_dir", "name_tpl"):
+            value = s.value(f"saida/{attr}")
+            if value:
+                getattr(self, attr).setText(value)
+        for attr in ("replace", "trash_subs"):
+            getattr(self, attr).setChecked(s.value(f"saida/{attr}", False, type=bool))
+        geo = s.value("janela/geometria")
+        if geo is not None:
+            self.restoreGeometry(geo)
+        self._refresh_output_rows()
+
+    def _save_settings(self):
+        s = self.settings
+        for attr, key in self.SAVED:
+            s.setValue(f"saida/{key}", str(getattr(self, attr).currentData()))
+        for attr in ("sub_tpl", "out_dir", "name_tpl"):
+            s.setValue(f"saida/{attr}", getattr(self, attr).text())
+        for attr in ("replace", "trash_subs"):
+            s.setValue(f"saida/{attr}", getattr(self, attr).isChecked())
+        s.setValue("janela/geometria", self.saveGeometry())
+
     # ---------------------------------------------------------------- entrada
 
     def dragEnterEvent(self, e):
@@ -302,7 +405,9 @@ class MainWindow(QMainWindow):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        self.add_paths([u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()])
+        paths = [host_path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            self.add_paths(paths)
 
     def open_folder(self):
         d = QFileDialog.getExistingDirectory(self, "Pasta da temporada", self.settings.value("last_dir", str(Path.home())))
@@ -427,10 +532,13 @@ class MainWindow(QMainWindow):
         kind = QTableWidgetItem(QIcon.fromTheme("audio-volume-high") if t.kind == "audio" else QIcon.fromTheme(
             "media-view-subtitles-symbolic", QIcon.fromTheme("add-subtitle")),
                                 "Áudio" if t.kind == "audio" else "Legenda")
-        origin = QTableWidgetItem(("arquivo: " + t.path.name) if t.external else "no vídeo")
+        origin = QTableWidgetItem(QIcon.fromTheme("document-new") if t.external else QIcon(),
+                                  t.path.name if t.external else "no vídeo")
         origin.setToolTip(str(t.path) if t.external else "faixa que já está dentro do vídeo")
         fmt = QTableWidgetItem(t.describe_format())
         lang = QComboBox()
+        lang.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        lang.setMinimumContentsLength(13)
         for k, label in LANG_CHOICES:
             lang.addItem(label, k)
         if lang.findData(t.language) < 0:
@@ -455,8 +563,31 @@ class MainWindow(QMainWindow):
         self.tracks.setCellWidget(r, T_TITLE, title)
         self.tracks.setCellWidget(r, T_DEFAULT, self._centered(dflt))
         self.tracks.setCellWidget(r, T_FORCED, self._centered(frc))
-        for w in (lang, title, dflt, frc):
-            w.setEnabled(t.keep)
+        sync = None
+        if t.kind == "subtitle":
+            sync = QDoubleSpinBox()
+            sync.setRange(-600, 600)
+            sync.setDecimals(2)
+            sync.setSingleStep(0.1)
+            sync.setSuffix(" s")
+            sync.setValue(t.offset)
+            sync.setToolTip("+ atrasa a legenda (aparece depois) · − adianta")
+            sync.valueChanged.connect(lambda v, t=t: self._edit(t, offset=round(v, 3)))
+            self.tracks.setCellWidget(r, T_SYNC, sync)
+        prev = QToolButton()
+        prev.setAutoRaise(True)
+        if t.kind == "audio":
+            prev.setIcon(QIcon.fromTheme("media-playback-start"))
+            prev.setToolTip("Ouvir 20 s desta faixa no seu player")
+        else:
+            prev.setIcon(QIcon.fromTheme("document-preview", QIcon.fromTheme("view-preview")))
+            prev.setToolTip("Ver as primeiras falas desta legenda")
+            prev.setEnabled(not t.image)
+        prev.clicked.connect(lambda _=False, t=t: self.preview(t))
+        self.tracks.setCellWidget(r, T_PREVIEW, self._centered(prev))
+        for w in (lang, title, dflt, frc, sync):
+            if w is not None:
+                w.setEnabled(t.keep)
 
     def _edit(self, t: Track, **changes):
         ep = self.current
@@ -493,6 +624,8 @@ class MainWindow(QMainWindow):
         self.apply_all.setEnabled(ready and len(self.episodes) > 1)
         r = self.tracks.currentRow()
         self.del_sub.setEnabled(ready and 0 <= r < len(ep.tracks) and ep.tracks[r].external)
+        self.up.setEnabled(ready and 0 <= r < len(ep.tracks))
+        self.down.setEnabled(ready and 0 <= r < len(ep.tracks))
 
     def add_subtitle_dialog(self):
         ep = self.current
@@ -549,13 +682,71 @@ class MainWindow(QMainWindow):
             self._refresh_row(ep)
             self._show_tracks()
 
+    def move_track(self, step: int):
+        """Sobe/desce a faixa entre as do mesmo tipo (no arquivo final os áudios vêm antes das legendas)."""
+        ep, r = self.current, self.tracks.currentRow()
+        if not ep or not ep.tracks or not 0 <= r < len(ep.tracks):
+            return
+        kind = ep.tracks[r].kind
+        j = r + step
+        while 0 <= j < len(ep.tracks) and ep.tracks[j].kind != kind:
+            j += step
+        if not 0 <= j < len(ep.tracks):
+            return
+        ep.tracks[r], ep.tracks[j] = ep.tracks[j], ep.tracks[r]
+        self.table.item(ep.row, COL_EP).setCheckState(Qt.Checked)
+        self._refresh_row(ep)
+        self._show_tracks()
+        self.tracks.selectRow(j)
+
+    def preview(self, t: Track):
+        ep = self.current
+        if not ep or not ep.info:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            if t.kind == "audio":
+                folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "amostras"
+                clip = audio_clip(ep.info, t, folder)
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(clip)))
+                self.hint.setText(f"Tocando 20 s de “{language_name(t.language)} {t.describe_format()}” no seu player.")
+            else:
+                lines = subtitle_lines(ep.info, t)
+                QApplication.restoreOverrideCursor()
+                box = QMessageBox(self)
+                box.setWindowTitle(f"{APP} — {t.path.name if t.external else 'legenda do vídeo'}")
+                box.setText(f"Primeiras falas ({language_name(t.language) or 'idioma indefinido'}):")
+                box.setDetailedText("\n".join(lines) or "(sem falas)")
+                box.setInformativeText("\n".join(lines[:12]) or "(sem falas)")
+                box.exec()
+                return
+        except Exception as e:  # noqa: BLE001 — mostra o erro e segue
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, APP, f"Não deu para abrir a amostra:\n{e}")
+            return
+        QApplication.restoreOverrideCursor()
+
+    def _selected_episodes(self) -> list[Episode]:
+        rows = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
+        return [self.episodes[r] for r in rows if r < len(self.episodes)]
+
+    def _refresh_apply_label(self):
+        sel = [ep for ep in self._selected_episodes() if ep is not self.current]
+        if sel and len(self._selected_episodes()) > 1:
+            self.apply_all.setText("Aplicar ao 1 selecionado" if len(sel) == 1 else f"Aplicar aos {len(sel)} selecionados")
+        else:
+            self.apply_all.setText("Aplicar a todos os vídeos")
+
     def apply_to_all(self):
         src = self.current
-        targets = [ep for ep in self.episodes if ep is not src and ep.tracks is not None and ep.info]
+        chosen = [ep for ep in self._selected_episodes() if ep is not src]
+        pool = chosen if len(self._selected_episodes()) > 1 else self.episodes
+        targets = [ep for ep in pool if ep is not src and ep.tracks is not None and ep.info]
         if not targets:
             return
         hand_added = sum(1 for t in src.tracks if t.external and not t.origin)
-        q = (f"Copiar as escolhas de “{src.pair.video.name}” para os outros {len(targets)} vídeos?\n\n"
+        which = "selecionados" if pool is chosen else "outros"
+        q = (f"Copiar as escolhas de “{src.pair.video.name}” para os {which} {len(targets)} vídeos?\n\n"
              "Faixas do vídeo casam pela posição (1º áudio com 1º áudio…), legendas de arquivo pelo idioma.")
         if hand_added:
             q += f"\n\n{hand_added} legenda(s) escolhida(s) à mão neste vídeo não são copiadas (são deste vídeo)."
@@ -595,27 +786,35 @@ class MainWindow(QMainWindow):
             video="av1" if preset else "copy",
             av1_encoder=self.encoder.currentData(),
             av1_preset=preset or "balanced",
+            output_mode=self.out_mode.currentData() if (self.out_mode.currentData() != "custom" or out) else "same",
             output_dir=Path(out) if out else None,
+            source_root=self._common_root(),
+            subfolder_template=self.sub_tpl.text().strip() or "{pasta}-apposoflix",
             name_template=self.name_tpl.text().strip() or "{name}",
+            title_mode=self.title_mode.currentData(),
             replace_original=self.replace.isChecked(),
             trash_subtitles=self.trash_subs.isChecked(),
         )
+
+    def _common_root(self) -> Path | None:
+        """Pasta comum dos vídeos abertos: com “Em outra pasta”, as subpastas abaixo dela são recriadas."""
+        folders = [str(ep.pair.video.parent) for ep in self.episodes]
+        if not folders:
+            return None
+        root = Path(os.path.commonpath(folders))
+        # abriu uma pasta só (ex.: a temporada): recria a partir da pasta de cima, para manter "Série/S1"
+        return root.parent if len(set(folders)) == 1 else root
 
     def start(self):
         focus = QApplication.focusWidget()
         if isinstance(focus, QLineEdit):
             focus.editingFinished.emit()   # grava o nome que ainda está sendo digitado
         opt = self.options()
-        try:
-            opt.name_template.format(name="x")
-        except (KeyError, IndexError, ValueError):
-            QMessageBox.warning(self, APP, "O nome do arquivo só aceita {name}.")
-            return
         jobs, problems, outputs = [], [], {}
         for ep in self.episodes:
             if not ep.info or self.table.item(ep.row, COL_EP).checkState() != Qt.Checked:
                 continue
-            plan = build(ep.info, ep.tracks, opt)
+            plan = build(ep.info, ep.tracks, opt, key=ep.pair.key)
             if plan.output in outputs:
                 plan.errors.append(f"mesmo nome de saída de {outputs[plan.output]}")
             outputs[plan.output] = ep.pair.video.name
@@ -626,6 +825,12 @@ class MainWindow(QMainWindow):
             else:
                 problems.append(f"{ep.pair.video.name}: {'; '.join(plan.errors)}")
                 self._set(ep.row, COL_STATUS, "não dá: " + "; ".join(plan.errors))
+        try:
+            opt.subfolder_template.format(name="x", serie="x", ep="x", pasta="x")
+            opt.name_template.format(name="x", serie="x", ep="x", pasta="x")
+        except (KeyError, IndexError, ValueError):
+            QMessageBox.warning(self, APP, "Nos nomes só valem {name}, {serie}, {ep} e {pasta}.")
+            return
         if not jobs and not problems:
             QMessageBox.information(self, APP, "Nenhum vídeo marcado para processar.")
             return
@@ -636,6 +841,14 @@ class MainWindow(QMainWindow):
                 self, APP, f"{len(problems)} vídeo(s) não podem ser processados assim:\n\n"
                            + "\n".join(problems[:8]) + "\n\nProcessar os outros?") != QMessageBox.Yes:
             return
+        space = space_problems([p for _, p in jobs], opt)
+        if space:
+            QMessageBox.warning(self, APP, "Não cabe no disco:\n\n" + "\n".join(space)
+                                + "\n\nLibere espaço, escolha outra pasta ou processe menos vídeos de cada vez."
+                                + ("\n\n(Arquivos na lixeira continuam ocupando espaço no disco.)"
+                                   if opt.replace_original else ""))
+            return
+        self._save_settings()
         to_trash = []
         if opt.replace_original:
             to_trash.append(f"os {len(jobs)} vídeos originais")
@@ -709,6 +922,7 @@ class MainWindow(QMainWindow):
             it.setToolTip(tip)
 
     def closeEvent(self, e):
+        self._save_settings()
         if self.busy_muxing():
             if QMessageBox.question(self, APP, "Ainda processando. Parar e sair?") != QMessageBox.Yes:
                 e.ignore()

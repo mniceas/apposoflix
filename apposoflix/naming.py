@@ -39,7 +39,20 @@ _NOISE = re.compile(
     r"|\b\d\.\d\b|\b(?:19|20)\d\d\b|\b10bit\b|\b8bit\b|\bddp?\d\.\d\b|\baac\d?\.?\d?\b",
     re.I,
 )
-_SEASON_DIR = re.compile(r"^(?:s|season|temporada|temp)[ ._-]*(\d{1,2})$", re.I)
+# "S1", "Season 3", "Temporada 2", "Season 3 (AAC 5.1)"
+_SEASON_DIR = re.compile(r"^(?:s|season|temporada|temp)[ ._-]*(\d{1,2})(?![0-9])(?:[ ._-].*)?$", re.I)
+
+
+def is_season_dir(name: str) -> bool:
+    return bool(_SEASON_DIR.match(name.strip()))
+
+
+def series_name(path: str | Path) -> str:
+    """Nome da série pela pasta: ".../Ripper Street (2012)/Season 3/x.mkv" → "Ripper Street (2012)"."""
+    parent = Path(path).parent
+    if is_season_dir(parent.name) and parent.parent.name:
+        return parent.parent.name
+    return parent.name
 
 
 def episode_key(path: str | Path) -> EpisodeKey | None:
@@ -137,3 +150,59 @@ def subtitle_tags(path: str | Path) -> SubTags:
                 lang = _LANG_TOKENS[t]
                 break
     return SubTags(lang or "und", any(t in _FORCED for t in tokens), any(t in _SDH for t in tokens))
+
+
+# --- idioma pelo conteúdo -------------------------------------------------------------------------
+# Palavras curtas muito frequentes e típicas de cada língua (evitando as que se repetem entre elas)
+_STOPWORDS = {
+    "pt-br": "não você está isso então também muito obrigado ele ela já aqui agora nós vocês pra tá né "
+             "mas uma com que porque estou tudo nada sim mim meu minha",
+    "eng": "the you and what this that with have not your are was for just don't know it's i'm "
+           "we they there here yes all can will",
+    "spa": "que usted está esto pero muy gracias aquí ahora nosotros también sí bueno ella él tengo "
+           "vamos hay qué cómo dónde nada todo",
+    "fre": "les vous est pas c'est je suis une avec mais oui très merci ici maintenant nous aussi "
+           "qu'est-ce bien tout rien",
+    "ita": "che non sono è questo grazie anche molto qui adesso cosa perché sì io tu lui lei bene "
+           "tutto niente",
+    "ger": "nicht ist und ich das die der sie wir ja nein danke hier jetzt auch sehr was warum gut "
+           "alles nichts",
+}
+_STOP = {lang: set(words.split()) for lang, words in _STOPWORDS.items()}
+_TAGS = re.compile(r"\{[^}]*\}|<[^>]*>|\\N|\\n")
+_TIMING = re.compile(r"^\d+$|-->|^Dialogue:|^\[|^Format:|^Style:|^Comment:")
+
+
+def read_text(path: str | Path, limit: int = 300_000) -> str:
+    """Texto de uma legenda (UTF-8, UTF-16 ou Windows-1252)."""
+    raw = Path(path).read_bytes()[:limit]
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", "replace")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", "replace")
+
+
+def guess_language(path: str | Path) -> str | None:
+    """Idioma provável de uma legenda de texto (chave de LANGUAGES), ou None se não der para saber."""
+    if Path(path).suffix.lower() not in (".srt", ".ass", ".ssa", ".vtt"):
+        return None
+    lines = []
+    for line in read_text(path).splitlines():
+        line = line.strip()
+        if line.startswith("Dialogue:"):
+            line = line.split(",", 9)[-1]       # ASS: o texto é o 10º campo
+        elif not line or _TIMING.search(line):
+            continue
+        lines.append(_TAGS.sub(" ", line))
+    words = re.findall(r"[a-zà-ÿ']+", " ".join(lines).lower())
+    if len(words) < 30:
+        return None
+    scores = {lang: sum(w in stop for w in words) for lang, stop in _STOP.items()}
+    best = max(scores, key=scores.get)
+    ranked = sorted(scores.values(), reverse=True)
+    # precisa de vantagem clara sobre o segundo colocado
+    if ranked[0] < 10 or ranked[0] < 1.5 * ranked[1]:
+        return None
+    return best
