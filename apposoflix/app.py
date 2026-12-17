@@ -92,13 +92,29 @@ TRACK_HEADERS = ["Manter", "Tipo", "De onde", "Formato", "Idioma", "Nome da faix
 T_KEEP, T_KIND, T_FROM, T_FMT, T_LANG, T_TITLE, T_DEFAULT, T_FORCED, T_SYNC, T_PREVIEW = range(len(TRACK_HEADERS))
 
 
+APP_ID = "io.github.mniceas.ApposoFlix"
+
+
 def app_icon() -> QIcon:
-    """Ícone instalado (RPM/Flatpak); rodando do código-fonte, o da pasta icons/."""
-    icon = QIcon.fromTheme("io.github.mniceas.ApposoFlix")
-    if icon.isNull():
-        dev = Path(__file__).resolve().parent.parent / "icons" / "apposoflix.svg"
-        icon = QIcon(str(dev)) if dev.exists() else QIcon.fromTheme("video-x-generic")
-    return icon
+    """Ícone do app lido direto do arquivo (Flatpak, RPM ou código-fonte).
+
+    Pelo tema (QIcon.fromTheme) não é confiável: dentro do Flatpak ele não achava nada, a janela
+    ficava sem ícone e o KWin desenhava na barra de título uma versão velha que tinha em memória.
+    """
+    here = Path(__file__).resolve().parent
+    candidates = [here.parent / "icons" / "apposoflix.svg"]                       # código-fonte
+    for prefix in ("/app", "/usr", "/usr/local", str(Path.home() / ".local")):     # Flatpak, RPM, pip
+        candidates.append(Path(prefix) / "share/icons/hicolor/scalable/apps" / f"{APP_ID}.svg")
+    for svg in candidates:
+        if svg.exists():
+            icon = QIcon(str(svg))
+            png_dir = svg.parent.parent.parent      # …/hicolor
+            for size in (48, 128, 256, 512):
+                png = png_dir / f"{size}x{size}/apps/{APP_ID}.png"
+                if png.exists():
+                    icon.addFile(str(png))
+            return icon
+    return QIcon.fromTheme(APP_ID, QIcon.fromTheme("video-x-generic"))
 
 
 def short(t: Track) -> str:
@@ -935,7 +951,7 @@ class MainWindow(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP)
-    app.setDesktopFileName("io.github.mniceas.ApposoFlix")
+    app.setDesktopFileName(APP_ID)
     app.setWindowIcon(app_icon())
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         QMessageBox.critical(None, APP, "O ApposoFlix precisa do ffmpeg. Instale com: sudo dnf install ffmpeg")
