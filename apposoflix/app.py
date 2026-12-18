@@ -14,7 +14,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSettings, QStandardPaths, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QObject, QSettings, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from .match import Pair, SubtitleFile, pair, scan
-from .naming import LANGUAGES, SUB_EXTS, flag, series_name, subtitle_tags
+from .naming import LANGUAGES, SUB_EXTS, clean_release_name, flag, series_name, subtitle_tags
 from .plan import (
     Options, Track, apply_to, build, counterpart, external_track, keep_languages, language_name,
     space_problems, tracks_from,
@@ -122,6 +122,67 @@ class SyncWorker(QObject):
                 self.done.emit(ep, t, sync(ep.info, ep.tracks, t), "")
             except Exception as e:  # noqa: BLE001
                 self.done.emit(ep, t, None, str(e))
+        self.finished.emit()
+
+
+class OnlineSearchWorker(QObject):
+    """Login (opcional) + busca no OpenSubtitles para cada vídeo."""
+    done = Signal(object, object, str)     # Episode, [Result], erro
+    failed = Signal(str)                   # erro geral (login, chave)
+    finished = Signal()
+
+    def __init__(self, client, username, password, episodes, languages):
+        super().__init__()
+        self.client, self.username, self.password = client, username, password
+        self.episodes, self.languages = episodes, languages
+        self.stop = False
+
+    def work(self):
+        from .opensubs import OSError_
+        try:
+            if self.username and self.password:
+                self.client.login(self.username, self.password)
+        except OSError_ as e:
+            self.failed.emit(str(e))
+            self.finished.emit()
+            return
+        for ep in self.episodes:
+            if self.stop:
+                break
+            k = ep.pair.key
+            query = series_name(ep.pair.video) if k else clean_release_name(ep.pair.video.stem)
+            try:
+                res = self.client.search(ep.pair.video, self.languages, query=query,
+                                         season=(k.season or 1) if k else None, episode=k.episode if k else None)
+                self.done.emit(ep, res, "")
+            except OSError_ as e:
+                self.done.emit(ep, [], str(e))
+        self.finished.emit()
+
+
+class DownloadWorker(QObject):
+    done = Signal(object, object, object, str)   # Episode, Result, Path|None, erro
+    finished = Signal()
+
+    def __init__(self, client, jobs, folder: Path):
+        super().__init__()
+        self.client, self.jobs, self.folder = client, jobs, folder
+        self.stop = False
+
+    def work(self):
+        from .opensubs import OSError_, QuotaExceeded
+        for ep, res in self.jobs:
+            if self.stop:
+                break
+            code = "pt-BR" if res.language == "pt-br" else res.language
+            dest = self.folder / f"{ep.pair.video.stem} [OpenSubtitles {res.file_id}].{code}.srt"
+            try:
+                self.done.emit(ep, res, self.client.download(res, dest), "")
+            except QuotaExceeded as e:
+                self.done.emit(ep, res, None, str(e))
+                break
+            except OSError_ as e:
+                self.done.emit(ep, res, None, str(e))
         self.finished.emit()
 
 
@@ -246,6 +307,152 @@ class TaskbarProgress:
         msg.setArguments([f"application://{APP_ID}.desktop",
                           {"progress": float(state or 0.0), "progress-visible": state is not None}])
         self.bus.send(msg)
+
+
+SESSION = {"password": ""}     # senha do OpenSubtitles só na memória (se não pediu para lembrar)
+CONSUMERS_URL = "https://www.opensubtitles.com/consumers"
+
+
+def online_config(settings: QSettings) -> dict:
+    langs = [x.strip().lower() for x in str(settings.value("opensubtitles/idiomas", "pt-br, eng")).split(",") if x.strip()]
+    return {"api_key": str(settings.value("opensubtitles/chave", "") or "").strip(),
+            "user": str(settings.value("opensubtitles/usuario", "") or "").strip(),
+            "password": SESSION["password"] or str(settings.value("opensubtitles/senha", "") or ""),
+            "languages": langs or ["pt-br", "eng"]}
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, parent, settings: QSettings):
+        super().__init__(parent)
+        self.settings = settings
+        self.setWindowTitle(f"{APP} — Configurações")
+        lay = QVBoxLayout(self)
+        box = QGroupBox("Legendas na internet (OpenSubtitles.com)")
+        outer = QVBoxLayout(box)
+        f = QFormLayout()
+        cfg = online_config(settings)
+        intro = QLabel("A busca acha legendas prontas, de preferência as feitas para o seu arquivo exato "
+                       "(já sincronizadas). Precisa de uma <b>chave da API</b>, criada (grátis) em "
+                       f"<a href='{CONSUMERS_URL}'>opensubtitles.com/consumers</a> com uma conta do site. "
+                       "Usuário e senha são opcionais: com login a cota diária de downloads é maior.")
+        intro.setWordWrap(True)
+        intro.setOpenExternalLinks(True)
+        intro.setMinimumWidth(520)
+        outer.addWidget(intro)
+        outer.addLayout(f)
+        self.key = QLineEdit(cfg["api_key"])
+        self.key.setPlaceholderText("cole aqui a chave da API")
+        f.addRow("Chave da API:", self.key)
+        self.user = QLineEdit(cfg["user"])
+        self.user.setPlaceholderText("nome de usuário do site (não o e-mail)")
+        f.addRow("Usuário:", self.user)
+        self.password = QLineEdit(cfg["password"])
+        self.password.setEchoMode(QLineEdit.Password)
+        f.addRow("Senha:", self.password)
+        self.remember = QCheckBox("Lembrar a senha neste computador")
+        self.remember.setChecked(bool(settings.value("opensubtitles/senha", "")))
+        self.remember.setToolTip("Fica no arquivo de configurações do ApposoFlix, legível só pela sua conta\n"
+                                 "(não é criptografada). Desmarcado: o app pede de novo quando abrir.")
+        f.addRow(self.remember)
+        self.langs = QLineEdit(", ".join(cfg["languages"]))
+        self.langs.setToolTip("Em ordem de preferência. Ex.: pt-br, eng, spa, jpn")
+        f.addRow("Idiomas:", self.langs)
+        lay.addWidget(box)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.save)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.resize(560, 0)
+
+    def save(self):
+        s = self.settings
+        s.setValue("opensubtitles/chave", self.key.text().strip())
+        s.setValue("opensubtitles/usuario", self.user.text().strip())
+        s.setValue("opensubtitles/idiomas", self.langs.text().strip() or "pt-br, eng")
+        SESSION["password"] = self.password.text()
+        s.setValue("opensubtitles/senha", self.password.text() if self.remember.isChecked() else "")
+        s.sync()
+        try:
+            os.chmod(s.fileName(), 0o600)
+        except OSError:
+            pass
+        self.accept()
+
+
+def result_label(r) -> str:
+    bits = [f"{flag(r.language)} {language_name(r.language) or r.language}"]
+    if r.hash_match:
+        bits.append("✔ feita para este arquivo")
+    bits.append(r.release or r.file_name or f"#{r.file_id}")
+    extra = []
+    if r.hearing_impaired:
+        extra.append("SDH")
+    if r.foreign_parts_only:
+        extra.append("só partes estrangeiras")
+    if r.machine_translated:
+        extra.append("tradução automática")
+    extra.append(f"{r.downloads:,} downloads".replace(",", "."))
+    return " · ".join(bits) + f"  ({', '.join(extra)})"
+
+
+class OnlineDialog(QDialog):
+    """Resultados por vídeo, com a melhor opção já escolhida; o usuário confere e baixa."""
+
+    def __init__(self, parent, found: list[tuple[Episode, list, str]], languages: list[str]):
+        super().__init__(parent)
+        self.setWindowTitle("Legendas encontradas no OpenSubtitles")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Confira a escolha de cada vídeo. “✔ feita para este arquivo” já vem sincronizada; "
+                             "as outras passam pela sincronia automática depois de baixar."))
+        self.table = QTableWidget(len(found), 2)
+        self.table.setHorizontalHeaderLabels(["Vídeo", "Legenda"])
+        self.table.verticalHeader().hide()
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.combos = []
+        for row, (ep, results, error) in enumerate(found):
+            name = ep.pair.key.label() if ep.pair.key else ep.pair.video.name
+            self.table.setItem(row, 0, QTableWidgetItem(name))
+            self.table.item(row, 0).setToolTip(str(ep.pair.video))
+            combo = QComboBox()
+            combo.addItem("— não baixar —", None)
+            for r in results[:25]:
+                combo.addItem(result_label(r), r)
+            if error:
+                combo.setItemText(0, f"— erro: {error} —")
+            elif not results:
+                combo.setItemText(0, "— nada encontrado —")
+            # já tem legenda completa no 1º idioma? não gasta a cota
+            has_main = any(t.kind == "subtitle" and t.keep and not t.forced and t.language in
+                           ({languages[0], "por"} if languages[0] == "pt-br" else {languages[0]})
+                           for t in ep.tracks or [])
+            best = results[0] if results else None
+            if best and not has_main and best.language in languages:
+                combo.setCurrentIndex(1)
+            elif has_main:
+                combo.setToolTip("Este vídeo já tem legenda no seu primeiro idioma; escolha uma se quiser mesmo assim.")
+            self.table.setCellWidget(row, 1, combo)
+            self.combos.append((ep, combo))
+        lay.addWidget(self.table)
+        self.count = QLabel()
+        lay.addWidget(self.count)
+        bb = QDialogButtonBox(QDialogButtonBox.Cancel)
+        self.ok = bb.addButton("Baixar escolhidas", QDialogButtonBox.AcceptRole)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        for _, c in self.combos:
+            c.currentIndexChanged.connect(self._count)
+        self._count()
+        self.resize(1000, 420)
+
+    def _count(self):
+        n = len(self.chosen())
+        self.count.setText(f"{n} legenda(s) para baixar (cada uma gasta 1 da cota diária).")
+        self.ok.setEnabled(n > 0)
+
+    def chosen(self):
+        return [(ep, c.currentData()) for ep, c in self.combos if c.currentData() is not None]
 
 
 # ------------------------------------------------------------------ "Manter só idiomas…"
@@ -812,6 +1019,8 @@ class Workspace(QWidget):
                         lambda: [self._mark(ep, True) for ep in sel])
             m.addAction("Não processar" + n, lambda: [self._mark(ep, False) for ep in sel])
             if ready:
+                m.addAction(QIcon.fromTheme("edit-find", QIcon.fromTheme("search")),
+                            "Buscar legendas no OpenSubtitles" + n + "…", lambda: self.search_online(ready))
                 m.addAction(QIcon.fromTheme("chronometer", QIcon.fromTheme("player-time")),
                             "Sincronizar legendas novas automaticamente" + n, lambda: self.auto_sync_new(ready))
             m.addAction(QIcon.fromTheme("list-remove"), "Tirar da lista" + n, lambda: self.remove_episodes(sel))
@@ -1231,6 +1440,98 @@ class Workspace(QWidget):
                 msg += f", {len(failed)} com erro"
             self.hint.setText(msg + ".")
 
+    # ---------------------------------------------------------------- legendas na internet
+
+    def search_online(self, eps=None):
+        from .opensubs import OpenSubtitles, OSError_
+        if self.busy():
+            self.hint.setText("Espere a tarefa atual desta aba terminar.")
+            return
+        if eps is None:
+            sel = [e for e in self._selected_episodes() if e.tracks is not None and e.info]
+            eps = sel if len(sel) > 1 else [e for e in self.episodes if e.tracks is not None and e.info]
+        if not eps:
+            self.hint.setText("Abra vídeos primeiro (ou selecione quais).")
+            return
+        cfg = online_config(self.settings)
+        if not cfg["api_key"]:
+            if QMessageBox.question(self, APP, "Para buscar no OpenSubtitles falta a chave da API (grátis, criada no "
+                                               "site com uma conta). Abrir as configurações?") == QMessageBox.Yes:
+                SettingsDialog(self, self.settings).exec()
+                cfg = online_config(self.settings)
+            if not cfg["api_key"]:
+                return
+        try:
+            self.online = OpenSubtitles(cfg["api_key"])
+        except OSError_ as e:
+            QMessageBox.warning(self, APP, str(e))
+            return
+        self.online_langs = cfg["languages"]
+        self.online_found = []
+        for ep in eps:
+            self._set_status(ep, "buscando legenda…")
+        worker = OnlineSearchWorker(self.online, cfg["user"], cfg["password"], eps, cfg["languages"])
+        self._spawn(worker, self._online_searched)
+        worker.done.connect(lambda ep, res, err: (self.online_found.append((ep, res, err)),
+                                                  self._set_status(ep, f"{len(res)} legenda(s) na internet"
+                                                                   if not err else f"busca: {err}")))
+        worker.failed.connect(lambda err: QMessageBox.warning(self, APP, err))
+        self.hint.setText(f"Buscando legendas para {len(eps)} vídeo(s) no OpenSubtitles…")
+
+    def _online_searched(self):
+        found = sorted(self.online_found, key=lambda x: x[0].row)
+        if not found:
+            self.hint.setText("Busca cancelada.")
+            return
+        dlg = OnlineDialog(self, found, self.online_langs)
+        if dlg.exec() != QDialog.Accepted:
+            self.hint.setText("Nada baixado.")
+            return
+        jobs = dlg.chosen()
+        folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "legendas-baixadas"
+        self.downloaded = []
+        QTimer.singleShot(0, lambda: self._start_downloads(jobs, folder))
+
+    def _start_downloads(self, jobs, folder):
+        if self.busy():
+            QTimer.singleShot(100, lambda: self._start_downloads(jobs, folder))
+            return
+        worker = DownloadWorker(self.online, jobs, folder)
+        self._spawn(worker, self._downloads_finished)
+        worker.done.connect(self._downloaded)
+        self.hint.setText(f"Baixando {len(jobs)} legenda(s)…")
+
+    def _downloaded(self, ep, res, path, error):
+        if path is None:
+            self._set_status(ep, f"download: {error}")
+            return
+        before = len(ep.tracks)
+        self._add_track(ep, Path(path), origin=True)
+        if len(ep.tracks) > before:
+            ep.tracks[-1].language = res.language
+            ep.tracks[-1].sdh = res.hearing_impaired
+            self.downloaded.append((ep, ep.tracks[-1], res))
+        self._set_status(ep, "legenda baixada" + (" (feita para este arquivo)" if res.hash_match else ""))
+        self._mark(ep)
+        if ep is self.current:
+            self._show_tracks()
+
+    def _downloads_finished(self):
+        left = self.online.remaining
+        msg = f"{len(self.downloaded)} legenda(s) baixada(s)"
+        if left is not None:
+            msg += f" · restam {left} downloads hoje"
+        self.hint.setText(msg + ".")
+        to_sync = [(ep, t) for ep, t, res in self.downloaded if not res.hash_match]
+        if to_sync:
+            QTimer.singleShot(0, lambda: self._sync_when_idle(to_sync))
+
+    def _sync_when_idle(self, jobs):
+        if self.busy():
+            QTimer.singleShot(100, lambda: self._sync_when_idle(jobs))
+            return
+        self._run_sync(jobs)
+
     # ---------------------------------------------------------------- aplicar a vários
 
     def _selected_episodes(self) -> list[Episode]:
@@ -1409,7 +1710,7 @@ class Workspace(QWidget):
         self.progress_changed.emit()
 
     def stop(self):
-        if isinstance(self.worker, (MuxWorker, SyncWorker)):
+        if isinstance(self.worker, (MuxWorker, SyncWorker, OnlineSearchWorker, DownloadWorker)):
             self.worker.stop = True
             self.cancel.setEnabled(False)
 
@@ -1505,6 +1806,8 @@ class MainWindow(QMainWindow):
                  "Acrescenta vídeos e legendas a esta aba"),
                 ("tab-new", "Nova aba", lambda: self.new_tab(), QKeySequence.AddTab,
                  "Outro trabalho (outra série, um filme), com opções próprias; abas processam ao mesmo tempo"),
+                ("edit-find", "Buscar legendas", lambda: self.ws.search_online(), None,
+                 "Procura legendas no OpenSubtitles para os vídeos selecionados (ou todos) desta aba"),
                 ("edit-clear-all", "Limpar", lambda: self.ws.clear(), None, "Esvazia a lista desta aba")):
             a = QAction(QIcon.fromTheme(icon), text, self)
             a.triggered.connect(slot)
@@ -1517,6 +1820,9 @@ class MainWindow(QMainWindow):
         close.triggered.connect(lambda: self.close_tab(self.tabs.currentIndex()))
         self.addAction(close)
         tb.addSeparator()
+        a = QAction(QIcon.fromTheme("configure", QIcon.fromTheme("preferences-system")), "Configurações", self)
+        a.triggered.connect(lambda: SettingsDialog(self, self.settings).exec())
+        tb.addAction(a)
         a = QAction(QIcon.fromTheme("help-about"), "Sobre", self)
         a.triggered.connect(lambda: QMessageBox.about(
             self, APP, f"<b>{APP} {__version__}</b><br>Junta legendas e escolhe áudios de temporadas inteiras "

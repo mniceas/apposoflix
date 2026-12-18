@@ -11,6 +11,7 @@ base-version: '6.11'
 command: apposoflix
 finish-args:
   - --share=ipc
+  - --share=network              # busca de legendas no OpenSubtitles
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri                 # compressão AV1 pela placa de vídeo (VAAPI)

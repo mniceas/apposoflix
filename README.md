@@ -18,6 +18,10 @@ prontos para o Jellyfin, sem recomprimir o áudio.
   legenda do vídeo; corrige atraso e legenda feita para outra taxa de quadros (25 × 23,976 fps).
 - **Abas**: uma série numa aba, um filme na outra; cada aba tem as suas opções e as abas processam
   ao mesmo tempo, com a % no nome da aba e no ícone da barra de tarefas.
+- **Buscar legendas no OpenSubtitles.com**: procura pelo “hash” do arquivo (acha a legenda feita para
+  aquele vídeo exato, já sincronizada) e por série/temporada/episódio; a melhor opção já vem escolhida
+  e as que não foram feitas para o arquivo passam pela sincronia automática. Precisa de uma chave da
+  API (grátis, em Configurações); login opcional aumenta a cota diária.
 - Ouça 20 s de um áudio ou veja as primeiras falas de uma legenda antes de decidir.
 - Salve na mesma pasta, numa pasta nova junto do vídeo ou em outra pasta, com nome no padrão do Jellyfin.
 - Saída em **MKV** (aceita tudo) ou **MP4** (legendas viram texto simples; legendas de imagem e fontes
