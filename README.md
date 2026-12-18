@@ -5,6 +5,8 @@ Software para auxiliar a empacotar arquivos de vídeo locais e inserção de leg
 Junta legendas e escolhe faixas de áudio de **uma temporada inteira de uma vez**, gerando MKV ou MP4
 prontos para o Jellyfin, sem recomprimir o áudio.
 
+![Temporada aberta no ApposoFlix: lista de episódios com bandeiras dos idiomas e, embaixo, as faixas do episódio selecionado](docs/screenshots/janela.png)
+
 - Arraste a pasta da temporada: cada legenda é casada com o episódio **pelo número** (S01E05, 1x05,
   “- 05 [BD]”, “Episode 5”…), mesmo quando os nomes são diferentes do vídeo.
 - Cada vídeo mostra as suas faixas (áudios e legendas, de dentro do vídeo ou de arquivos): manter, idioma,
@@ -37,6 +39,16 @@ prontos para o Jellyfin, sem recomprimir o áudio.
   processador (SVT-AV1) ou pela placa de vídeo (VAAPI). Num Blu-ray de anime, o modo equilibrado
   deixa o vídeo com ~10–15% do tamanho.
 - Nada é apagado: o original só vai para a **lixeira** se você marcar essa opção.
+
+## Telas
+
+Botão direito nos vídeos: buscar legenda na internet, sincronizar, gerar pelo áudio e traduzir.
+
+![Menu do botão direito com as opções de legenda](docs/screenshots/menu.png)
+
+Configurações: chave do OpenSubtitles e modelo de tradução do Ollama.
+
+<img src="docs/screenshots/config.png" alt="Janela de configurações" width="560">
 
 ## Rodar sem instalar
 

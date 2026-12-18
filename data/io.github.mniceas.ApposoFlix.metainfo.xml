@@ -20,5 +20,10 @@
   <url type="homepage">https://github.com/mniceas/apposoflix</url>
   <developer id="io.github.mniceas"><name>Matheus Nicéas</name></developer>
   <content_rating type="oars-1.1"/>
-  <releases><release version="0.2.0" date="2026-12-18"/><release version="0.1.0" date="2026-12-17"/></releases>
+  <screenshots>
+    <screenshot type="default"><caption>Temporada aberta: episódios e faixas do vídeo selecionado</caption><image>https://raw.githubusercontent.com/mniceas/apposoflix/main/docs/screenshots/janela.png</image></screenshot>
+    <screenshot><caption>Menu do botão direito: buscar, sincronizar, transcrever e traduzir legendas</caption><image>https://raw.githubusercontent.com/mniceas/apposoflix/main/docs/screenshots/menu.png</image></screenshot>
+    <screenshot><caption>Configurações: OpenSubtitles e tradução local</caption><image>https://raw.githubusercontent.com/mniceas/apposoflix/main/docs/screenshots/config.png</image></screenshot>
+  </screenshots>
+  <releases><release version="0.3.0" date="2026-12-18"/><release version="0.2.0" date="2026-12-18"/><release version="0.1.0" date="2026-12-17"/></releases>
 </component>

@@ -1,5 +1,5 @@
 Name:           apposoflix
-Version:        0.2.0
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
 License:        MIT
@@ -56,6 +56,11 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 %{_metainfodir}/io.github.mniceas.ApposoFlix.metainfo.xml
 
 %changelog
+* Fri Dec 18 2026 Matheus Nicéas - 0.3.0-1
+- Buscar legendas no OpenSubtitles.com (hash do arquivo, série/episódio)
+- Gerar legenda pelo áudio (whisper.cpp, na placa de vídeo)
+- Traduzir legendas para português do Brasil no computador (Ollama)
+
 * Fri Dec 18 2026 Matheus Nicéas - 0.2.0-1
 - Abas de trabalho processadas em paralelo, progresso na barra de tarefas
 - Sincronia automática de legendas (áudio ou outra legenda), manter só alguns idiomas
