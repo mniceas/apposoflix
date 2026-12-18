@@ -283,9 +283,12 @@ TEXT_SUB_CODECS = {"subrip": ".srt", "srt": ".srt", "ass": ".ass", "ssa": ".ass"
 
 
 def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffmpeg",
-          key: EpisodeKey | None = None) -> Plan:
+          key: EpisodeKey | None = None, output: Path | None = None) -> Plan:
+    """output: caminho final escolhido pela interface (nome do Jellyfin, biblioteca, editado à mão)."""
     mp4 = opt.container == "mp4"
-    out = output_path(info, opt, key)
+    out = output or output_path(info, opt, key)
+    if out == info.path and not opt.replace_original:
+        out = out.with_name(f"{out.stem} [ApposoFlix]{out.suffix}")
     temp = out.with_name(out.stem + TEMP_TAG + out.suffix)
     plan = Plan(info, out, temp, [], replace_original=opt.replace_original, trash_subtitles=opt.trash_subtitles)
     w, err = plan.warnings, plan.errors

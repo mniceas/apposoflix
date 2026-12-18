@@ -33,10 +33,11 @@ class SyncResult:
     scale: float         # 1.0 = mesma taxa de quadros
     confidence: float    # pico da correlação em desvios-padrão (≥ 10 costuma ser certeiro)
     reference: str       # descrição da referência usada
+    threshold: float = 8.0   # áudio: 8 · transcrição: 5,5 (medido no CyberSix: certo 6,2–6,8 × errado 3,4–3,9)
 
     @property
     def reliable(self) -> bool:
-        return self.confidence >= 8
+        return self.confidence >= self.threshold
 
 
 class SyncError(RuntimeError):
@@ -156,3 +157,20 @@ def sync(info: MediaInfo, tracks: list[Track], target: Track, reference: Track |
         desc = f"áudio {reference.language} {reference.describe_format()}"
     offset, scale, conf = find_offset(ref, cues)
     return SyncResult(offset, scale, conf, desc)
+
+
+TRANSCRIPT_THRESHOLD = 5.5
+
+
+def sync_with_transcript(info: MediaInfo, target: Track, transcript: list[tuple[float, float]],
+                         ffmpeg: str = "ffmpeg") -> SyncResult:
+    """Sincronia comparando com as falas de uma transcrição do áudio (whisper).
+
+    Para desenhos e vídeos com música o tempo todo, onde a "energia de voz" do áudio não separa fala
+    de trilha: o whisper acha as falas mesmo assim (CyberSix: áudio dava confiança 2,6–3,9 e errava por
+    minutos; pela transcrição acertou com 6,2–6,8)."""
+    cues = track_cues(info, target, ffmpeg)
+    length = int(max(info.duration, max((b for _, b in cues), default=0)) * RATE) + 1
+    ref = cue_signal(transcript, length)
+    offset, scale, conf = find_offset(ref, cues)
+    return SyncResult(offset, scale, conf, "transcrição do áudio (falas achadas pelo whisper)", TRANSCRIPT_THRESHOLD)

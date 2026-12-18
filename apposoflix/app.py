@@ -15,15 +15,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSettings, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
+from PySide6.QtGui import QAction, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QRadioButton, QSplitter,
-    QTableWidget, QTableWidgetItem, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
+    QFileSystemModel, QFrame, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
+    QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem,
+    QTabWidget, QToolBar, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from . import __version__
+from .library import Identity, identify, jellyfin_stem, library_path
 from .match import Pair, SubtitleFile, pair, scan
 from .naming import LANGUAGES, SUB_EXTS, clean_release_name, flag, series_name, subtitle_tags
 from .plan import (
@@ -36,6 +38,7 @@ from .probe import MediaInfo, ProbeError, probe
 from .runner import Cancelled, run
 
 APP = "ApposoFlix"
+TAGLINE = "facilite sua vida e assista suas coisas na paz"
 APP_ID = "io.github.mniceas.ApposoFlix"
 LANG_CHOICES = [(k, f"{v.name or 'Indefinido'} ({k})") for k, v in LANGUAGES.items()]
 
@@ -50,6 +53,17 @@ class Episode:
     checked: bool = False                 # entra no processamento
     status: str = "lendo faixas…"
     status_tip: str = ""
+    ident: Identity | None = None         # série/filme, título, ano (dos arquivos ou do TMDB)
+    work: object = None                   # tmdb.Work (série ou filme)
+    ep_info: object = None                # tmdb.EpisodeInfo (nome e sinopse do episódio)
+    poster: bytes | None = None
+    custom_dir: str = ""                  # pasta de saída escolhida à mão (vazio = automática)
+    custom_name: str = ""                 # nome do arquivo escolhido à mão (sem extensão)
+    done_output: str = ""                 # arquivo gerado nesta sessão
+
+    @property
+    def movie(self) -> bool:
+        return self.pair.key is None
 
 
 # ------------------------------------------------------------------ trabalho em segundo plano
@@ -119,10 +133,41 @@ class SyncWorker(QObject):
                 break
             self.started_ep.emit(ep)
             try:
-                self.done.emit(ep, t, sync(ep.info, ep.tracks, t), "")
+                result = sync(ep.info, ep.tracks, t)
+                if not result.reliable and "áudio" in result.reference:
+                    better = self._by_transcript(ep, t)
+                    if better is not None and better.confidence / better.threshold > result.confidence / result.threshold:
+                        result = better
+                self.done.emit(ep, t, result, "")
             except Exception as e:  # noqa: BLE001
                 self.done.emit(ep, t, None, str(e))
         self.finished.emit()
+
+    def _by_transcript(self, ep, t):
+        """Pelo áudio não deu certeza (música o tempo todo, desenho…): compara com a transcrição.
+        Usa uma transcrição que já exista; senão transcreve (~1 min) se o whisper estiver instalado."""
+        from .autosync import SyncError, sync_with_transcript
+        from .transcribe import WHISPER_LANG, find_model, find_whisper, parse_srt, pick_audio, transcribe
+        ready = next((x for x in ep.tracks if x.external and "[transcrição]" in x.path.name and x.path.exists()), None)
+        if ready is not None:
+            path = ready.path
+        else:
+            audio = pick_audio(ep.tracks)
+            if audio is None or find_whisper() is None or find_model() is None:
+                return None
+            folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "legendas-geradas"
+            path = folder / f"{ep.pair.video.stem} [transcrição].{WHISPER_LANG.get(audio.language, 'und')}.srt"
+            if not path.exists():
+                self.started_ep.emit(ep)       # a interface mostra "sincronizando…" (agora pela transcrição)
+                try:
+                    transcribe(ep.info, audio, path, should_stop=lambda: self.stop)
+                except Exception:  # noqa: BLE001
+                    return None
+        cues = [(c.start, c.end) for c in parse_srt(path.read_text(encoding="utf-8", errors="replace"))]
+        try:
+            return sync_with_transcript(ep.info, t, cues)
+        except SyncError:
+            return None
 
 
 class OnlineSearchWorker(QObject):
@@ -150,10 +195,13 @@ class OnlineSearchWorker(QObject):
             if self.stop:
                 break
             k = ep.pair.key
-            query = series_name(ep.pair.video) if k else clean_release_name(ep.pair.video.stem)
+            ident = ep.ident or identify(ep.pair.video, k)
+            query = ident.title
+            quality, fps = video_quality(ep.info)
             try:
                 res = self.client.search(ep.pair.video, self.languages, query=query,
-                                         season=(k.season or 1) if k else None, episode=k.episode if k else None)
+                                         season=(k.season or 1) if k else None, episode=k.episode if k else None,
+                                         quality=quality, fps=fps)
                 self.done.emit(ep, res, "")
             except OSError_ as e:
                 self.done.emit(ep, [], str(e))
@@ -174,8 +222,10 @@ class DownloadWorker(QObject):
         for ep, res in self.jobs:
             if self.stop:
                 break
-            code = "pt-BR" if res.language == "pt-br" else res.language
-            dest = self.folder / f"{ep.pair.video.stem} [OpenSubtitles {res.file_id}].{code}.srt"
+            dest = downloaded_file(self.folder, ep, res)
+            if dest.exists() and dest.stat().st_size > 0:
+                self.done.emit(ep, res, dest, "")       # já baixada antes: não gasta a cota
+                continue
             try:
                 self.done.emit(ep, res, self.client.download(res, dest), "")
             except QuotaExceeded as e:
@@ -252,6 +302,42 @@ class TranslateWorker(QObject):
         self.finished.emit()
 
 
+class MetadataWorker(QObject):
+    """Busca no TMDB cada obra da aba (uma série = um grupo de episódios; cada filme sozinho)."""
+    done = Signal(object, object, object, object, str)   # [Episode], Work|None, {(t,e): EpisodeInfo}, pôster, erro
+    finished = Signal()
+
+    def __init__(self, client, groups, forced: dict | None = None):
+        super().__init__()
+        self.client, self.groups, self.forced = client, groups, forced or {}
+        self.stop = False
+
+    def work(self):
+        from .tmdb import TMDBError, best_match
+        for eps in self.groups:
+            if self.stop:
+                break
+            ident: Identity = eps[0].ident
+            try:
+                wid = self.forced.get(id(eps[0]))
+                if wid is None:
+                    found = best_match(self.client.search(ident.kind, ident.title, ident.year), ident.title, ident.year)
+                    wid = found.id if found else None
+                if wid is None:
+                    self.done.emit(eps, None, {}, None, "não achei no TMDB")
+                    continue
+                work = self.client.details(ident.kind, wid)
+                episodes = {}
+                if ident.kind == "serie":
+                    for season in sorted({(e.pair.key.season or 1) for e in eps if e.pair.key}):
+                        for info in self.client.season(work.id, season):
+                            episodes[(info.season, info.episode)] = info
+                self.done.emit(eps, work, episodes, self.client.image(work.poster), "")
+            except TMDBError as e:
+                self.done.emit(eps, None, {}, None, str(e))
+        self.finished.emit()
+
+
 class ModelDownloadWorker(QObject):
     progress = Signal(float)
     done = Signal(str)          # erro ("" = ok)
@@ -274,7 +360,7 @@ class ModelDownloadWorker(QObject):
 # ------------------------------------------------------------------ utilidades
 
 COL_EP, COL_VIDEO, COL_FORMAT, COL_AUDIO, COL_SUBS, COL_STATUS = range(6)
-EP_HEADERS = ["Ep.", "Vídeo", "Formato", "Áudios", "Legendas", "Situação"]
+EP_HEADERS = ["Ep. / Ano", "Vídeo", "Formato", "Áudios", "Legendas", "Informações"]
 TRACK_HEADERS = ["Manter", "Tipo", "De onde", "Formato", "Idioma", "Nome da faixa", "Padrão", "Forçada",
                  "Sincronia", ""]
 T_KEEP, T_KIND, T_FROM, T_FMT, T_LANG, T_TITLE, T_DEFAULT, T_FORCED, T_SYNC, T_PREVIEW = range(len(TRACK_HEADERS))
@@ -339,6 +425,25 @@ def video_format(info: MediaInfo) -> tuple[str, str]:
     if info.duration:
         tip += f" · {size * 8 / info.duration / 1e6:.1f} Mbps"
     return " · ".join(parts), tip
+
+
+def video_quality(info: MediaInfo | None) -> tuple[str, float]:
+    """("1080p", 23.976) do vídeo principal."""
+    from .opensubs import quality_from_size
+    v = info.videos[0] if info and info.videos else None
+    return (quality_from_size(v.width, v.height), v.fps) if v else ("", 0.0)
+
+
+def search_cache_file(ep: "Episode", languages: list[str]) -> Path:
+    import hashlib
+    v = ep.pair.video
+    try:
+        st = v.stat()
+        ident = f"{v.name}|{st.st_size}|{','.join(languages)}"
+    except OSError:
+        ident = f"{v}|{','.join(languages)}"
+    return (Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "buscas"
+            / (hashlib.sha1(ident.encode()).hexdigest() + ".json"))
 
 
 def summary(tracks: list[Track], kind: str, limit: int = 5) -> tuple[str, str]:
@@ -406,6 +511,45 @@ def online_config(settings: QSettings) -> dict:
             "languages": langs or ["pt-br", "eng"]}
 
 
+def tmdb_key(settings: QSettings) -> str:
+    return str(settings.value("tmdb/chave", "") or "").strip()
+
+
+def tmdb_client(settings: QSettings):
+    from .tmdb import TMDB
+    key = tmdb_key(settings)
+    if not key:
+        return None
+    return TMDB(key, cache_dir=Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "tmdb")
+
+
+def quota_text(settings: QSettings) -> str:
+    """Última cota do OpenSubtitles que a API informou (login ou download)."""
+    left = settings.value("opensubtitles/restantes")
+    if left in (None, ""):
+        return ""
+    allowed = settings.value("opensubtitles/permitidos")
+    when = str(settings.value("opensubtitles/cota_quando", "") or "")
+    reset = str(settings.value("opensubtitles/renova", "") or "")
+    used = f"{int(allowed) - int(left)} de {allowed} usados, " if allowed not in (None, "") else ""
+    text = f"Downloads hoje: {used}restam {left}"
+    if reset:
+        text += f" (renova {reset})"
+    return text + (f" · conferido {when}" if when else "")
+
+
+def remember_quota(settings: QSettings, client) -> None:
+    from datetime import datetime
+    if client.remaining is None:
+        return
+    settings.setValue("opensubtitles/restantes", int(client.remaining))
+    if getattr(client, "allowed", None) is not None:
+        settings.setValue("opensubtitles/permitidos", int(client.allowed))
+    if getattr(client, "reset_time", ""):
+        settings.setValue("opensubtitles/renova", client.reset_time)
+    settings.setValue("opensubtitles/cota_quando", datetime.now().strftime("%d/%m %H:%M"))
+
+
 def translate_config(settings: QSettings) -> dict:
     return {"model": str(settings.value("traducao/modelo", "translategemma:4b") or "translategemma:4b"),
             "reviewer": str(settings.value("traducao/revisao", "") or "")}
@@ -417,6 +561,7 @@ class SettingsDialog(QDialog):
         self.settings = settings
         self.setWindowTitle(f"{APP} — Configurações")
         lay = QVBoxLayout(self)
+        lay.setSizeConstraint(QVBoxLayout.SetMinimumSize)     # textos longos não espremem os campos
         box = QGroupBox("Legendas na internet (OpenSubtitles.com)")
         outer = QVBoxLayout(box)
         f = QFormLayout()
@@ -447,7 +592,39 @@ class SettingsDialog(QDialog):
         self.langs = QLineEdit(", ".join(cfg["languages"]))
         self.langs.setToolTip("Em ordem de preferência. Ex.: pt-br, eng, spa, jpn")
         f.addRow("Idiomas:", self.langs)
+        # situação da conta: conectado + cota
+        status_row = QHBoxLayout()
+        self.os_status = QLabel()
+        self.os_status.setWordWrap(True)
+        self.test_btn = QPushButton(QIcon.fromTheme("network-connect"), "Conectar")
+        self.test_btn.setToolTip("Confere a chave e o login agora e mostra a cota de downloads de hoje")
+        self.test_btn.clicked.connect(self.test_login)
+        status_row.addWidget(self.os_status, 1)
+        status_row.addWidget(self.test_btn)
+        outer.addLayout(status_row)
+        self.change_btn = QPushButton("Trocar chave ou conta…")
+        self.change_btn.clicked.connect(lambda: self._show_fields(True))
+        outer.addWidget(self.change_btn, 0, Qt.AlignLeft)
+        self._form = f
+        self._intro = intro
+        self._show_status()
         lay.addWidget(box)
+
+        mbox = QGroupBox("Pôster e informações (TMDB, o mesmo que o Jellyfin usa)")
+        mf = QVBoxLayout(mbox)
+        from .tmdb import NOTICE
+        mi = QLabel("Mostra pôster, ano, sinopse e nome dos episódios, e acerta os nomes das pastas para o "
+                    "Jellyfin. Chave grátis em <a href='https://www.themoviedb.org/settings/api'>"
+                    "themoviedb.org/settings/api</a> (serve a “Chave da API” ou o “Token de leitura”).<br>"
+                    f"<small>{NOTICE}</small>")
+        mi.setWordWrap(True)
+        mi.setOpenExternalLinks(True)
+        mf.addWidget(mi)
+        self.tmdb = QLineEdit(tmdb_key(settings))
+        self.tmdb.setPlaceholderText("cole aqui a chave ou o token do TMDB")
+        self.tmdb.setEchoMode(QLineEdit.PasswordEchoOnEdit)
+        mf.addWidget(self.tmdb)
+        lay.addWidget(mbox)
 
         from .translate import installed_models
         tbox = QGroupBox("Tradução automática (Ollama, no seu computador)")
@@ -475,10 +652,62 @@ class SettingsDialog(QDialog):
         bb.accepted.connect(self.save)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
-        self.resize(560, 0)
+        self.setMinimumWidth(580)
+        for label in (intro, mi):        # texto com quebra de linha: o Qt subestima a altura e espreme os campos
+            label.setMinimumHeight(label.heightForWidth(520) + 4)
+        for w in (self.key, self.user, self.password, self.langs, self.tmdb):
+            w.setMinimumHeight(w.sizeHint().height())
+        self.resize(580, 0)
+
+    def _show_fields(self, on: bool):
+        for i in range(self._form.rowCount()):
+            self._form.setRowVisible(i, on)
+        self._intro.setVisible(on)
+        self.change_btn.setVisible(not on)
+
+    def _show_status(self):
+        s = self.settings
+        who = str(s.value("opensubtitles/conectado", "") or "")
+        quota = quota_text(s)
+        if who and self.key.text().strip():
+            self.os_status.setText(f"<b>✔ Conectado</b>{' como ' + who if who != '-' else ' (sem login)'}"
+                                   + (f"<br>{quota}" if quota else ""))
+            self._show_fields(False)
+        else:
+            self.os_status.setText("Não conectado. Preencha e clique em Conectar." if not self.key.text().strip()
+                                   else "Ainda não conferido. Clique em Conectar.")
+            self._show_fields(True)
+
+    def test_login(self):
+        from .opensubs import OpenSubtitles, OSError_
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            client = OpenSubtitles(self.key.text().strip())
+            user = self.user.text().strip()
+            if user and self.password.text():
+                client.login(user, self.password.text())
+                client.user_info()
+            else:
+                client.check_key()
+            self.settings.setValue("opensubtitles/conectado", user if client.token else "-")
+            remember_quota(self.settings, client)
+            SESSION["password"] = self.password.text()
+            self.settings.setValue("opensubtitles/chave", self.key.text().strip())
+            self.settings.setValue("opensubtitles/usuario", user)
+            self._show_status()
+        except OSError_ as e:
+            self.settings.setValue("opensubtitles/conectado", "")
+            self.os_status.setText(f"<b>✘ Não conectou:</b> {e}")
+            self._show_fields(True)
+        finally:
+            QApplication.restoreOverrideCursor()
 
     def save(self):
         s = self.settings
+        if self.key.text().strip() != str(s.value("opensubtitles/chave", "") or "") or \
+                self.user.text().strip() != str(s.value("opensubtitles/usuario", "") or ""):
+            s.setValue("opensubtitles/conectado", "")     # mudou a conta: conferir de novo
+        s.setValue("tmdb/chave", self.tmdb.text().strip())
         s.setValue("opensubtitles/chave", self.key.text().strip())
         s.setValue("opensubtitles/usuario", self.user.text().strip())
         s.setValue("opensubtitles/idiomas", self.langs.text().strip() or "pt-br, eng")
@@ -499,6 +728,8 @@ def result_label(r) -> str:
     bits = [f"{flag(r.language)} {language_name(r.language) or r.language}"]
     if r.hash_match:
         bits.append("✔ feita para este arquivo")
+    elif r.why:
+        bits.append(r.why)
     bits.append(r.release or r.file_name or f"#{r.file_id}")
     extra = []
     if r.hearing_impaired:
@@ -507,68 +738,116 @@ def result_label(r) -> str:
         extra.append("só partes estrangeiras")
     if r.machine_translated:
         extra.append("tradução automática")
+    if r.fps and r.fps not in (0,) and "fps" not in r.why:
+        extra.append(f"{r.fps:g} fps".replace(".", ","))
     extra.append(f"{r.downloads:,} downloads".replace(",", "."))
+    if r.upload_date:
+        extra.append(f"enviada {r.upload_date[8:10]}/{r.upload_date[5:7]}/{r.upload_date[:4]}")
     return " · ".join(bits) + f"  ({', '.join(extra)})"
 
 
-class OnlineDialog(QDialog):
-    """Resultados por vídeo, com a melhor opção já escolhida; o usuário confere e baixa."""
+def downloaded_file(folder: Path, ep: "Episode", r) -> Path:
+    code = "pt-BR" if r.language == "pt-br" else r.language
+    return folder / f"{ep.pair.video.stem} [OpenSubtitles {r.file_id}].{code}.srt"
 
-    def __init__(self, parent, found: list[tuple[Episode, list, str]], languages: list[str]):
+
+class OnlineDialog(QDialog):
+    """Resultados por vídeo: as que combinam com o vídeo (★ recomendada já marcada) e as outras.
+
+    Dá para marcar mais de uma por vídeo. Mostra quais já foram baixadas (não gastam a cota) e de
+    quando é a busca (resultados guardados não fazem nova busca)."""
+    SEARCH_AGAIN = 2
+
+    def __init__(self, parent, found: list[tuple[Episode, list, str, str]], languages: list[str], folder: Path,
+                 quota: str = ""):
         super().__init__(parent)
         self.setWindowTitle("Legendas encontradas no OpenSubtitles")
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Confira a escolha de cada vídeo. “✔ feita para este arquivo” já vem sincronizada; "
-                             "as outras passam pela sincronia automática depois de baixar."))
-        self.table = QTableWidget(len(found), 2)
-        self.table.setHorizontalHeaderLabels(["Vídeo", "Legenda"])
-        self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.combos = []
-        for row, (ep, results, error) in enumerate(found):
-            name = ep.pair.key.label() if ep.pair.key else ep.pair.video.name
-            self.table.setItem(row, 0, QTableWidgetItem(name))
-            self.table.item(row, 0).setToolTip(str(ep.pair.video))
-            combo = QComboBox()
-            combo.addItem("— não baixar —", None)
-            for r in results[:25]:
-                combo.addItem(result_label(r), r)
+        intro = QLabel("★ = recomendada (já marcada). <b>Combinam com este vídeo</b>: feitas para o arquivo, ou da mesma "
+                       "qualidade e do mesmo fps (costumam vir sincronizadas). As <b>outras</b> passam pela sincronia "
+                       "automática depois de baixar. Marque mais de uma se quiser comparar.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setUniformRowHeights(True)
+        lay.addWidget(self.tree, 1)
+        self.items: list[tuple[Episode, object, QTreeWidgetItem]] = []
+        dates = set()
+        for ep, results, error, date in found:
+            if date:
+                dates.add(date)
+            name = ep.pair.key.label() if ep.pair.key else (ep.ident.title if ep.ident else ep.pair.video.name)
+            quality, fps = video_quality(ep.info)
+            head = QTreeWidgetItem([f"{name} — {ep.pair.video.name}"
+                                    + (f"   ({quality}" + (f" · {fps:g} fps".replace('.', ',') if fps else "") + ")"
+                                       if quality else "")])
+            f = head.font(0)
+            f.setBold(True)
+            head.setFont(0, f)
+            self.tree.addTopLevelItem(head)
             if error:
-                combo.setItemText(0, f"— erro: {error} —")
+                head.addChild(QTreeWidgetItem([f"erro: {error}"]))
             elif not results:
-                combo.setItemText(0, "— nada encontrado —")
-            # já tem legenda completa no 1º idioma? não gasta a cota
+                head.addChild(QTreeWidgetItem(["nada encontrado"]))
             has_main = any(t.kind == "subtitle" and t.keep and not t.forced and t.language in
                            ({languages[0], "por"} if languages[0] == "pt-br" else {languages[0]})
                            for t in ep.tracks or [])
+            fits = [r for r in results if r.fits]
+            others = [r for r in results if not r.fits]
             best = results[0] if results else None
-            if best and not has_main and best.language in languages:
-                combo.setCurrentIndex(1)
-            elif has_main:
-                combo.setToolTip("Este vídeo já tem legenda no seu primeiro idioma; escolha uma se quiser mesmo assim.")
-            self.table.setCellWidget(row, 1, combo)
-            self.combos.append((ep, combo))
-        lay.addWidget(self.table)
+            for label, group in (("Combinam com este vídeo", fits), ("Outras opções", others)):
+                if not group:
+                    continue
+                g = QTreeWidgetItem([f"{label} ({len(group)})"])
+                head.addChild(g)
+                for r in group[:30]:
+                    already = downloaded_file(folder, ep, r).exists()
+                    text = ("★ recomendada · " if r is best else "") + result_label(r) \
+                        + ("  — já baixada, não gasta a cota" if already else "")
+                    it = QTreeWidgetItem([text])
+                    it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                    on = r is best and not has_main and r.language in languages
+                    it.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
+                    it.setToolTip(0, f"{r.file_name}\nfps: {r.fps or '?'}")
+                    g.addChild(it)
+                    self.items.append((ep, r, it))
+                g.setExpanded(label.startswith("Combinam") or not fits)
+            if has_main:
+                head.setText(0, head.text(0) + "   — já tem legenda em " + (language_name(languages[0]) or languages[0])
+                             + ", nada marcado")
+                head.setToolTip(0, "Este vídeo já tem legenda no seu primeiro idioma: nada vem marcado para não gastar a cota.")
+            head.setExpanded(True)
+        self.tree.itemChanged.connect(lambda *_: self._count())
+        foot = QHBoxLayout()
         self.count = QLabel()
-        lay.addWidget(self.count)
+        self.count.setWordWrap(True)
+        foot.addWidget(self.count, 1)
+        lay.addLayout(foot)
+        self.quota = quota
         bb = QDialogButtonBox(QDialogButtonBox.Cancel)
-        self.ok = bb.addButton("Baixar escolhidas", QDialogButtonBox.AcceptRole)
+        again = bb.addButton("Buscar de novo na internet", QDialogButtonBox.ResetRole)
+        again.setToolTip("Refaz a busca destes vídeos (a busca não gasta downloads da cota, mas tem limite por minuto)")
+        again.setVisible(bool(dates))
+        again.clicked.connect(lambda: self.done(self.SEARCH_AGAIN))
+        self.ok = bb.addButton("Baixar marcadas", QDialogButtonBox.AcceptRole)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
-        for _, c in self.combos:
-            c.currentIndexChanged.connect(self._count)
+        if dates:
+            lay.insertWidget(1, QLabel(f"<i>Resultados guardados da busca de {', '.join(sorted(dates))}.</i>"))
         self._count()
-        self.resize(1000, 420)
+        self.resize(1050, 560)
 
     def _count(self):
-        n = len(self.chosen())
-        self.count.setText(f"{n} legenda(s) para baixar (cada uma gasta 1 da cota diária).")
-        self.ok.setEnabled(n > 0)
+        chosen = self.chosen()
+        new = sum(1 for _, r, it in self.items if it.checkState(0) == Qt.Checked and "já baixada" not in it.text(0))
+        self.count.setText(f"{len(chosen)} legenda(s) marcada(s); {new} gastam download da cota."
+                           + (f"<br>{self.quota}" if self.quota else ""))
+        self.ok.setEnabled(bool(chosen))
 
     def chosen(self):
-        return [(ep, c.currentData()) for ep, c in self.combos if c.currentData() is not None]
+        return [(ep, r) for ep, r, it in self.items if it.checkState(0) == Qt.Checked]
 
 
 # ------------------------------------------------------------------ "Manter só idiomas…"
@@ -619,6 +898,177 @@ class KeepDialog(QDialog):
         return {k for k, cb in self.boxes[kind].items() if cb.isChecked()}
 
 
+# ------------------------------------------------------------------ painel do pôster
+
+class InfoPanel(QScrollArea):
+    """Pôster + informações da série/filme selecionado (TMDB), como um cartaz de cinema.
+    Rola quando a janela é baixa (nada se sobrepõe)."""
+    identify = Signal()
+
+    W, H = 160, 240
+
+    def __init__(self):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setMinimumWidth(self.W + 50)
+        self.setMaximumWidth(380)
+        inner = QWidget()
+        self.setWidget(inner)
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(12, 12, 12, 12)
+        self.poster = QLabel()
+        self.poster.setFixedSize(self.W, self.H)
+        self.poster.setAlignment(Qt.AlignCenter)
+        self.poster.setStyleSheet("background: palette(base); border-radius: 6px;")
+        lay.addWidget(self.poster, 0, Qt.AlignHCenter)
+        self.title = QLabel()
+        self.title.setWordWrap(True)
+        self.title.setAlignment(Qt.AlignHCenter)
+        f = self.title.font()
+        f.setPointSizeF(f.pointSizeF() * 1.25)
+        f.setBold(True)
+        self.title.setFont(f)
+        lay.addWidget(self.title)
+        self.facts = QLabel()
+        self.facts.setWordWrap(True)
+        self.facts.setAlignment(Qt.AlignHCenter)
+        self.facts.setStyleSheet("color: palette(placeholder-text);")
+        lay.addWidget(self.facts)
+        self.text = QLabel()
+        self.text.setWordWrap(True)
+        self.text.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.text.setTextFormat(Qt.RichText)
+        self.text.setOpenExternalLinks(True)
+        lay.addWidget(self.text)
+        self.fix = QPushButton(QIcon.fromTheme("edit-find"), "Não é esse? Corrigir…")
+        self.fix.setFlat(True)
+        self.fix.clicked.connect(self.identify.emit)
+        lay.addWidget(self.fix, 0, Qt.AlignHCenter)
+        lay.addStretch(1)
+        self.show_episode(None)
+
+    def _poster(self, data: bytes | None):
+        self._data = data
+        w = max(120, min(self.W, self.viewport().width() - 40))
+        h = w * 3 // 2
+        self.poster.setFixedSize(w, h)
+        pm = QPixmap()
+        if data and pm.loadFromData(data):
+            self.poster.setPixmap(pm.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        else:
+            self.poster.setPixmap(app_icon().pixmap(min(120, w), min(120, w)))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._poster(getattr(self, "_data", None))
+
+    def show_episode(self, ep: "Episode | None", has_key: bool = True, state: str = ""):
+        self.fix.setVisible(bool(ep and ep.ident and has_key))
+        if ep is None or ep.ident is None:
+            self._poster(None)
+            self.title.setText(APP)
+            self.facts.setText(TAGLINE)
+            self.text.setText("")
+            return
+        w, i = ep.work, ep.ident
+        self._poster(ep.poster)
+        self.title.setText(i.title + (f" ({i.year})" if i.year else ""))
+        facts = ["Série" if i.kind == "serie" else "Filme"]
+        html = []
+        if w is not None:
+            facts += w.genres[:3]
+            if w.rating:
+                facts.append(f"★ {w.rating:.1f}".replace(".", ","))
+            if w.seasons:
+                facts.append(f"{w.seasons} temporada{'s' if w.seasons > 1 else ''}")
+            if w.runtime:
+                facts.append(f"{w.runtime // 60}h{w.runtime % 60:02d}" if w.runtime >= 60 else f"{w.runtime} min")
+            e = ep.ep_info
+            if e is not None:
+                html.append(f"<p><b>{ep.pair.key.label()} — {e.name or 'episódio'}</b>"
+                            + (f"<br><small>{e.air_date[8:10]}/{e.air_date[5:7]}/{e.air_date[:4]}</small>"
+                               if len(e.air_date) == 10 else "") + "</p>")
+                if e.overview:
+                    html.append(f"<p>{e.overview}</p>")
+            if w.overview:
+                html.append(f"<p style='color: gray'>{w.overview}</p>" if e is not None else f"<p>{w.overview}</p>")
+            ids = [f"<a href='{w.url}'>TMDB {w.id}</a>"]
+            if w.imdb_id:
+                ids.append(f"<a href='https://www.imdb.com/title/{w.imdb_id}/'>IMDb</a>")
+            if w.tvdb_id:
+                ids.append(f"TVDB {w.tvdb_id}")
+            html.append("<p><small>" + " · ".join(ids) + "</small></p>")
+        else:
+            html.append("<p style='color: gray'>"
+                        + (state or ("Sem informações da internet: o nome e o ano vêm dos arquivos e pastas. "
+                                     "Para pôster e sinopse, coloque a chave do TMDB em Configurações."
+                                     if not has_key else "Buscando no TMDB…")) + "</p>")
+        self.facts.setText(" · ".join(facts))
+        self.text.setText("".join(html))
+
+
+class IdentifyDialog(QDialog):
+    """Procurar a série/filme certo no TMDB quando a identificação automática errou."""
+
+    def __init__(self, parent, client, ident: Identity):
+        super().__init__(parent)
+        self.client = client
+        self.setWindowTitle("Qual é este título?")
+        lay = QVBoxLayout(self)
+        row = QHBoxLayout()
+        self.kind = QComboBox()
+        self.kind.addItem("Série", "serie")
+        self.kind.addItem("Filme", "filme")
+        self.kind.setCurrentIndex(0 if ident.kind == "serie" else 1)
+        self.query = QLineEdit(ident.title + (f" {ident.year}" if ident.year else ""))
+        go = QPushButton(QIcon.fromTheme("edit-find"), "Buscar")
+        go.clicked.connect(self.search)
+        self.query.returnPressed.connect(self.search)
+        row.addWidget(self.kind)
+        row.addWidget(self.query, 1)
+        row.addWidget(go)
+        lay.addLayout(row)
+        self.list = QListWidget()
+        self.list.itemDoubleClicked.connect(lambda _i: self.accept())
+        lay.addWidget(self.list, 1)
+        self.note = QLabel()
+        lay.addWidget(self.note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.resize(560, 420)
+        self.search()
+
+    def search(self):
+        from .library import guess_year, strip_year
+        from .tmdb import TMDBError
+        text = self.query.text().strip()
+        year = guess_year(text) if re.search(r"\b(19|20)\d\d\s*$", text) else None
+        query = strip_year(re.sub(r"\s+(19|20)\d\d\s*$", "", text))
+        self.list.clear()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            for w in self.client.search(self.kind.currentData(), query, year)[:20]:
+                it = QListWidgetItem(f"{w.title} ({w.year or '?'})" + (f" — {w.original_title}"
+                                                                     if w.original_title and w.original_title != w.title else ""))
+                it.setData(Qt.UserRole, w.id)
+                it.setToolTip(w.overview[:400])
+                self.list.addItem(it)
+            self.note.setText("" if self.list.count() else "Nada encontrado; tente outro nome (em inglês costuma achar).")
+            if self.list.count():
+                self.list.setCurrentRow(0)
+        except TMDBError as e:
+            self.note.setText(str(e))
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def chosen(self) -> tuple[str, int] | None:
+        it = self.list.currentItem()
+        return (self.kind.currentData(), it.data(Qt.UserRole)) if it else None
+
+
 # ------------------------------------------------------------------ uma aba
 
 class Workspace(QWidget):
@@ -650,31 +1100,49 @@ class Workspace(QWidget):
         lay.addWidget(self.hint)
 
         split = QSplitter(Qt.Vertical)
-        split.addWidget(self._episode_table())
+        top = QSplitter(Qt.Horizontal)
+        top.addWidget(self._episode_table())
+        self.info = InfoPanel()
+        self.info.identify.connect(self.identify_dialog)
+        top.addWidget(self.info)
+        top.setStretchFactor(0, 1)
+        top.setStretchFactor(1, 0)
+        top.setSizes([1000, 260])
+        split.addWidget(top)
         bottom = QWidget()
         bl = QHBoxLayout(bottom)
         bl.setContentsMargins(0, 0, 0, 0)
         bl.addWidget(self._tracks_box(), 3)
         bl.addWidget(self._output_box(), 1)
         split.addWidget(bottom)
-        split.setSizes([330, 400])
+        split.setSizes([500, 340])
         lay.addWidget(split, 1)
 
-        run_row = QHBoxLayout()
         self.total = QProgressBar()
         self.total.setFormat("%v de %m vídeos")
         self.total.hide()
+        lay.addWidget(self.total)
+        run_row = QHBoxLayout()
         self.go = QPushButton(QIcon.fromTheme("media-playback-start"), "Processar vídeos marcados")
         self.go.setEnabled(False)
         self.go.clicked.connect(self.start)
+        self.go.setMinimumSize(340, 46)
+        bold = self.go.font()
+        bold.setBold(True)
+        bold.setPointSizeF(bold.pointSizeF() * 1.15)
+        self.go.setFont(bold)
+        self.go.setToolTip("Gera os vídeos marcados (caixinha na coluna Ep.). Para fazer de novo um que já foi\n"
+                           "processado, marque a caixinha dele outra vez.")
         self.cancel = QPushButton(QIcon.fromTheme("process-stop"), "Parar")
+        self.cancel.setMinimumHeight(46)
         self.cancel.hide()
         self.cancel.clicked.connect(self.stop)
-        run_row.addWidget(self.total, 1)
         run_row.addStretch()
-        run_row.addWidget(self.cancel)
         run_row.addWidget(self.go)
+        run_row.addWidget(self.cancel)
+        run_row.addStretch()
         lay.addLayout(run_row)
+        self.meta_state = ""
 
         self.load_settings()
         self._hint()
@@ -721,7 +1189,6 @@ class Workspace(QWidget):
         th = self.tracks.horizontalHeader()
         for c in range(len(TRACK_HEADERS)):
             th.setSectionResizeMode(c, QHeaderView.ResizeToContents)
-        th.setSectionResizeMode(T_FROM, QHeaderView.Stretch)
         th.setSectionResizeMode(T_TITLE, QHeaderView.Stretch)
         th.setSectionsClickable(True)
         th.sectionClicked.connect(lambda c: c == T_KEEP and self._keep_menu().exec(
@@ -735,6 +1202,32 @@ class Workspace(QWidget):
         self.tracks.currentCellChanged.connect(lambda *_: self._update_buttons())
         self.tracks.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tracks.customContextMenuRequested.connect(self._track_menu)
+        self.tracks.verticalHeader().setDefaultSectionSize(34)
+        self.tracks.horizontalHeader().setDefaultAlignment(Qt.AlignCenter)
+
+        target = QHBoxLayout()
+        target.addWidget(QLabel("Vai virar:"))
+        self.t_dir = QLineEdit()
+        self.t_dir.setToolTip("Pasta onde o vídeo novo será salvo (pode editar; vale só para este vídeo)")
+        self.t_name = QLineEdit()
+        self.t_name.setToolTip("Nome do arquivo novo, sem a extensão (pode editar; vale só para este vídeo)")
+        self.t_ext = QLabel(".mkv")
+        self.t_reset = QToolButton()
+        self.t_reset.setIcon(QIcon.fromTheme("edit-undo"))
+        self.t_reset.setAutoRaise(True)
+        self.t_reset.setToolTip("Voltar ao nome e pasta automáticos")
+        self.t_reset.clicked.connect(self._reset_target)
+        self.t_dir.editingFinished.connect(lambda: self._edit_target("custom_dir", self.t_dir))
+        self.t_name.editingFinished.connect(lambda: self._edit_target("custom_name", self.t_name))
+        target.addWidget(self.t_dir, 3)
+        target.addWidget(QLabel("/"))
+        target.addWidget(self.t_name, 2)
+        target.addWidget(self.t_ext)
+        target.addWidget(self.t_reset)
+        self.t_exists = QLabel()
+        self.t_exists.setStyleSheet("color: palette(link);")
+        v.addLayout(target)
+        v.addWidget(self.t_exists)
         v.addWidget(self.tracks)
 
         row = QHBoxLayout()
@@ -764,7 +1257,14 @@ class Workspace(QWidget):
                                   "Faixas do vídeo casam pelo idioma e forçada/SDH; legendas de arquivo pelo idioma.\n"
                                   "Outras abas não são afetadas.")
         self.apply_all.clicked.connect(self.apply_to_all)
-        for w in (self.add_sub, self.del_sub, self.keep_btn, self.up, self.down):
+        self.all_on = QPushButton(QIcon.fromTheme("checkbox"), "Marcar todas")
+        self.all_on.setToolTip("Manter todas as faixas deste vídeo")
+        self.all_on.clicked.connect(lambda: self._keep_all(None, True))
+        self.all_off = QPushButton(QIcon.fromTheme("dialog-cancel"), "Desmarcar todas")
+        self.all_off.setToolTip("Tirar todas as legendas e os áudios extras deste vídeo\n"
+                                "(fica só o áudio padrão, para o vídeo não ficar mudo)")
+        self.all_off.clicked.connect(self._keep_none)
+        for w in (self.add_sub, self.del_sub, self.all_on, self.all_off, self.keep_btn, self.up, self.down):
             row.addWidget(w)
         row.addStretch()
         row.addWidget(self.apply_all)
@@ -782,6 +1282,7 @@ class Workspace(QWidget):
                     "Manter só alguns idiomas…", self.keep_languages_dialog)
         m.addSeparator()
         m.addAction("Manter todas as faixas", lambda: self._keep_all(None, True))
+        m.addAction("Desmarcar todas (fica só o áudio padrão)", self._keep_none)
         m.addAction("Manter todas as legendas", lambda: self._keep_all("subtitle", True))
         m.addAction("Tirar todas as legendas", lambda: self._keep_all("subtitle", False))
         return m
@@ -814,6 +1315,10 @@ class Workspace(QWidget):
         self.out_mode.addItem("Na mesma pasta do vídeo", "same")
         self.out_mode.addItem("Numa pasta nova junto do vídeo", "subfolder")
         self.out_mode.addItem("Em outra pasta…", "custom")
+        self.out_mode.addItem("Organizar para o Jellyfin em…", "library")
+        self.out_mode.setItemData(3, "Escolha a pasta da biblioteca (ex.: Séries ou Filmes no SSD do Jellyfin).\n"
+                                     "Séries: Série (Ano)/Season 03/Série S03E05 · Filmes: Filme (Ano)/Filme (Ano).\n"
+                                     "Os originais ficam onde estão.", Qt.ToolTipRole)
         self.out_mode.currentIndexChanged.connect(self._refresh_output_rows)
         f.addRow("Salvar:", self.out_mode)
         self.sub_tpl = QLineEdit("{pasta}-apposoflix")
@@ -824,7 +1329,8 @@ class Workspace(QWidget):
         out_row = QHBoxLayout()
         self.out_dir = QLineEdit()
         self.out_dir.setPlaceholderText("escolha a pasta")
-        self.out_dir.setToolTip("As subpastas (temporadas, filmes) são recriadas lá dentro.")
+        self.out_dir.setToolTip("“Em outra pasta”: as subpastas (temporadas, filmes) são recriadas lá dentro.\n"
+                                "“Organizar para o Jellyfin”: pasta da biblioteca; as pastas são criadas no padrão.")
         pick = QPushButton(QIcon.fromTheme("folder"), "")
         pick.setToolTip("Escolher pasta de saída")
         pick.clicked.connect(self._pick_out)
@@ -838,10 +1344,10 @@ class Workspace(QWidget):
 
         self.name_mode = QComboBox()
         self.name_mode.addItem("Igual ao original", "{name}")
-        self.name_mode.addItem("Padrão do Jellyfin (Série S01E01)", "{serie} {ep}")
+        self.name_mode.addItem("Padrão do Jellyfin (Série S01E01 · Filme (Ano))", "{jellyfin}")
         self.name_mode.addItem("Personalizado…", None)
-        self.name_mode.setToolTip("Padrão do Jellyfin: o nome da série vem da pasta (a de cima, se a pasta for "
-                                  "“S1”/“Season 1”). Filmes e vídeos sem episódio mantêm o nome original.")
+        self.name_mode.setToolTip("Padrão do Jellyfin: série “Nome S01E05”, filme “Nome (Ano)”. Nome e ano vêm do TMDB\n"
+                                  "(com a chave em Configurações) ou das pastas e arquivos.")
         self.name_mode.currentIndexChanged.connect(self._refresh_output_rows)
         f.addRow("Nome do arquivo:", self.name_mode)
         self.name_tpl = QLineEdit("{name}")
@@ -868,6 +1374,11 @@ class Workspace(QWidget):
         self.warn.setStyleSheet("color: palette(link);")
         f.addRow(self.warn)
         self.output_box = box
+        for w in (self.container, self.out_mode, self.name_mode):
+            w.currentIndexChanged.connect(lambda _i: self._show_target())
+        for w in (self.out_dir, self.name_tpl, self.sub_tpl):
+            w.textChanged.connect(lambda _t: self._show_target())
+        self.replace.toggled.connect(lambda _on: self._show_target())
         return box
 
     def _refresh_output_rows(self):
@@ -875,14 +1386,17 @@ class Workspace(QWidget):
         for w in (self.sub_tpl_label, self.sub_tpl):
             w.setVisible(mode == "subfolder")
         for w in (self.out_dir_label, self.out_dir_row):
-            w.setVisible(mode == "custom")
+            w.setVisible(mode in ("custom", "library"))
+        if mode == "library" and self.name_mode.currentData() == "{name}":
+            self.name_mode.setCurrentIndex(1)          # biblioteca do Jellyfin pede o nome do Jellyfin
         custom = self.name_mode.currentData() is None
         for w in (self.name_tpl_label, self.name_tpl):
             w.setVisible(custom)
         if not custom:
             self.name_tpl.setText(self.name_mode.currentData())
-        if mode == "custom" and not self.out_dir.text() and self.isVisible():
+        if mode in ("custom", "library") and not self.out_dir.text() and self.isVisible():
             self._pick_out()
+        self._show_target()
 
     def _pick_out(self):
         d = QFileDialog.getExistingDirectory(self, "Pasta de saída", self.out_dir.text() or str(Path.home()))
@@ -901,6 +1415,8 @@ class Workspace(QWidget):
         for attr, key in self.SAVED:
             box: QComboBox = getattr(self, attr)
             value = s.value(f"saida/{key}")
+            if value == "{serie} {ep}":
+                value = "{jellyfin}"           # padrão antigo do Jellyfin (só séries)
             if value is not None:
                 i = next((i for i in range(box.count()) if str(box.itemData(i)) == value), -1)
                 if i >= 0:
@@ -908,7 +1424,7 @@ class Workspace(QWidget):
         for attr in ("sub_tpl", "out_dir", "name_tpl"):
             value = s.value(f"saida/{attr}")
             if value:
-                getattr(self, attr).setText(value)
+                getattr(self, attr).setText("{jellyfin}" if value == "{serie} {ep}" else value)
         for attr in ("replace", "trash_subs"):
             getattr(self, attr).setChecked(s.value(f"saida/{attr}", False, type=bool))
         self._refresh_output_rows()
@@ -927,8 +1443,18 @@ class Workspace(QWidget):
     def display_name(self) -> str:
         if not self.episodes:
             return Path(self.sources[0]).name if self.sources else "Nova aba"
-        names = Counter(series_name(ep.pair.video) for ep in self.episodes)
-        return names.most_common(1)[0][0]
+        idents = [ep.ident or identify(ep.pair.video, ep.pair.key) for ep in self.episodes]
+        works = {(i.kind, i.title.lower()) for i in idents}
+        movies = sum(1 for i in idents if i.kind == "filme")
+        if len(works) == 1:
+            i = idents[0]
+            return i.title + (f" ({i.year})" if i.kind == "filme" and i.year else "")
+        if movies == len(idents):
+            return f"{movies} filmes"
+        shows = len({w for w in works if w[0] == "serie"})
+        if movies == 0:
+            return f"{shows} séries"
+        return f"{shows} série{'s' if shows > 1 else ''} e {movies} filme{'s' if movies > 1 else ''}"
 
     def progress_value(self) -> float | None:
         """0–1 enquanto processa; None parado."""
@@ -957,6 +1483,23 @@ class Workspace(QWidget):
         d = self.pick_folder()
         if d:
             self.add_paths([d])
+
+    def open_folders(self):
+        """Várias pastas de uma vez (ex.: vários filmes, ou temporadas da mesma série)."""
+        dlg = QFileDialog(self, "Escolha as pastas (Ctrl ou Shift para várias)",
+                          self.settings.value("last_dir", str(Path.home())))
+        dlg.setFileMode(QFileDialog.Directory)
+        dlg.setOption(QFileDialog.DontUseNativeDialog, True)
+        dlg.setOption(QFileDialog.ShowDirsOnly, True)
+        for view in dlg.findChildren((QListView, QTreeView)):
+            if isinstance(view.model(), QFileSystemModel):
+                view.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        dirs = [d for d in dlg.selectedFiles() if Path(d).is_dir()]
+        if dirs:
+            self.settings.setValue("last_dir", str(Path(dirs[0]).parent))
+            self.add_paths(dirs)
 
     def open_files(self):
         files = self.pick_files()
@@ -994,7 +1537,7 @@ class Workspace(QWidget):
                                                                          if s not in prev.pair.subtitles])
                 self.episodes.append(prev)
             else:
-                self.episodes.append(Episode(p, checked=bool(p.subtitles)))
+                self.episodes.append(Episode(p, checked=bool(p.subtitles), ident=identify(p.video, p.key)))
         self.current = None
         self._sort_episodes()
         self._render_all()
@@ -1054,10 +1597,14 @@ class Workspace(QWidget):
         blocked = self.table.blockSignals(True)
         many_folders = len({e.pair.video.parent for e in self.episodes}) > 1
         v = ep.pair.video
-        it = self._set(ep.row, COL_EP, ep.pair.key.label() if ep.pair.key else "—")
+        if ep.pair.key:
+            label = ep.pair.key.label()
+        else:
+            label = f"🎬 {ep.ident.year}" if ep.ident and ep.ident.year else "🎬 filme"
+        it = self._set(ep.row, COL_EP, label)
         it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
         it.setCheckState(Qt.Checked if ep.checked else Qt.Unchecked)
-        it.setToolTip("Caixinha marcada = este vídeo será processado")
+        it.setToolTip("Caixinha marcada = este vídeo será processado" + ("" if ep.pair.key else "\nFilme (ano do lançamento)"))
         self._set(ep.row, COL_VIDEO, f"{v.parent.name} / {v.name}" if many_folders else v.name, tip=str(v))
         if ep.info:
             self._set(ep.row, COL_FORMAT, *video_format(ep.info))
@@ -1069,13 +1616,40 @@ class Workspace(QWidget):
         else:
             self._set(ep.row, COL_AUDIO, *summary(ep.tracks, "audio", limit=3))
             self._set(ep.row, COL_SUBS, *summary(ep.tracks, "subtitle"))
-        self._set(ep.row, COL_STATUS, ep.status, tip=ep.status_tip or ep.status)
+        self._set(ep.row, COL_STATUS, *self._info_cell(ep))
         self.table.blockSignals(blocked)
+
+    IDLE = ("pronto", "")
+
+    def _info_cell(self, ep: Episode) -> tuple[str, str]:
+        """Coluna Informações: o que está acontecendo com o vídeo; parado, os metadados dele."""
+        meta, tip = "", []
+        if ep.ep_info is not None and ep.ep_info.name:
+            meta = ep.ep_info.name
+            tip.append(f"{ep.pair.key.label()} — {ep.ep_info.name}")
+        elif ep.work is not None:
+            w = ep.work
+            meta = " · ".join(x for x in (w.genres[0] if w.genres else "",
+                                          f"★ {w.rating:.1f}".replace(".", ",") if w.rating else "") if x) or w.title
+            tip.append(f"{w.title} ({w.year or '?'})")
+        elif ep.ident is not None and ep.ident.kind == "filme":
+            meta = ep.ident.title
+        if ep.status in self.IDLE:
+            text = meta or ep.status
+        elif ep.status.startswith("✔") and meta:
+            text = "✔ " + meta
+        else:
+            text = ep.status
+        if ep.status not in self.IDLE:
+            tip.append(ep.status_tip or ep.status)
+        if ep.done_output:
+            tip.append(f"gerado: {ep.done_output}")
+        return text, "\n".join(tip)
 
     def _set_status(self, ep: Episode, text: str, tip: str = ""):
         ep.status, ep.status_tip = text, tip
         if ep in self.episodes:
-            self._set(ep.row, COL_STATUS, text, tip=tip or text)
+            self._set(ep.row, COL_STATUS, *self._info_cell(ep))
 
     def _item_changed(self, item):
         if item.column() == COL_EP and 0 <= item.row() < len(self.episodes):
@@ -1118,10 +1692,143 @@ class Workspace(QWidget):
     def _select(self, row):
         self.current = self.episodes[row] if 0 <= row < len(self.episodes) else None
         self._show_tracks()
+        self._show_info()
+        self._show_target()
+
+    def _show_info(self):
+        self.info.show_episode(self.current, bool(tmdb_key(self.settings)), self.meta_state)
+
+    # ---------------------------------------------------------------- nome e pasta do arquivo gerado
+
+    def planned_output(self, ep: Episode, opt: Options | None = None) -> Path | None:
+        if ep.info is None:
+            return None
+        opt = opt or self.options()
+        ext = opt.container
+        ident = ep.ident or identify(ep.pair.video, ep.pair.key)
+        if opt.output_mode == "library" and opt.output_dir:
+            path = library_path(opt.output_dir, ident, ep.pair.key, ext)
+        else:
+            from .plan import output_path
+            tpl = opt.name_template
+            o = Options(**{**opt.__dict__, "name_template": "{name}" if tpl == "{jellyfin}" else tpl})
+            path = output_path(ep.info, o, ep.pair.key)
+            if tpl == "{jellyfin}":
+                path = path.with_name(f"{jellyfin_stem(ident, ep.pair.key)}.{ext}")
+        if ep.custom_dir:
+            path = Path(ep.custom_dir) / path.name
+        if ep.custom_name:
+            path = path.with_name(f"{ep.custom_name}.{ext}")
+        if path == ep.pair.video and not opt.replace_original:
+            path = path.with_name(f"{path.stem} [ApposoFlix]{path.suffix}")
+        return path
+
+    def _show_target(self):
+        ep = self.current
+        on = ep is not None and ep.info is not None
+        for w in (self.t_dir, self.t_name, self.t_reset):
+            w.setEnabled(on)
+        if not on:
+            self.t_dir.setText("")
+            self.t_name.setText("")
+            self.t_exists.setText("")
+            return
+        path = self.planned_output(ep)
+        self.t_dir.setText(str(path.parent))
+        self.t_name.setText(path.stem)
+        self.t_ext.setText(path.suffix)
+        self.t_reset.setVisible(bool(ep.custom_dir or ep.custom_name))
+        self.t_exists.setText("⚠ Já existe um arquivo com esse nome nessa pasta (ApposoFlix já processou este vídeo?). "
+                              "Ao processar você escolhe substituir ou pular." if path.exists() else "")
+        self.t_exists.setVisible(path.exists())
+
+    def _edit_target(self, attr: str, w: QLineEdit):
+        ep = self.current
+        if ep is None or ep.info is None:
+            return
+        auto_ep = Episode(ep.pair, ep.info, ident=ep.ident)
+        auto = self.planned_output(auto_ep)
+        text = w.text().strip()
+        default = str(auto.parent) if attr == "custom_dir" else auto.stem
+        setattr(ep, attr, "" if text in ("", default) else
+                (text if attr == "custom_dir" else re.sub(r'[/\\:*?"<>|]+', " ", text).strip()))
+        self._show_target()
+
+    def _reset_target(self):
+        if self.current is not None:
+            self.current.custom_dir = self.current.custom_name = ""
+            self._show_target()
+
+    # ---------------------------------------------------------------- metadados (TMDB)
+
+    def fetch_metadata(self, forced: dict | None = None, eps: list | None = None):
+        client = tmdb_client(self.settings)
+        if client is None or self.busy():
+            return
+        groups: dict = {}
+        for ep in eps or self.episodes:
+            if ep.ident is None:
+                continue
+            if forced is None and ep.work is not None:
+                continue
+            k = (ep.ident.kind, ep.ident.title.lower()) if ep.ident.kind == "serie" else ("filme", id(ep))
+            groups.setdefault(k, []).append(ep)
+        if not groups:
+            return
+        self.meta_state = "Buscando no TMDB…"
+        worker = MetadataWorker(client, list(groups.values()), forced)
+        self._spawn(worker, self._metadata_finished)
+        worker.done.connect(self._metadata_done)
+
+    def _metadata_done(self, eps, work, episodes, poster, error):
+        for ep in eps:
+            if ep not in self.episodes:
+                continue
+            if work is None:
+                ep.status_tip = f"TMDB: {error}"
+                continue
+            ep.work, ep.poster = work, poster
+            ep.ident = Identity(ep.ident.kind, work.title, work.year or ep.ident.year, work.id)
+            if ep.pair.key:
+                ep.ep_info = episodes.get((ep.pair.key.season or 1, ep.pair.key.episode))
+            self._render(ep)
+        self.meta_state = "" if work else f"TMDB: {error}"
+        if self.current in eps:
+            self._show_info()
+            self._show_target()
+        self.name_changed.emit()
+
+    def _metadata_finished(self):
+        self.meta_state = ""
+        self._show_info()
+
+    def identify_dialog(self):
+        ep = self.current
+        client = tmdb_client(self.settings)
+        if ep is None or ep.ident is None or client is None:
+            return
+        dlg = IdentifyDialog(self, client, ep.ident)
+        if dlg.exec() != QDialog.Accepted or dlg.chosen() is None:
+            return
+        kind, wid = dlg.chosen()
+        if ep.ident.kind == "serie" and kind == "serie":
+            same = [e for e in self.episodes if e.ident and e.ident.kind == "serie"
+                    and e.ident.title.lower() == ep.ident.title.lower()]
+        else:
+            same = [ep]
+        for e in same:
+            e.ident = Identity(kind, e.ident.title, e.ident.year)
+            e.work = e.ep_info = e.poster = None
+        if self.busy():
+            self.hint.setText("Espere a tarefa atual desta aba terminar.")
+            return
+        self.fetch_metadata({id(same[0]): wid}, same)
 
     def _episode_menu(self, pos):
         m = QMenu(self)
         m.addAction(QIcon.fromTheme("folder-open"), "Abrir pasta…", self.open_folder)
+        m.addAction(QIcon.fromTheme("folder-new", QIcon.fromTheme("folder-open")), "Abrir várias pastas…",
+                    self.open_folders)
         m.addAction(QIcon.fromTheme("list-add"), "Adicionar arquivos…", self.open_files)
         sel = self._selected_episodes()
         if sel:
@@ -1197,14 +1904,16 @@ class Workspace(QWidget):
             "media-view-subtitles-symbolic", QIcon.fromTheme("add-subtitle")),
                                 "Áudio" if t.kind == "audio" else "Legenda")
         origin = QTableWidgetItem(QIcon.fromTheme("document-new") if t.external else QIcon(),
-                                  t.path.name if t.external else "no vídeo")
+                                  "arquivo" if t.external else "no vídeo")
         origin.setToolTip(str(t.path) if t.external else "faixa que já está dentro do vídeo")
         fmt = QTableWidgetItem(t.describe_format())
         lang = QComboBox()
         lang.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         lang.setMinimumContentsLength(13)
         for k, label in LANG_CHOICES:
-            lang.addItem(f"{flag(k)}  {label}" if flag(k) != "?" else label, k)
+            short = language_name(k) or label
+            lang.addItem(f"{flag(k)}  {short}" if flag(k) not in ("?", k) else short, k)
+            lang.setItemData(lang.count() - 1, label, Qt.ToolTipRole)
         if lang.findData(t.language) < 0:
             label = f"{language_name(t.language)} ({t.language})" if language_name(t.language) != t.language \
                 else t.language
@@ -1221,6 +1930,7 @@ class Workspace(QWidget):
         frc.setChecked(t.forced)
         frc.toggled.connect(lambda on, t=t: self._edit(t, forced=on))
         for c, it in ((T_KIND, kind), (T_FROM, origin), (T_FMT, fmt)):
+            it.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             if not t.keep:
                 it.setForeground(self.palette().placeholderText())
             self.tracks.setItem(r, c, it)
@@ -1349,6 +2059,23 @@ class Workspace(QWidget):
         self._rebuild_tracks()
         self.hint.setText("Feito neste vídeo. Para repetir nos outros: “Aplicar a todos os vídeos”.")
 
+    def _keep_none(self):
+        ep = self.current
+        if ep is None or not ep.tracks:
+            return
+        audios = [t for t in ep.tracks if t.kind == "audio"]
+        main = next((t for t in audios if t.default and t.keep), None) or next((t for t in audios if t.keep), None) \
+            or (audios[0] if audios else None)
+        for t in ep.tracks:
+            if t.kind in ("audio", "subtitle") and t is not main:
+                t.keep = False
+                t.default = False
+        if main is not None:
+            main.keep = main.default = True
+        self._mark(ep)
+        self._rebuild_tracks()
+        self.hint.setText("Ficou só o áudio padrão. Para repetir nos outros vídeos: “Aplicar a todos os vídeos”.")
+
     def keep_languages_dialog(self):
         ep = self.current
         if ep is None or not ep.tracks:
@@ -1375,6 +2102,8 @@ class Workspace(QWidget):
         ready = ep is not None and ep.tracks is not None and ep.info is not None and not self.busy_muxing()
         self.add_sub.setEnabled(ready)
         self.keep_btn.setEnabled(ready and bool(ep.tracks))
+        self.all_on.setEnabled(ready and bool(ep.tracks))
+        self.all_off.setEnabled(ready and bool(ep.tracks))
         self.apply_all.setEnabled(ready and len(self.episodes) > 1)
         r = self.tracks.currentRow()
         self.del_sub.setEnabled(ready and 0 <= r < len(ep.tracks) and ep.tracks[r].external)
@@ -1554,7 +2283,7 @@ class Workspace(QWidget):
                                   + fps.replace("\n", " "))
             elif QMessageBox.question(
                     self, APP, f"O melhor encaixe achado foi {res.offset:+.2f} s, mas com pouca certeza "
-                               f"(confiança {res.confidence:.0f}; acima de 8 é seguro).\n\nA legenda pode ser de outra "
+                               f"(confiança {res.confidence:.1f}; acima de {res.threshold:g} é seguro).\n\nA legenda pode ser de outra "
                                "versão do vídeo (cenas cortadas) ou de outro episódio.\n\nAplicar mesmo assim?"
                     ) == QMessageBox.Yes:
                 t.offset, t.scale = res.offset, res.scale
@@ -1570,7 +2299,7 @@ class Workspace(QWidget):
 
     # ---------------------------------------------------------------- legendas na internet
 
-    def search_online(self, eps=None):
+    def search_online(self, eps=None, force: bool = False):
         from .opensubs import OpenSubtitles, OSError_
         if self.busy():
             self.hint.setText("Espere a tarefa atual desta aba terminar.")
@@ -1595,28 +2324,67 @@ class Workspace(QWidget):
             QMessageBox.warning(self, APP, str(e))
             return
         self.online_langs = cfg["languages"]
+        self.online_eps = eps
         self.online_found = []
+        todo = []
         for ep in eps:
+            cached = None if force else self._cached_search(ep)
+            if cached is not None:
+                self.online_found.append((ep, cached[0], "", cached[1]))
+            else:
+                todo.append(ep)
+        if not todo:
+            self._online_searched()
+            return
+        for ep in todo:
             self._set_status(ep, "buscando legenda…")
-        worker = OnlineSearchWorker(self.online, cfg["user"], cfg["password"], eps, cfg["languages"])
+        worker = OnlineSearchWorker(self.online, cfg["user"], cfg["password"], todo, cfg["languages"])
         self._spawn(worker, self._online_searched)
-        worker.done.connect(lambda ep, res, err: (self.online_found.append((ep, res, err)),
-                                                  self._set_status(ep, f"{len(res)} legenda(s) na internet"
-                                                                   if not err else f"busca: {err}")))
+        worker.done.connect(self._online_result)
         worker.failed.connect(lambda err: QMessageBox.warning(self, APP, err))
-        self.hint.setText(f"Buscando legendas para {len(eps)} vídeo(s) no OpenSubtitles…")
+        self.hint.setText(f"Buscando legendas para {len(todo)} vídeo(s) no OpenSubtitles…"
+                          + (f" ({len(eps) - len(todo)} já buscados antes)" if len(eps) > len(todo) else ""))
+
+    def _cached_search(self, ep):
+        import json
+        from .opensubs import Result, rank
+        f = search_cache_file(ep, self.online_langs)
+        try:
+            data = json.loads(f.read_text())
+        except (OSError, ValueError):
+            return None
+        results = [Result.from_dict(d) for d in data.get("results", [])]
+        quality, fps = video_quality(ep.info)
+        return rank(results, ep.pair.video.name, self.online_langs, quality, fps), data.get("date", "")
+
+    def _online_result(self, ep, res, err):
+        import json
+        from datetime import datetime
+        self.online_found.append((ep, res, err, ""))
+        self._set_status(ep, f"{len(res)} legenda(s) na internet" if not err else f"busca: {err}")
+        if not err:
+            f = search_cache_file(ep, self.online_langs)
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps({"date": datetime.now().strftime("%d/%m %H:%M"),
+                                     "results": [r.to_dict() for r in res]}))
 
     def _online_searched(self):
         found = sorted(self.online_found, key=lambda x: x[0].row)
         if not found:
             self.hint.setText("Busca cancelada.")
             return
-        dlg = OnlineDialog(self, found, self.online_langs)
-        if dlg.exec() != QDialog.Accepted:
-            self.hint.setText("Nada baixado.")
+        folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "legendas-baixadas"
+        remember_quota(self.settings, self.online)
+        dlg = OnlineDialog(self, found, self.online_langs, folder, quota_text(self.settings))
+        code = dlg.exec()
+        if code == OnlineDialog.SEARCH_AGAIN:
+            eps = self.online_eps
+            QTimer.singleShot(0, lambda: self.search_online(eps, force=True))
+            return
+        if code != QDialog.Accepted:
+            self.hint.setText("Nada baixado. Os resultados ficaram guardados: buscar de novo não repete a busca.")
             return
         jobs = dlg.chosen()
-        folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "legendas-baixadas"
         self.downloaded = []
         QTimer.singleShot(0, lambda: self._start_downloads(jobs, folder))
 
@@ -1645,10 +2413,11 @@ class Workspace(QWidget):
             self._show_tracks()
 
     def _downloads_finished(self):
-        left = self.online.remaining
+        remember_quota(self.settings, self.online)
         msg = f"{len(self.downloaded)} legenda(s) baixada(s)"
-        if left is not None:
-            msg += f" · restam {left} downloads hoje"
+        quota = quota_text(self.settings)
+        if quota:
+            msg += " · " + quota.split(" · conferido")[0]
         self.hint.setText(msg + ".")
         to_sync = [(ep, t) for ep, t, res in self.downloaded if not res.hash_match]
         if to_sync:
@@ -1911,7 +2680,8 @@ class Workspace(QWidget):
             video="av1" if preset else "copy",
             av1_encoder=self.encoder.currentData(),
             av1_preset=preset or "balanced",
-            output_mode=self.out_mode.currentData() if (self.out_mode.currentData() != "custom" or out) else "same",
+            output_mode=self.out_mode.currentData() if (self.out_mode.currentData() not in ("custom", "library")
+                                                        or out) else "same",
             output_dir=Path(out) if out else None,
             source_root=self._common_root(),
             subfolder_template=self.sub_tpl.text().strip() or "{pasta}-apposoflix",
@@ -1940,15 +2710,37 @@ class Workspace(QWidget):
         opt = self.options()
         try:
             opt.subfolder_template.format(name="x", serie="x", ep="x", pasta="x")
-            opt.name_template.format(name="x", serie="x", ep="x", pasta="x")
+            opt.name_template.format(name="x", serie="x", ep="x", pasta="x", jellyfin="x")
         except (KeyError, IndexError, ValueError):
             QMessageBox.warning(self, APP, "Nos nomes só valem {name}, {serie}, {ep} e {pasta}.")
             return
+        if self.out_mode.currentData() == "library" and not opt.output_dir:
+            QMessageBox.warning(self, APP, "Escolha a pasta da biblioteca do Jellyfin (Séries ou Filmes).")
+            return
+        marked = [ep for ep in self.episodes if ep.info and ep.checked]
+        existing = [ep for ep in marked if self.planned_output(ep, opt).exists()]
+        skip = set()
+        if existing:
+            box = QMessageBox(QMessageBox.Question, APP,
+                              f"{len(existing)} vídeo(s) já têm um arquivo pronto com o mesmo nome no destino "
+                              "(provavelmente já processados pelo ApposoFlix):\n\n"
+                              + "\n".join(self.planned_output(e, opt).name for e in existing[:6])
+                              + ("\n…" if len(existing) > 6 else ""), parent=self)
+            replace = box.addButton("Substituir", QMessageBox.AcceptRole)
+            skip_btn = box.addButton("Pular esses", QMessageBox.ActionRole)
+            box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(skip_btn)
+            box.exec()
+            if box.clickedButton() is skip_btn:
+                skip = {id(e) for e in existing}
+            elif box.clickedButton() is not replace:
+                return
         jobs, problems, outputs = [], [], {}
-        for ep in self.episodes:
-            if not ep.info or not ep.checked:
+        for ep in marked:
+            if id(ep) in skip:
+                self._set_status(ep, "pulado (já existe)")
                 continue
-            plan = build(ep.info, ep.tracks, opt, key=ep.pair.key)
+            plan = build(ep.info, ep.tracks, opt, key=ep.pair.key, output=self.planned_output(ep, opt))
             if plan.output in outputs:
                 plan.errors.append(f"mesmo nome de saída de {outputs[plan.output]}")
             outputs[plan.output] = ep.pair.video.name
@@ -1960,7 +2752,10 @@ class Workspace(QWidget):
                 problems.append(f"{ep.pair.video.name}: {'; '.join(plan.errors)}")
                 self._set_status(ep, "não dá: " + "; ".join(plan.errors))
         if not jobs and not problems:
-            QMessageBox.information(self, APP, "Nenhum vídeo marcado para processar.")
+            if skip:
+                self.hint.setText("Nada a processar: os vídeos marcados já estavam prontos no destino.")
+            else:
+                QMessageBox.information(self, APP, "Nenhum vídeo marcado para processar.")
             return
         if problems and not jobs:
             QMessageBox.warning(self, APP, "Nenhum vídeo pode ser processado:\n\n" + "\n".join(problems[:10]))
@@ -2016,8 +2811,11 @@ class Workspace(QWidget):
         label = {"ok": "✔ pronto", "erro": "✘ erro", "cancelado": "parado"}[status]
         self._set_status(ep, f"{label}: {msg}" if msg else label, tip=msg)
         if status == "ok":
-            ep.checked = False      # já foi: não reprocessa se apertar de novo
+            ep.checked = False      # já foi: não reprocessa se apertar de novo (marque de novo para refazer)
+            ep.done_output = str(self.planned_output(ep)) if ep.info else ""
             self._render(ep)
+            if ep is self.current:
+                self._show_target()
         self.jobs_done += 1
         self.job_fraction = 0.0
         self.total.setValue(self.jobs_done)
@@ -2069,6 +2867,8 @@ class Workspace(QWidget):
         self.go.setEnabled(any(ep.info for ep in self.episodes))
         self._hint()
         self._update_buttons()
+        self._show_target()
+        QTimer.singleShot(0, self.fetch_metadata)
 
     def _set(self, row, col, text, tip=None):
         it = self.table.item(row, col)
@@ -2091,7 +2891,7 @@ class Workspace(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(APP)
+        self.setWindowTitle(f"{APP} — {TAGLINE}")
         self.setWindowIcon(app_icon())
         self.settings = QSettings(APP, APP)
         self.taskbar = TaskbarProgress()
@@ -2127,6 +2927,9 @@ class MainWindow(QMainWindow):
         for icon, text, slot, keys, tip in (
                 ("folder-open", "Abrir pasta", lambda: self.ws.open_folder(), QKeySequence.Open,
                  "Acrescenta uma pasta (temporada, filme) a esta aba"),
+                ("folder-new", "Várias pastas", lambda: self.ws.open_folders(), None,
+                 "Acrescenta várias pastas de uma vez (Ctrl ou Shift na janela de escolha): vários filmes,\n"
+                 "ou temporadas da mesma série"),
                 ("list-add", "Adicionar arquivos", lambda: self.ws.open_files(), None,
                  "Acrescenta vídeos e legendas a esta aba"),
                 ("tab-new", "Nova aba", lambda: self.new_tab(), QKeySequence.AddTab,
@@ -2149,10 +2952,20 @@ class MainWindow(QMainWindow):
         a.triggered.connect(lambda: SettingsDialog(self, self.settings).exec())
         tb.addAction(a)
         a = QAction(QIcon.fromTheme("help-about"), "Sobre", self)
-        a.triggered.connect(lambda: QMessageBox.about(
-            self, APP, f"<b>{APP} {__version__}</b><br>Junta legendas e escolhe áudios de temporadas inteiras "
-                       "de uma vez, em MKV ou MP4, sem recomprimir o áudio.<br>Usa o ffmpeg."))
+        a.triggered.connect(self.about)
         tb.addAction(a)
+
+    def about(self):
+        from .tmdb import NOTICE
+        QMessageBox.about(
+            self, f"Sobre o {APP}",
+            f"<h3>{APP} {__version__}</h3><p><i>{TAGLINE[0].upper() + TAGLINE[1:]}.</i></p>"
+            "<p>Junta legendas e escolhe áudios de temporadas inteiras de uma vez, em MKV ou MP4, sem recomprimir "
+            "o áudio, com nomes e pastas no padrão do Jellyfin.</p>"
+            "<p>Usa o ffmpeg; whisper.cpp para transcrever; Ollama para traduzir; legendas do "
+            "<a href='https://www.opensubtitles.com'>OpenSubtitles.com</a>; informações e pôsteres do "
+            f"<a href='https://www.themoviedb.org'>TMDB</a>.<br><small>{NOTICE}</small></p>"
+            "<p><a href='https://github.com/mniceas/apposoflix'>github.com/mniceas/apposoflix</a> · licença MIT</p>")
 
     @property
     def ws(self) -> Workspace:
@@ -2217,7 +3030,7 @@ class MainWindow(QMainWindow):
             total = sum(n for _, n in active)
             overall = sum(v * n for v, n in active) / total if total else None
         if overall is None:
-            self.setWindowTitle(APP)
+            self.setWindowTitle(f"{APP} — {TAGLINE}")
         else:
             tabs = f" ({running} abas)" if running > 1 else ""
             self.setWindowTitle(f"{overall * 100:.0f}% processando{tabs} — {APP}")

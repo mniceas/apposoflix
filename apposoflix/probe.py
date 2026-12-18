@@ -26,6 +26,7 @@ class Stream:
     sdh: bool = False           # disposição hearing_impaired
     width: int = 0
     height: int = 0
+    fps: float = 0.0            # quadros por segundo (vídeo)
 
     def describe(self) -> str:
         parts = [self.language if self.language != "und" else "?", self.codec]
@@ -64,6 +65,15 @@ class MediaInfo:
         return self.of("attachment")
 
 
+def _rate(text: str) -> float:
+    """"24000/1001" → 23.976."""
+    try:
+        num, _, den = text.partition("/")
+        return round(float(num) / float(den or 1), 3) if float(den or 1) else 0.0
+    except ValueError:
+        return 0.0
+
+
 class ProbeError(RuntimeError):
     pass
 
@@ -96,5 +106,6 @@ def probe(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
             sdh=bool(disp.get("hearing_impaired")),
             width=int(s.get("width") or 0),
             height=int(s.get("height") or 0),
+            fps=_rate(s.get("avg_frame_rate") or s.get("r_frame_rate") or ""),
         ))
     return info

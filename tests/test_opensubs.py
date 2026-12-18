@@ -124,3 +124,19 @@ class OpenSubtitlesTest(unittest.TestCase):
             c.download(res[0], Path(self.tmp.name) / "x.srt")
         with self.assertRaisesRegex(OSError_, "chave"):
             OpenSubtitles("")
+
+
+class RankQualityTest(unittest.TestCase):
+    def test_combina_por_qualidade_e_fps(self):
+        from apposoflix.opensubs import Result, rank
+        def r(i, rel, fps, hash_=False, lang="pt-br", dl=10):
+            return Result(i, lang, rel, hash_, False, False, False, dl, fps, rel + ".srt")
+        res = rank([r(1, "Show.S01E01.720p.HDTV", 23.976, dl=9000),
+                    r(2, "Show.S01E01.1080p.WEB-DL", 23.976),
+                    r(3, "Show.S01E01.1080p.BluRay", 25.0, dl=5000),
+                    r(4, "Show.S01E01.2160p.WEB", 23.976, hash_=True)],
+                   "Show.S01E01.1080p.WEB-DL.mkv", ["pt-br"], quality="1080p", fps=23.976)
+        self.assertEqual([x.file_id for x in res][:2], [4, 2])      # hash, depois mesma qualidade + fps
+        fits = {x.file_id: x.fits for x in res}
+        self.assertEqual(fits, {4: True, 2: True, 1: False, 3: False})   # 25 fps nunca "combina"
+        self.assertIn("1080p", next(x for x in res if x.file_id == 2).why)

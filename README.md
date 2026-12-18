@@ -1,11 +1,13 @@
 # ApposoFlix
 
+*Facilite sua vida e assista suas coisas na paz.*
+
 Software para auxiliar a empacotar arquivos de vídeo locais e inserção de legendas.
 
 Junta legendas e escolhe faixas de áudio de **uma temporada inteira de uma vez**, gerando MKV ou MP4
 prontos para o Jellyfin, sem recomprimir o áudio.
 
-![Temporada aberta no ApposoFlix: lista de episódios com bandeiras dos idiomas e, embaixo, as faixas do episódio selecionado](docs/screenshots/janela.png)
+![Temporada aberta no ApposoFlix: lista de episódios com o nome de cada um, pôster e informações da série ao lado e, embaixo, as faixas do episódio e o caminho no padrão do Jellyfin](docs/screenshots/janela.png)
 
 - Arraste a pasta da temporada: cada legenda é casada com o episódio **pelo número** (S01E05, 1x05,
   “- 05 [BD]”, “Episode 5”…), mesmo quando os nomes são diferentes do vídeo.
@@ -17,13 +19,21 @@ prontos para o Jellyfin, sem recomprimir o áudio.
   lê o texto da legenda.
 - **Manter só alguns idiomas**: um release com 33 legendas vira pt-BR + inglês na temporada inteira.
 - **Sincronia automática**: compara as falas com o áudio (no 5.1, só o canal dos diálogos) ou com outra
-  legenda do vídeo; corrige atraso e legenda feita para outra taxa de quadros (25 × 23,976 fps).
+  legenda do vídeo; corrige atraso e legenda feita para outra taxa de quadros (25 × 23,976 fps). Em
+  desenhos e vídeos com música o tempo todo, onde o áudio não basta, compara com a transcrição das falas.
+- **Pronto para o Jellyfin**: “Organizar para o Jellyfin em…” cria `Série (Ano) [tmdbid-…]/Season 03/Série S03E05.mkv`
+  e `Filme (Ano) [tmdbid-…]/Filme (Ano).mkv` na pasta da biblioteca (os originais ficam onde estão). O caminho
+  de cada vídeo aparece em “Vai virar” e pode ser editado. Se o arquivo já existe, o app pergunta se
+  substitui ou pula.
+- **Pôster e informações** do [TMDB](https://www.themoviedb.org) (o mesmo que o Jellyfin usa): ano, gêneros,
+  nota, sinopse e o nome de cada episódio, com chave grátis em Configurações. Errou a obra? “Corrigir…”.
 - **Abas**: uma série numa aba, um filme na outra; cada aba tem as suas opções e as abas processam
   ao mesmo tempo, com a % no nome da aba e no ícone da barra de tarefas.
 - **Buscar legendas no OpenSubtitles.com**: procura pelo “hash” do arquivo (acha a legenda feita para
-  aquele vídeo exato, já sincronizada) e por série/temporada/episódio; a melhor opção já vem escolhida
-  e as que não foram feitas para o arquivo passam pela sincronia automática. Precisa de uma chave da
-  API (grátis, em Configurações); login opcional aumenta a cota diária.
+  aquele vídeo exato, já sincronizada) e por série/temporada/episódio. Separa as que **combinam com o
+  vídeo** (mesma qualidade, 1080p/4K, e mesmo fps) das outras, marca uma recomendada e deixa baixar mais
+  de uma. A busca fica guardada e legenda já baixada não gasta a cota de novo; Configurações mostra
+  se está conectado e quantos downloads restam hoje. Precisa de uma chave da API (grátis).
 - **Gerar legenda pelo áudio** (vídeo sem legenda): transcrição local com o whisper.cpp na placa de vídeo
   (Vulkan). Num episódio de 45 min: ~1 min na RX 7600, 95% das palavras da legenda oficial. O modelo
   (1,6 GB) é baixado na primeira vez. O Flatpak já traz o whisper.cpp; fora dele, instale o `whisper-cli`.
@@ -42,13 +52,23 @@ prontos para o Jellyfin, sem recomprimir o áudio.
 
 ## Telas
 
+Vários filmes numa aba, organizados para a biblioteca de filmes do Jellyfin:
+
+![Aba com dois filmes, o ano na primeira coluna e o pôster ao lado](docs/screenshots/filmes.png)
+
 Botão direito nos vídeos: buscar legenda na internet, sincronizar, gerar pelo áudio e traduzir.
 
 ![Menu do botão direito com as opções de legenda](docs/screenshots/menu.png)
 
-Configurações: chave do OpenSubtitles e modelo de tradução do Ollama.
+Legendas encontradas: as que combinam com o vídeo primeiro, uma recomendada.
+
+![Resultados da busca de legendas agrupados por episódio](docs/screenshots/busca.png)
+
+Configurações: OpenSubtitles, TMDB e modelo de tradução do Ollama.
 
 <img src="docs/screenshots/config.png" alt="Janela de configurações" width="560">
+
+*(As telas usam títulos fictícios, vídeos de teste e um pôster desenhado.)*
 
 ## Rodar sem instalar
 

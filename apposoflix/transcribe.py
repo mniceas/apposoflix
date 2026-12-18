@@ -101,8 +101,12 @@ def pick_audio(tracks: list[Track]) -> Track | None:
     if not audios:
         return None
     kept = [t for t in audios if t.keep] or audios
-    original = [t for t in kept if t.language not in ("pt-br", "pt-pt", "por")]
-    return (original or kept)[0]
+    talk = [t for t in kept if not _COMMENTARY.search(f"{t.title} {t.orig_title}")] or kept
+    original = [t for t in talk if t.language not in ("pt-br", "pt-pt", "por")]
+    return (original or talk)[0]
+
+
+_COMMENTARY = re.compile(r"comment|coment[aá]r|director|diretor", re.I)
 
 
 # ---------------------------------------------------------------- limpeza

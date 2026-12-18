@@ -55,6 +55,17 @@ class Result:
     fps: float
     file_name: str
     score: float = 0.0
+    upload_date: str = ""
+    trusted: bool = False
+    fits: bool = False      # combina com o vídeo: feita para o arquivo, ou mesma qualidade e mesmo fps
+    why: str = ""           # por que combina ("mesma release 1080p WEB", "23,976 fps"…)
+
+    def to_dict(self) -> dict:
+        return dict(self.__dict__)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Result":
+        return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
 def moviehash(path: str | Path) -> str | None:
@@ -81,16 +92,64 @@ def _tokens(name: str) -> set[str]:
     return {t for t in _TOKEN.findall(name.lower()) if len(t) > 1}
 
 
-def rank(results: list[Result], video_name: str, languages: list[str]) -> list[Result]:
-    """Ordena do melhor para o pior: idioma preferido, feita para o arquivo, mesma release, sem
-    "só partes estrangeiras", não traduzida por máquina, mais baixada."""
+_QUALITY = [("2160p", re.compile(r"2160p|\b4k\b|\buhd\b", re.I)), ("1080p", re.compile(r"1080[pi]", re.I)),
+            ("720p", re.compile(r"720p", re.I)), ("480p", re.compile(r"480p|\bsd\b|dvdrip|xvid", re.I))]
+_SOURCE = [("WEB", re.compile(r"web[ ._-]?(dl|rip)?\b|\b(amzn|nf|dsnp|hmax|atvp|max)\b", re.I)),
+           ("BluRay", re.compile(r"blu[ ._-]?ray|bdrip|brrip|\bbd\b|remux", re.I)),
+           ("HDTV", re.compile(r"hdtv", re.I)), ("DVD", re.compile(r"dvd", re.I))]
+
+
+def quality_of(text: str) -> str:
+    return next((q for q, rx in _QUALITY if rx.search(text or "")), "")
+
+
+def source_of(text: str) -> str:
+    return next((q for q, rx in _SOURCE if rx.search(text or "")), "")
+
+
+def quality_from_size(width: int, height: int) -> str:
+    if width >= 3800 or height >= 2000:
+        return "2160p"
+    if width >= 1900 or height >= 1000:
+        return "1080p"
+    if width >= 1260 or height >= 700:
+        return "720p"
+    return "480p" if height else ""
+
+
+def rank(results: list[Result], video_name: str, languages: list[str], quality: str = "",
+         fps: float = 0.0) -> list[Result]:
+    """Ordena do melhor para o pior e marca as que combinam com o vídeo (r.fits).
+
+    Combina: feita para o arquivo (hash) ou, sem hash, mesma qualidade (1080p/2160p…) e mesmo fps —
+    legenda de outra release com o mesmo fps costuma estar perto da sincronia; fps diferente nunca.
+    Ordem: idioma preferido, combina, mesma release/fonte, sem "só partes estrangeiras", não traduzida
+    por máquina, mais baixada."""
     mine = _tokens(Path(video_name).stem)
+    my_source = source_of(video_name)
     for r in results:
         lang_pos = languages.index(r.language) if r.language in languages else len(languages)
-        overlap = len(mine & _tokens(r.release)) / max(len(mine), 1)
-        r.score = (-lang_pos * 1000 + (500 if r.hash_match else 0) + overlap * 200
+        text = f"{r.release} {r.file_name}"
+        overlap = len(mine & _tokens(text)) / max(len(mine), 1)
+        q, src = quality_of(text), source_of(text)
+        same_fps = bool(fps and r.fps and abs(r.fps - fps) < 0.05)
+        fps_bad = bool(fps and r.fps and not same_fps)
+        reasons = []
+        if r.hash_match:
+            reasons.append("feita para este arquivo")
+        if quality and q == quality:
+            reasons.append(q)
+        if my_source and src == my_source:
+            reasons.append(src)
+        if same_fps:
+            reasons.append(f"{r.fps:g} fps".replace(".", ","))
+        r.fits = r.hash_match or (not fps_bad and (q == quality if quality else False) and (same_fps or not r.fps))
+        r.why = " · ".join(reasons)
+        r.score = (-lang_pos * 1000 + (500 if r.hash_match else 0) + (250 if r.fits else 0) + overlap * 200
+                   + (40 if my_source and src == my_source else 0) - (200 if fps_bad else 0)
+                   - (60 if quality and q and q != quality else 0)
                    - (300 if r.foreign_parts_only else 0) - (150 if r.machine_translated else 0)
-                   - (20 if r.hearing_impaired else 0) + min(r.downloads, 100_000) / 1000)
+                   + (15 if r.trusted else 0) - (20 if r.hearing_impaired else 0) + min(r.downloads, 100_000) / 1000)
     return sorted(results, key=lambda r: r.score, reverse=True)
 
 
@@ -103,6 +162,8 @@ class OpenSubtitles:
         self.user_agent = user_agent
         self.token: str | None = None
         self.remaining: int | None = None
+        self.allowed: int | None = None
+        self.reset_time: str = ""
         self._next_request = 0.0
 
     # ------------------------------------------------------------ HTTP
@@ -161,10 +222,24 @@ class OpenSubtitles:
             self.base = (base if base.startswith("http") else "https://" + base).rstrip("/") + "/api/v1/"
         user = r.get("user") or {}
         if "allowed_downloads" in user:
+            self.allowed = user.get("allowed_downloads")
             self.remaining = user.get("allowed_downloads")
 
+    def check_key(self) -> None:
+        """Confere a chave sem login (pedido leve, não gasta downloads)."""
+        self._request("GET", "infos/formats")
+
+    def user_info(self) -> dict:
+        """Cota da conta logada: permitidos, usados e restantes hoje."""
+        data = self._request("GET", "infos/user").get("data") or {}
+        if "allowed_downloads" in data:
+            self.allowed = data.get("allowed_downloads")
+        if "remaining_downloads" in data:
+            self.remaining = data.get("remaining_downloads")
+        return data
+
     def search(self, video: Path, languages: list[str], query: str = "", season: int | None = None,
-               episode: int | None = None) -> list[Result]:
+               episode: int | None = None, quality: str = "", fps: float = 0.0) -> list[Result]:
         """Legendas para um vídeo. languages = chaves da interface em ordem de preferência."""
         codes = sorted({OS_LANG.get(k, k) for k in languages})
         params = {"languages": ",".join(codes)}
@@ -195,8 +270,9 @@ class OpenSubtitles:
                 foreign_parts_only=bool(a.get("foreign_parts_only")),
                 machine_translated=bool(a.get("machine_translated") or a.get("ai_translated")),
                 downloads=int(a.get("download_count") or 0), fps=float(a.get("fps") or 0),
-                file_name=files[0].get("file_name") or ""))
-        return rank(out, video.name, [k if k != "por" else "pt-br" for k in languages])
+                file_name=files[0].get("file_name") or "", upload_date=str(a.get("upload_date") or "")[:10],
+                trusted=bool(a.get("from_trusted"))))
+        return rank(out, video.name, [k if k != "por" else "pt-br" for k in languages], quality, fps)
 
     def download(self, result: Result, dest: Path) -> Path:
         """Baixa a legenda (SRT) para dest. Atualiza self.remaining."""
@@ -206,6 +282,9 @@ class OpenSubtitles:
             raise OSError_("OpenSubtitles não devolveu o link da legenda.")
         if "remaining" in r:
             self.remaining = r.get("remaining")
+        if r.get("reset_time"):
+            self.reset_time = "em " + str(r["reset_time"]).replace("hours", "h").replace("hour", "h") \
+                .replace("minutes", "min").replace("minute", "min").replace(" and ", " ")
         req = urllib.request.Request(link, headers={"User-Agent": self.user_agent})
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as f:
