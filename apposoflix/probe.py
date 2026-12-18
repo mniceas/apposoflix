@@ -23,6 +23,9 @@ class Stream:
     forced: bool = False
     channels: int = 0
     attached_pic: bool = False  # capa (mjpeg/png) marcada como vídeo
+    sdh: bool = False           # disposição hearing_impaired
+    width: int = 0
+    height: int = 0
 
     def describe(self) -> str:
         parts = [self.language if self.language != "und" else "?", self.codec]
@@ -90,5 +93,8 @@ def probe(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
             forced=bool(disp.get("forced")),
             channels=int(s.get("channels") or 0),
             attached_pic=bool(disp.get("attached_pic")),
+            sdh=bool(disp.get("hearing_impaired")),
+            width=int(s.get("width") or 0),
+            height=int(s.get("height") or 0),
         ))
     return info

@@ -47,12 +47,29 @@ def is_season_dir(name: str) -> bool:
     return bool(_SEASON_DIR.match(name.strip()))
 
 
+_RELEASE = re.compile(r"[\s._-]*(?:\bS\d{1,2}(?:E\d+)?\b|\b\d{1,2}x\d{2}\b|\b\d{3,4}p\b|\bWEB(?:-?DL|-?Rip)?\b|"
+                      r"\bBlu-?Ray\b|\bBD-?Rip\b|\bHDTV\b|\b[xh]\.?26[45]\b|\bHEVC\b|\bDUAL\b|\bDublado\b|"
+                      r"\bTemporada\s*\d|\bSeason\s*\d|\[).*$", re.I)
+
+
+def clean_release_name(name: str) -> str:
+    """"Percy.Jackson.and.the.Olympians.S03E03-04.1080p.WEB-DL" → "Percy Jackson and the Olympians"."""
+    if name.count(".") >= 2 and " " not in name:
+        name = name.replace(".", " ")
+    name = name.replace("_", " ")
+    cleaned = _RELEASE.sub("", name).strip(" -.")
+    return cleaned or name.strip()
+
+
 def series_name(path: str | Path) -> str:
-    """Nome da série pela pasta: ".../Ripper Street (2012)/Season 3/x.mkv" → "Ripper Street (2012)"."""
+    """Nome da série pela pasta: ".../Ripper Street (2012)/Season 3/x.mkv" → "Ripper Street (2012)".
+
+    Pasta de download com cara de release ("Série S03E01-02 1080p WEB-DL") vira só o nome.
+    """
     parent = Path(path).parent
     if is_season_dir(parent.name) and parent.parent.name:
-        return parent.parent.name
-    return parent.name
+        return clean_release_name(parent.parent.name)
+    return clean_release_name(parent.name)
 
 
 def episode_key(path: str | Path) -> EpisodeKey | None:
@@ -206,3 +223,35 @@ def guess_language(path: str | Path) -> str | None:
     if ranked[0] < 10 or ranked[0] < 1.5 * ranked[1]:
         return None
     return best
+
+
+# Bandeiras para o resumo compacto da lista de vídeos (o nome completo fica na dica e no editor).
+# "por" sem variante: 🇧🇷 (o público do app; a variante de Portugal aparece como pt-pt quando o nome
+# da faixa ou do arquivo diz).
+FLAGS = {
+    "pt-br": "🇧🇷", "por": "🇧🇷", "pt-pt": "🇵🇹", "eng": "🇺🇸", "spa": "🇪🇸", "es-419": "🇲🇽", "jpn": "🇯🇵",
+    "fre": "🇫🇷", "ger": "🇩🇪", "ita": "🇮🇹", "kor": "🇰🇷", "chi": "🇨🇳", "rus": "🇷🇺", "ara": "🇸🇦",
+    "cze": "🇨🇿", "dan": "🇩🇰", "gre": "🇬🇷", "fin": "🇫🇮", "heb": "🇮🇱", "hrv": "🇭🇷", "hun": "🇭🇺",
+    "ind": "🇮🇩", "may": "🇲🇾", "dut": "🇳🇱", "nor": "🇳🇴", "pol": "🇵🇱", "rum": "🇷🇴", "slo": "🇸🇰",
+    "swe": "🇸🇪", "tha": "🇹🇭", "tur": "🇹🇷", "ukr": "🇺🇦", "vie": "🇻🇳", "hin": "🇮🇳", "bul": "🇧🇬",
+    "srp": "🇷🇸", "slv": "🇸🇮", "est": "🇪🇪", "lav": "🇱🇻", "lit": "🇱🇹", "fil": "🇵🇭", "tgl": "🇵🇭",
+    "ice": "🇮🇸", "per": "🇮🇷", "fas": "🇮🇷",
+}
+
+
+def flag(key: str) -> str:
+    """Bandeira do idioma, ou o código quando não há uma óbvia (und → ?)."""
+    return FLAGS.get(key) or ("?" if key in ("und", "") else key)
+
+
+# Nomes dos outros idiomas comuns em releases (códigos ISO 639-2 como vêm nas faixas)
+OTHER_NAMES = {
+    "ara": "Árabe", "cze": "Tcheco", "ces": "Tcheco", "dan": "Dinamarquês", "gre": "Grego", "ell": "Grego",
+    "fin": "Finlandês", "heb": "Hebraico", "hrv": "Croata", "hun": "Húngaro", "ind": "Indonésio",
+    "may": "Malaio", "msa": "Malaio", "dut": "Holandês", "nld": "Holandês", "nor": "Norueguês", "nob": "Norueguês",
+    "pol": "Polonês", "rum": "Romeno", "ron": "Romeno", "slo": "Eslovaco", "slk": "Eslovaco", "swe": "Sueco",
+    "tha": "Tailandês", "tur": "Turco", "ukr": "Ucraniano", "vie": "Vietnamita", "hin": "Hindi", "bul": "Búlgaro",
+    "srp": "Sérvio", "slv": "Esloveno", "est": "Estoniano", "lav": "Letão", "lit": "Lituano", "fil": "Filipino",
+    "tgl": "Tagalo", "ice": "Islandês", "isl": "Islandês", "per": "Persa", "fas": "Persa", "cat": "Catalão",
+    "glg": "Galego", "baq": "Basco", "eus": "Basco", "tam": "Tâmil", "tel": "Telugo", "ben": "Bengali",
+}

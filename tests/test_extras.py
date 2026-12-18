@@ -70,3 +70,17 @@ class SpaceTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReleaseNameTest(unittest.TestCase):
+    def test_limpa_pasta_de_download(self):
+        from apposoflix.naming import clean_release_name as c
+        self.assertEqual(c("Percy Jackson and the Olympians S03E01-02.1080p.WEB-DL.DUAL.5.1"), "Percy Jackson and the Olympians")
+        self.assertEqual(c("Percy.Jackson.and.the.Olympians.S03E03-04.1080p.WEB-DL.x264.DUAL.5.1"), "Percy Jackson and the Olympians")
+        self.assertEqual(c("Percy Jackson e os Olimpianos S03E05-06 WEB-DL 1080p x264 DUAL 5.1"), "Percy Jackson e os Olimpianos")
+
+    def test_nao_mexe_em_nome_normal(self):
+        from apposoflix.naming import clean_release_name as c
+        for n in ("Ripper Street (2012)", "CyberSix (1999)", "JoJo's Bizarre Adventure", "Mr. Robot", "S.W.A.T. (2017)",
+                  "Kaze Tachinu (2013)", "cyber"):
+            self.assertEqual(c(n), n)

@@ -7,9 +7,19 @@ prontos para o Jellyfin, sem recomprimir o áudio.
 
 - Arraste a pasta da temporada: cada legenda é casada com o episódio **pelo número** (S01E05, 1x05,
   “- 05 [BD]”, “Episode 5”…), mesmo quando os nomes são diferentes do vídeo.
-- Idioma, nome da faixa, **padrão** e **forçada** são definidos **uma vez** por tipo de legenda e valem
-  para todos os episódios (pt-BR, forçada e SDH são reconhecidos pelo nome do arquivo).
-- Escolha quais áudios (dublagens) manter e qual é o padrão.
+- Cada vídeo mostra as suas faixas (áudios e legendas, de dentro do vídeo ou de arquivos): manter, idioma,
+  nome, **padrão**, **forçada**, ordem e sincronia. Ajuste um episódio e use **Aplicar a todos**: as faixas
+  casam pelo idioma e pelas marcações, mesmo quando os episódios têm faixas diferentes.
+- pt-BR × Portugal, espanhol latino, forçada e SDH são reconhecidos pelo nome do arquivo e pelo nome
+  da faixa (“Portuguese (Brazil) [Forced]”, “Brazilian”, “English [CC]”…). Sem idioma no nome, o app
+  lê o texto da legenda.
+- **Manter só alguns idiomas**: um release com 33 legendas vira pt-BR + inglês na temporada inteira.
+- **Sincronia automática**: compara as falas com o áudio (no 5.1, só o canal dos diálogos) ou com outra
+  legenda do vídeo; corrige atraso e legenda feita para outra taxa de quadros (25 × 23,976 fps).
+- **Abas**: uma série numa aba, um filme na outra; cada aba tem as suas opções e as abas processam
+  ao mesmo tempo, com a % no nome da aba e no ícone da barra de tarefas.
+- Ouça 20 s de um áudio ou veja as primeiras falas de uma legenda antes de decidir.
+- Salve na mesma pasta, numa pasta nova junto do vídeo ou em outra pasta, com nome no padrão do Jellyfin.
 - Saída em **MKV** (aceita tudo) ou **MP4** (legendas viram texto simples; legendas de imagem e fontes
   ficam de fora, e o app avisa antes).
 - Por padrão só remonta o arquivo (rápido, sem perda). Opcional: comprimir o vídeo em **AV1**, pelo
@@ -19,7 +29,7 @@ prontos para o Jellyfin, sem recomprimir o áudio.
 
 ## Rodar sem instalar
 
-    sudo dnf install ffmpeg python3-pyside6   # ou ffmpeg-free
+    sudo dnf install ffmpeg python3-pyside6 python3-numpy   # ou ffmpeg-free
     python3 -m apposoflix [pasta]
 
 ## Testes

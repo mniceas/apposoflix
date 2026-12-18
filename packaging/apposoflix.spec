@@ -1,5 +1,5 @@
 Name:           apposoflix
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
 License:        MIT
@@ -11,6 +11,7 @@ BuildRequires:  python3-devel
 BuildRequires:  pyproject-rpm-macros
 BuildRequires:  desktop-file-utils
 Requires:       python3-pyside6
+Requires:       python3-numpy
 # ffmpeg completo (RPM Fusion) ou ffmpeg-free (Fedora); ambos trazem ffmpeg e ffprobe
 Requires:       /usr/bin/ffmpeg
 Requires:       /usr/bin/ffprobe
@@ -25,7 +26,7 @@ which audio tracks to keep and writes MKV or MP4 without re-encoding the audio.
 %autosetup
 
 %generate_buildrequires
-%pyproject_buildrequires
+%pyproject_buildrequires -R
 
 %build
 %pyproject_wheel
@@ -55,5 +56,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 %{_metainfodir}/io.github.mniceas.ApposoFlix.metainfo.xml
 
 %changelog
+* Fri Dec 18 2026 Matheus Nicéas - 0.2.0-1
+- Abas de trabalho processadas em paralelo, progresso na barra de tarefas
+- Sincronia automática de legendas (áudio ou outra legenda), manter só alguns idiomas
+- Coluna de formato, bandeiras, ordenação, menu do botão direito
+
 * Thu Dec 17 2026 Matheus Nicéas - 0.1.0-1
 - Primeira versão

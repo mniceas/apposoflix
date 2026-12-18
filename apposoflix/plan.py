@@ -14,7 +14,7 @@ import shutil
 import tempfile
 import uuid
 
-from .naming import LANGUAGES, EpisodeKey, SubTags, guess_language, series_name
+from .naming import LANGUAGES, OTHER_NAMES, EpisodeKey, SubTags, guess_language, series_name
 from .probe import IMAGE_SUB_CODECS, MP4_BAD_AUDIO, MediaInfo
 
 TEMP_TAG = ".apposoflix-tmp"
@@ -45,7 +45,9 @@ def language_code(key: str) -> str:
 
 
 def language_name(key: str) -> str:
-    return LANGUAGES[key].name if key in LANGUAGES else key
+    if key in LANGUAGES:
+        return LANGUAGES[key].name
+    return OTHER_NAMES.get(key, key)
 
 
 @dataclass
@@ -62,9 +64,12 @@ class Track:
     forced: bool = False
     sdh: bool = False
     offset: float = 0.0            # segundos: + atrasa a legenda, − adianta
+    scale: float = 1.0             # legenda feita para outra taxa de quadros (sincronia automática)
     orig_title: str = ""           # nome que a faixa tinha no arquivo
-    # Como a faixa foi reconhecida (para copiar a configuração de um episódio para os outros)
+    # Como a faixa foi reconhecida (para copiar a configuração de um episódio para os outros):
+    # faixas do vídeo por idioma/forçada/SDH + ordem entre as iguais; legendas de arquivo pelo nome
     origin: tuple = ()
+    slot: tuple = ()               # faixas do vídeo: (tipo, posição) — reserva se o idioma não bater
 
     @property
     def external(self) -> bool:
@@ -109,6 +114,24 @@ def external_track(path: Path, tags: SubTags, origin: bool = True) -> Track:
                  origin=("file", tags.language, tags.forced, tags.sdh, path.suffix.lower()) if origin else ())
 
 
+_TITLE_LANG = [
+    (re.compile(r"brazil|brasil|\bpt[-_ ]?br\b|\bpob\b", re.I), ("por", "und"), "pt-br"),
+    (re.compile(r"portugal|european|europeu|\bpt[-_ ]?pt\b", re.I), ("por", "und"), "pt-pt"),
+    (re.compile(r"latin|latino|\b419\b|am[eé]rica", re.I), ("spa", "und"), "es-419"),
+    (re.compile(r"spain|españa|espana|castellano|castilian|european|europeo", re.I), ("spa",), "spa"),
+]
+_TITLE_FORCED = re.compile(r"forced|for[cç]ad|forzad|signs", re.I)
+_TITLE_SDH = re.compile(r"\bsdh\b|\bcc\b|hearing|closed.?caption", re.I)
+
+
+def refine_from_title(key: str, title: str) -> str:
+    """"por" + "Portuguese (Brazil)" → pt-br; "spa" + "Latin American" → es-419 (nome da faixa diz a variante)."""
+    for rx, applies, result in _TITLE_LANG:
+        if key in applies and rx.search(title or ""):
+            return result
+    return key
+
+
 def tracks_from(info: MediaInfo, subtitle_files: list[tuple[Path, SubTags]] = ()) -> list[Track]:
     """Faixas de um vídeo: as que já estão nele + legendas externas pareadas.
 
@@ -117,10 +140,17 @@ def tracks_from(info: MediaInfo, subtitle_files: list[tuple[Path, SubTags]] = ()
     """
     tracks: list[Track] = []
     n = {"audio": 0, "subtitle": 0}
+    same: dict[tuple, int] = {}
     for s in info.audios + info.subtitles:
+        lang = refine_from_title(language_key(s.language), s.title)
+        forced = s.forced or (s.kind == "subtitle" and bool(_TITLE_FORCED.search(s.title or "")))
+        sdh = s.sdh or (s.kind == "subtitle" and bool(_TITLE_SDH.search(s.title or "")))
+        sig = ("in", s.kind, lang, forced, sdh)
+        same[sig] = same.get(sig, 0) + 1
         tracks.append(Track(s.kind, stream=s.index, codec=s.codec, channels=s.channels,
-                            language=language_key(s.language), title=s.title, orig_title=s.title,
-                            default=s.default, forced=s.forced, origin=("in", s.kind, n[s.kind])))
+                            language=lang, title=s.title, orig_title=s.title,
+                            default=s.default, forced=forced, sdh=sdh,
+                            origin=sig + (same[sig],), slot=(s.kind, n[s.kind])))
         n[s.kind] += 1
     # Arquivos com mais de uma faixa padrão do mesmo tipo (acontece): fica só a primeira
     for kind in ("audio", "subtitle"):
@@ -286,9 +316,9 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
             if not t.path.exists():
                 err.append(f"a legenda {t.path.name} não existe mais")
                 continue
-            if t.offset and not t.image:
+            if (t.offset or t.scale != 1) and not t.image:
                 dst = workfile(f"{len(plan.prepare)}{t.path.suffix.lower()}")
-                plan.prepare.append(("shift", t.path, dst, t.offset))
+                plan.prepare.append(("shift", t.path, dst, t.offset, t.scale))
                 shifted_ext[id(t)] = t.path.suffix.lower()
                 args += ["-sub_charenc", "UTF-8", "-i", str(dst)]
             elif t.offset and t.offset < 0:
@@ -303,12 +333,12 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
             src = f"{next_input}:0"
             next_input += 1
             plan.used_subtitles.append(t.path)
-        elif t.offset and t.kind == "subtitle":
+        elif (t.offset or t.scale != 1) and t.kind == "subtitle":
             if t.codec in TEXT_SUB_CODECS:
                 # legenda do vídeo fora de sincronia: extrai como texto, ajusta e põe de volta
                 ext = TEXT_SUB_CODECS[t.codec]
                 raw, dst = workfile(f"{len(plan.prepare)}-orig{ext}"), workfile(f"{len(plan.prepare)}{ext}")
-                plan.prepare += [("extract", info.path, t.stream, raw), ("shift", raw, dst, t.offset)]
+                plan.prepare += [("extract", info.path, t.stream, raw), ("shift", raw, dst, t.offset, t.scale)]
                 shifted_ext[id(t)] = ext
                 args += ["-sub_charenc", "UTF-8", "-i", str(dst)]
                 src = f"{next_input}:0"
@@ -395,6 +425,66 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
     return plan
 
 
+def keep_languages(tracks: list[Track], audio: set[str], subtitles: set[str]) -> list[str]:
+    """Mantém só as faixas nos idiomas escolhidos. Nunca deixa o vídeo mudo; arruma as padrões."""
+    notes = []
+    for t in tracks:
+        t.keep = t.language in (audio if t.kind == "audio" else subtitles)
+    audios = [t for t in tracks if t.kind == "audio"]
+    if audios and not any(t.keep for t in audios):
+        keep = next((t for t in audios if t.default), audios[0])
+        keep.keep = True
+        notes.append(f"sem áudio nos idiomas escolhidos: ficou o {language_name(keep.language) or keep.language}")
+    for kind in ("audio", "subtitle"):
+        for t in tracks:
+            if t.kind == kind and t.default and not t.keep:
+                t.default = False
+        kept = [t for t in tracks if t.kind == kind and t.keep]
+        if kept and not any(t.default for t in kept):
+            if kind == "audio":
+                kept[0].default = True
+            else:
+                main = next((t for t in kept if t.language in ("pt-br", "por") and not t.forced and not t.sdh), None)
+                if main:
+                    main.default = True
+    return notes
+
+
+def counterpart(source: list[Track], track: Track, target: list[Track]) -> Track | None:
+    """A faixa de outro episódio que corresponde a esta (mesmo critério do “Aplicar a todos”)."""
+    found = match_tracks(source, target).get(id(track), [])
+    return found[0] if found else None
+
+
+def match_tracks(source: list[Track], target: list[Track]) -> dict[int, list[Track]]:
+    """id(faixa do modelo) → faixas correspondentes no outro episódio.
+
+    Faixas do vídeo casam por tipo + idioma + forçada/SDH (+ ordem entre as iguais); se não houver par
+    (ex.: num episódio o áudio veio "und"), vale a posição, mas só quando os dois episódios têm o mesmo
+    número de faixas daquele tipo. Legendas de arquivo casam pelo idioma e marcações do nome.
+    """
+    by_origin: dict[tuple, list[Track]] = {}
+    for t in target:
+        if t.origin:
+            by_origin.setdefault(t.origin, []).append(t)
+    by_slot = {t.slot: t for t in target if t.slot}
+    count = lambda ts, kind: sum(1 for t in ts if t.slot and t.kind == kind)   # noqa: E731
+    same_count = {k: count(source, k) == count(target, k) for k in ("audio", "subtitle")}
+    pairs: dict[int, list[Track]] = {}
+    claimed = {id(t) for s in source if s.origin for t in by_origin.get(s.origin, [])}
+    for s in source:
+        if not s.origin:
+            continue
+        found = by_origin.get(s.origin, [])
+        if not found and s.slot and same_count[s.kind]:
+            t = by_slot.get(s.slot)
+            if t is not None and id(t) not in claimed:
+                found = [t]
+                claimed.add(id(t))
+        pairs[id(s)] = found
+    return pairs
+
+
 def apply_to(source: list[Track], target: list[Track]) -> tuple[int, int]:
     """Copia as escolhas de um episódio para outro, faixa por faixa.
 
@@ -402,25 +492,22 @@ def apply_to(source: list[Track], target: list[Track]) -> tuple[int, int]:
     marcações reconhecidos no nome do arquivo. Legendas adicionadas à mão não são copiadas.
     Devolve (faixas ajustadas, faixas do modelo sem correspondente no outro episódio).
     """
-    by_origin: dict[tuple, list[Track]] = {}
-    for t in target:
-        if t.origin:
-            by_origin.setdefault(t.origin, []).append(t)
+    pairs = match_tracks(source, target)
     done = missing = 0
     touched: set[int] = set()
     # Se a faixa padrão do modelo não existe no outro episódio, ele mantém o padrão que já tinha
-    copy_default = {kind: any(s.default and s.origin in by_origin for s in source if s.kind == kind)
+    copy_default = {kind: any(s.default and pairs.get(id(s)) for s in source if s.kind == kind)
                     for kind in ("audio", "subtitle")}
     for s in source:
         if not s.origin:
             continue
-        matches = by_origin.get(s.origin, [])
+        matches = pairs[id(s)]
         if not matches:
             missing += 1
             continue
         for t in matches:
             touched.add(id(t))
-            t.keep, t.language, t.forced, t.sdh, t.offset = s.keep, s.language, s.forced, s.sdh, s.offset
+            t.keep, t.language, t.forced, t.sdh, t.offset, t.scale = s.keep, s.language, s.forced, s.sdh, s.offset, s.scale
             if copy_default[s.kind]:
                 t.default = s.default
             if s.external:
@@ -429,8 +516,8 @@ def apply_to(source: list[Track], target: list[Track]) -> tuple[int, int]:
                 t.title = s.title            # só se o nome foi mudado no episódio modelo
             done += 1
     # Mesma ordem do modelo (as faixas sem correspondente ficam depois, na ordem em que estavam)
-    rank = {s.origin: i for i, s in enumerate(source) if s.origin}
-    order = {id(t): (rank.get(t.origin, len(source)), i) for i, t in enumerate(target)}
+    rank = {id(t): i for i, s in enumerate(source) for t in pairs.get(id(s), [])}
+    order = {id(t): (rank.get(id(t), len(source)), i) for i, t in enumerate(target)}
     target.sort(key=lambda t: order[id(t)])
     # No máximo um áudio e uma legenda padrão: vale a escolha copiada do modelo
     for kind in ("audio", "subtitle"):

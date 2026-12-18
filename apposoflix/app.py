@@ -1,98 +1,139 @@
-"""Interface do ApposoFlix (PySide6)."""
+"""Interface do ApposoFlix (PySide6).
+
+Cada aba é um trabalho independente (uma série, um filme…): lista de vídeos, faixas de cada vídeo,
+opções de saída e processamento próprios. Abas diferentes processam ao mesmo tempo; a % aparece no
+nome da aba e a soma de todas vira a barra verde no ícone da barra de tarefas.
+"""
 from __future__ import annotations
 
 import os
+import re
+from collections import Counter
 import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSettings, QStandardPaths, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QIcon
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-    QSplitter, QTableWidget, QTableWidgetItem, QToolBar, QToolButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QRadioButton, QSplitter,
+    QTableWidget, QTableWidgetItem, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import __version__
 from .match import Pair, SubtitleFile, pair, scan
-from .naming import LANGUAGES, SUB_EXTS, subtitle_tags
-from .plan import Options, Track, apply_to, build, external_track, language_name, space_problems, tracks_from
+from .naming import LANGUAGES, SUB_EXTS, flag, series_name, subtitle_tags
+from .plan import (
+    Options, Track, apply_to, build, counterpart, external_track, keep_languages, language_name,
+    space_problems, tracks_from,
+)
 from .portal import host_path
 from .preview import audio_clip, subtitle_lines
 from .probe import MediaInfo, ProbeError, probe
 from .runner import Cancelled, run
 
 APP = "ApposoFlix"
+APP_ID = "io.github.mniceas.ApposoFlix"
 LANG_CHOICES = [(k, f"{v.name or 'Indefinido'} ({k})") for k, v in LANGUAGES.items()]
 
 
-@dataclass
+@dataclass(eq=False)
 class Episode:
     pair: Pair
     info: MediaInfo | None = None
     error: str = ""
     row: int = 0
     tracks: list[Track] | None = None     # None = ainda lendo o arquivo
+    checked: bool = False                 # entra no processamento
+    status: str = "lendo faixas…"
+    status_tip: str = ""
 
 
 # ------------------------------------------------------------------ trabalho em segundo plano
 
 class ProbeWorker(QObject):
-    done = Signal(int, object, str)   # linha, MediaInfo|None, erro
+    done = Signal(object, object, str)   # Episode, MediaInfo|None, erro
     finished = Signal()
 
     def __init__(self, episodes):
         super().__init__()
         self.episodes = episodes
+        self.stop = False
 
     def work(self):
         for ep in self.episodes:
+            if self.stop:
+                break
             try:
-                self.done.emit(ep.row, probe(ep.pair.video), "")
+                self.done.emit(ep, probe(ep.pair.video), "")
             except ProbeError as e:
-                self.done.emit(ep.row, None, str(e))
+                self.done.emit(ep, None, str(e))
         self.finished.emit()
 
 
 class MuxWorker(QObject):
-    started_row = Signal(int)
-    progress = Signal(int, float)
-    row_done = Signal(int, str, str)  # linha, status ("ok"/"erro"/"cancelado"), mensagem
+    started_ep = Signal(object)
+    progress = Signal(object, float)
+    ep_done = Signal(object, str, str)  # Episode, status ("ok"/"erro"/"cancelado"), mensagem
     finished = Signal()
 
     def __init__(self, jobs):
         super().__init__()
-        self.jobs = jobs          # [(linha, Plan)]
+        self.jobs = jobs          # [(Episode, Plan)]
         self.stop = False
 
     def work(self):
-        for row, plan in self.jobs:
+        for ep, plan in self.jobs:
             if self.stop:
-                self.row_done.emit(row, "cancelado", "")
+                self.ep_done.emit(ep, "cancelado", "")
                 continue
-            self.started_row.emit(row)
+            self.started_ep.emit(ep)
             try:
-                final = run(plan, None, lambda f, r=row: self.progress.emit(r, f), lambda: self.stop)
+                final = run(plan, None, lambda f, e=ep: self.progress.emit(e, f), lambda: self.stop)
                 note = ("; ".join(plan.warnings)) if plan.warnings else ""
-                self.row_done.emit(row, "ok", f"{final.name}" + (f" — {note}" if note else ""))
+                self.ep_done.emit(ep, "ok", f"{final.name}" + (f" — {note}" if note else ""))
             except Cancelled:
-                self.row_done.emit(row, "cancelado", "")
+                self.ep_done.emit(ep, "cancelado", "")
             except Exception as e:  # noqa: BLE001 — mostra qualquer erro na linha e segue para a próxima
-                self.row_done.emit(row, "erro", str(e))
+                self.ep_done.emit(ep, "erro", str(e))
         self.finished.emit()
 
 
-# ------------------------------------------------------------------ janela
+class SyncWorker(QObject):
+    started_ep = Signal(object)
+    done = Signal(object, object, object, str)   # Episode, Track, SyncResult|None, erro
+    finished = Signal()
 
-COL_EP, COL_VIDEO, COL_AUDIO, COL_SUBS, COL_STATUS = range(5)
+    def __init__(self, jobs):
+        super().__init__()
+        self.jobs = jobs          # [(Episode, Track)]
+        self.stop = False
+
+    def work(self):
+        from .autosync import sync    # numpy só carrega quando precisa
+        for ep, t in self.jobs:
+            if self.stop:
+                break
+            self.started_ep.emit(ep)
+            try:
+                self.done.emit(ep, t, sync(ep.info, ep.tracks, t), "")
+            except Exception as e:  # noqa: BLE001
+                self.done.emit(ep, t, None, str(e))
+        self.finished.emit()
+
+
+# ------------------------------------------------------------------ utilidades
+
+COL_EP, COL_VIDEO, COL_FORMAT, COL_AUDIO, COL_SUBS, COL_STATUS = range(6)
+EP_HEADERS = ["Ep.", "Vídeo", "Formato", "Áudios", "Legendas", "Situação"]
 TRACK_HEADERS = ["Manter", "Tipo", "De onde", "Formato", "Idioma", "Nome da faixa", "Padrão", "Forçada",
                  "Sincronia", ""]
 T_KEEP, T_KIND, T_FROM, T_FMT, T_LANG, T_TITLE, T_DEFAULT, T_FORCED, T_SYNC, T_PREVIEW = range(len(TRACK_HEADERS))
-
-
-APP_ID = "io.github.mniceas.ApposoFlix"
+VIDEO_CODECS = {"h264": "H.264", "hevc": "HEVC", "av1": "AV1", "mpeg4": "MPEG-4", "vp9": "VP9",
+                "mpeg2video": "MPEG-2", "vc1": "VC-1"}
 
 
 def app_icon() -> QIcon:
@@ -117,57 +158,176 @@ def app_icon() -> QIcon:
     return QIcon.fromTheme(APP_ID, QIcon.fromTheme("video-x-generic"))
 
 
-def short(t: Track) -> str:
-    """Resumo de uma faixa para a lista de episódios: idioma, ★ se padrão, F se forçada."""
-    s = t.language
-    if t.forced:
-        s += " F"
-    if t.default:
-        s += " ★"
-    return s
+def natural(text: str):
+    """Ordem "humana": Episódio 2 antes de Episódio 10."""
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", text)]
 
 
-class MainWindow(QMainWindow):
+def gb(size: int) -> str:
+    return f"{size / 1024**3:.1f} GB".replace(".", ",") if size >= 1024**3 else f"{size / 1024**2:.0f} MB"
+
+
+def video_format(info: MediaInfo) -> tuple[str, str]:
+    """("MKV · H.264 1080p · 2,1 GB", dica com duração e taxa)."""
+    v = info.videos[0] if info.videos else None
+    parts = [info.path.suffix.lstrip(".").upper()]
+    if v:
+        res = ""
+        if v.width >= 3800 or v.height >= 2000:
+            res = "4K"
+        elif v.width >= 1900 or v.height >= 1000:
+            res = "1080p"
+        elif v.width >= 1260 or v.height >= 700:
+            res = "720p"
+        elif v.height:
+            res = f"{v.height}p"
+        parts.append(f"{VIDEO_CODECS.get(v.codec, v.codec.upper())} {res}".strip())
+    else:
+        parts.append("sem vídeo")
+    size = info.size or (info.path.stat().st_size if info.path.exists() else 0)
+    parts.append(gb(size))
+    mins = int(info.duration // 60)
+    tip = f"{mins // 60}h{mins % 60:02d}" if mins >= 60 else f"{mins} min"
+    if v and v.width:
+        tip += f" · {v.width}×{v.height}"
+    if info.duration:
+        tip += f" · {size * 8 / info.duration / 1e6:.1f} Mbps"
+    return " · ".join(parts), tip
+
+
+def summary(tracks: list[Track], kind: str, limit: int = 5) -> tuple[str, str]:
+    """Resumo compacto com bandeiras (🇧🇷★ 🇧🇷F 🇺🇸 +30) e a dica com a lista completa."""
+    kept = [t for t in tracks if t.kind == kind and t.keep]
+    removed = sum(1 for t in tracks if t.kind == kind and not t.keep)
+    # padrão primeiro, depois na ordem do arquivo
+    shown = sorted(kept, key=lambda t: not t.default)
+    items = [flag(t.language) + ("★" if t.default else "") + ("F" if t.forced else "") + ("+" if t.external else "")
+             for t in shown[:limit]]
+    text = " ".join(items) or "nenhuma"
+    if len(kept) > limit:
+        text += f" +{len(kept) - limit}"
+    if removed:
+        text += f"  (−{removed})"
+    tip = "\n".join(f"{flag(t.language)} " + ("arquivo " + t.path.name if t.external else "no vídeo")
+                    + f": {language_name(t.language) or t.language}"
+                    + (f" “{t.final_title()}”" if t.final_title() else "")
+                    + (" · padrão" if t.default else "") + (" · forçada" if t.forced else "")
+                    + (" · SDH" if t.sdh else "") for t in kept)
+    tip += ("\n" if tip else "") + (f"\n{removed} removida(s)" if removed else "")
+    return text, (tip + "\n★ = padrão · F = forçada · + = de arquivo").strip()
+
+
+def centered(w):
+    box = QWidget()
+    lay = QHBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setAlignment(Qt.AlignCenter)
+    lay.addWidget(w)
+    return box
+
+
+class TaskbarProgress:
+    """Barra de progresso no ícone da barra de tarefas (KDE/GNOME: sinal Unity LauncherEntry)."""
+
     def __init__(self):
+        self.last = None
+        try:
+            from PySide6.QtDBus import QDBusConnection, QDBusMessage
+            self.bus, self.Message = QDBusConnection.sessionBus(), QDBusMessage
+        except ImportError:
+            self.bus = None
+
+    def update(self, value: float | None):
+        state = None if value is None else round(value, 2)
+        if state == self.last or self.bus is None or not self.bus.isConnected():
+            return
+        self.last = state
+        msg = self.Message.createSignal("/io/github/mniceas/ApposoFlix", "com.canonical.Unity.LauncherEntry", "Update")
+        msg.setArguments([f"application://{APP_ID}.desktop",
+                          {"progress": float(state or 0.0), "progress-visible": state is not None}])
+        self.bus.send(msg)
+
+
+# ------------------------------------------------------------------ "Manter só idiomas…"
+
+class KeepDialog(QDialog):
+    def __init__(self, parent, episodes: list[Episode], current: Episode):
+        super().__init__(parent)
+        self.setWindowTitle("Manter só alguns idiomas")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Marque os idiomas que ficam. Valem todas as faixas do idioma (inclusive forçadas e SDH)."))
+        grid = QHBoxLayout()
+        self.boxes: dict[str, dict[str, QCheckBox]] = {}
+        for kind, title in (("audio", "Áudios"), ("subtitle", "Legendas")):
+            group = QGroupBox(title)
+            g = QGridLayout(group)
+            counts: dict[str, int] = {}
+            for ep in episodes:
+                for t in ep.tracks or []:
+                    if t.kind == kind:
+                        counts[t.language] = counts.get(t.language, 0) + 1
+            kept_now = {t.language for t in current.tracks if t.kind == kind and t.keep}
+            self.boxes[kind] = {}
+            order = sorted(counts, key=lambda k: (k not in ("pt-br", "por", "eng", "jpn"), language_name(k) or k))
+            for i, k in enumerate(order):
+                cb = QCheckBox(f"{flag(k)}  {language_name(k) or k}")
+                cb.setToolTip(f"{counts[k]} faixa(s) em {len({id(e) for e in episodes})} vídeo(s)")
+                cb.setChecked(k in kept_now)
+                g.addWidget(cb, i % 12, i // 12)
+                self.boxes[kind][k] = cb
+            if not counts:
+                g.addWidget(QLabel("nenhuma"), 0, 0)
+            grid.addWidget(group)
+        lay.addLayout(grid)
+        self.only_this = QRadioButton(f"Só em “{current.pair.video.name}”")
+        self.all = QRadioButton(f"Em todos os {len(episodes)} vídeos desta aba")
+        group = QButtonGroup(self)
+        for b in (self.all, self.only_this):
+            group.addButton(b)
+            lay.addWidget(b)
+        (self.all if len(episodes) > 1 else self.only_this).setChecked(True)
+        self.all.setEnabled(len(episodes) > 1)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def chosen(self, kind: str) -> set[str]:
+        return {k for k, cb in self.boxes[kind].items() if cb.isChecked()}
+
+
+# ------------------------------------------------------------------ uma aba
+
+class Workspace(QWidget):
+    progress_changed = Signal()       # a % desta aba mudou (ou terminou)
+    name_changed = Signal()
+
+    SAVED = (("container", "container"), ("compress", "compress"), ("encoder", "encoder"),
+             ("out_mode", "out_mode"), ("name_mode", "name_mode"), ("title_mode", "title_mode"))
+
+    def __init__(self, settings: QSettings):
         super().__init__()
-        self.setWindowTitle(APP)
-        self.setWindowIcon(app_icon())
-        self.settings = QSettings(APP, APP)
+        self.settings = settings
         self.episodes: list[Episode] = []
         self.leftover: list[SubtitleFile] = []
         self.current: Episode | None = None
         self.thread: QThread | None = None
         self.worker = None
         self.sources: list[str] = []
+        self.sort_col, self.sort_desc = COL_EP, False
+        self.jobs_total = self.jobs_done = 0
+        self.job_fraction = 0.0
+        self.finished_note = ""
 
-        self._toolbar()
-        central = QWidget()
-        lay = QVBoxLayout(central)
-        self.hint = QLabel("Arraste uma pasta de temporada (ou vídeos e legendas) para cá, ou use “Abrir pasta”.")
+        lay = QVBoxLayout(self)
+        self.hint = QLabel()
         self.hint.setAlignment(Qt.AlignCenter)
         self.hint.setWordWrap(True)
         self.hint.setStyleSheet("color: palette(placeholder-text); padding: 6px;")
         lay.addWidget(self.hint)
 
         split = QSplitter(Qt.Vertical)
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Ep.", "Vídeo", "Áudios", "Legendas", "Situação"])
-        self.table.verticalHeader().hide()
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setToolTip("Clique num vídeo para ver e mudar as faixas dele (Ctrl/Shift: vários, para "
-                              "“Aplicar aos selecionados”). ★ = padrão · F = forçada · + = de arquivo · "
-                              "a caixinha marca quem será processado")
-        h = self.table.horizontalHeader()
-        for c, mode in ((COL_EP, QHeaderView.ResizeToContents), (COL_VIDEO, QHeaderView.Stretch),
-                        (COL_AUDIO, QHeaderView.ResizeToContents), (COL_SUBS, QHeaderView.ResizeToContents),
-                        (COL_STATUS, QHeaderView.Stretch)):
-            h.setSectionResizeMode(c, mode)
-        self.table.currentCellChanged.connect(lambda row, *_: self._select(row))
-        self.table.itemSelectionChanged.connect(lambda: self._refresh_apply_label())
-        split.addWidget(self.table)
-
+        split.addWidget(self._episode_table())
         bottom = QWidget()
         bl = QHBoxLayout(bottom)
         bl.setContentsMargins(0, 0, 0, 0)
@@ -193,31 +353,38 @@ class MainWindow(QMainWindow):
         run_row.addWidget(self.go)
         lay.addLayout(run_row)
 
-        self.setCentralWidget(central)
-        self.setAcceptDrops(True)
-        self.resize(1300, 820)
-        self._load_settings()
+        self.load_settings()
+        self._hint()
         self._show_tracks()
 
     # ---------------------------------------------------------------- montagem
 
-    def _toolbar(self):
-        tb = QToolBar()
-        tb.setMovable(False)
-        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.addToolBar(tb)
-        for icon, text, slot in (("folder-open", "Abrir pasta", self.open_folder),
-                                 ("list-add", "Adicionar arquivos", self.open_files),
-                                 ("edit-clear-all", "Limpar", lambda: self.load([]))):
-            a = QAction(QIcon.fromTheme(icon), text, self)
-            a.triggered.connect(slot)
-            tb.addAction(a)
-        tb.addSeparator()
-        a = QAction(QIcon.fromTheme("help-about"), "Sobre", self)
-        a.triggered.connect(lambda: QMessageBox.about(
-            self, APP, f"<b>{APP} {__version__}</b><br>Junta legendas e escolhe áudios de temporadas inteiras "
-                       "de uma vez, em MKV ou MP4, sem recomprimir o áudio.<br>Usa o ffmpeg."))
-        tb.addAction(a)
+    def _episode_table(self):
+        self.table = QTableWidget(0, len(EP_HEADERS))
+        self.table.setHorizontalHeaderLabels(EP_HEADERS)
+        self.table.verticalHeader().hide()
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.ElideMiddle)
+        self.table.setToolTip("Clique num vídeo para ver e mudar as faixas dele · Ctrl/Shift: vários · "
+                              "botão direito: mais opções · clique no cabeçalho para ordenar")
+        h = self.table.horizontalHeader()
+        h.setSectionResizeMode(QHeaderView.Interactive)
+        h.setStretchLastSection(True)
+        h.setSectionsClickable(True)
+        h.setSortIndicatorShown(True)
+        h.setSortIndicator(COL_EP, Qt.AscendingOrder)
+        h.sectionClicked.connect(self._header_clicked)
+        for c, width in ((COL_EP, 90), (COL_VIDEO, 380), (COL_FORMAT, 200), (COL_AUDIO, 110), (COL_SUBS, 190)):
+            self.table.setColumnWidth(c, width)
+        self.table.currentCellChanged.connect(lambda row, *_: self._select(row))
+        self.table.itemSelectionChanged.connect(self._refresh_apply_label)
+        self.table.itemChanged.connect(self._item_changed)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._episode_menu)
+        return self.table
 
     def _tracks_box(self):
         self.tracks_box = QGroupBox("Faixas")
@@ -233,11 +400,18 @@ class MainWindow(QMainWindow):
             th.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         th.setSectionResizeMode(T_FROM, QHeaderView.Stretch)
         th.setSectionResizeMode(T_TITLE, QHeaderView.Stretch)
+        th.setSectionsClickable(True)
+        th.sectionClicked.connect(lambda c: c == T_KEEP and self._keep_menu().exec(
+            self.tracks.mapToGlobal(th.pos() + th.rect().bottomLeft())))
         self.tracks.setTextElideMode(Qt.ElideMiddle)
+        self.tracks.horizontalHeaderItem(T_KEEP).setToolTip("Clique para manter/tirar várias de uma vez")
         self.tracks.horizontalHeaderItem(T_SYNC).setToolTip(
-            "Ajuste de tempo da legenda em segundos: + atrasa (aparece depois), − adianta.")
+            "Ajuste de tempo da legenda em segundos: + atrasa (aparece depois), − adianta.\n"
+            "“Auto” compara com o áudio (ou com outra legenda do vídeo) e acerta sozinho.")
         self.tracks.horizontalHeaderItem(T_PREVIEW).setToolTip("Ouvir 20 s do áudio / ver as primeiras falas")
         self.tracks.currentCellChanged.connect(lambda *_: self._update_buttons())
+        self.tracks.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tracks.customContextMenuRequested.connect(self._track_menu)
         v.addWidget(self.tracks)
 
         row = QHBoxLayout()
@@ -248,6 +422,13 @@ class MainWindow(QMainWindow):
         self.del_sub.setToolTip("Tira da lista a legenda de arquivo selecionada (o arquivo não é apagado).\n"
                                 "Para tirar uma faixa que já está no vídeo, desmarque “Manter”.")
         self.del_sub.clicked.connect(self.remove_subtitle)
+        self.keep_btn = QToolButton()
+        self.keep_btn.setText("Manter")
+        self.keep_btn.setIcon(QIcon.fromTheme("checkbox"))
+        self.keep_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.keep_btn.setPopupMode(QToolButton.InstantPopup)
+        self.keep_btn.setToolTip("Manter ou tirar várias faixas de uma vez (todas, nenhuma, só alguns idiomas)")
+        self.keep_btn.setMenu(self._keep_menu())
         self.up = QPushButton(QIcon.fromTheme("go-up"), "")
         self.up.setToolTip("Subir a faixa (ordem no arquivo final e no Jellyfin)")
         self.up.clicked.connect(lambda: self.move_track(-1))
@@ -255,24 +436,35 @@ class MainWindow(QMainWindow):
         self.down.setToolTip("Descer a faixa")
         self.down.clicked.connect(lambda: self.move_track(1))
         self.apply_all = QPushButton(QIcon.fromTheme("edit-copy"), "Aplicar a todos os vídeos")
-        self.apply_all.setToolTip("Copia estas escolhas para os outros vídeos (ou só para os selecionados na lista),\n"
-                                  "faixa por faixa: faixas do vídeo pela posição (1º áudio, 2º áudio…),\n"
-                                  "legendas de arquivo pelo idioma. Para selecionar vários: Ctrl ou Shift + clique.")
+        self.apply_all.setToolTip("Copia estas escolhas (manter, idioma, nome, padrão, forçada, ordem, sincronia)\n"
+                                  "para os outros vídeos DESTA ABA, ou só para os selecionados na lista.\n"
+                                  "Faixas do vídeo casam pelo idioma e forçada/SDH; legendas de arquivo pelo idioma.\n"
+                                  "Outras abas não são afetadas.")
         self.apply_all.clicked.connect(self.apply_to_all)
-        for w in (self.add_sub, self.del_sub, self.up, self.down):
+        for w in (self.add_sub, self.del_sub, self.keep_btn, self.up, self.down):
             row.addWidget(w)
         row.addStretch()
         row.addWidget(self.apply_all)
         v.addLayout(row)
         tip = QLabel("“Padrão” liga a faixa sozinha no Jellyfin. “Forçada” é a legenda só de placas e falas em "
-                     "outra língua. Nome vazio numa legenda de arquivo = nome do idioma.")
+                     "outra língua. Botão direito numa faixa: mais opções.")
         tip.setWordWrap(True)
         tip.setStyleSheet("color: palette(placeholder-text);")
         v.addWidget(tip)
         return self.tracks_box
 
+    def _keep_menu(self) -> QMenu:
+        m = QMenu(self)
+        m.addAction(QIcon.fromTheme("languages", QIcon.fromTheme("preferences-desktop-locale")),
+                    "Manter só alguns idiomas…", self.keep_languages_dialog)
+        m.addSeparator()
+        m.addAction("Manter todas as faixas", lambda: self._keep_all(None, True))
+        m.addAction("Manter todas as legendas", lambda: self._keep_all("subtitle", True))
+        m.addAction("Tirar todas as legendas", lambda: self._keep_all("subtitle", False))
+        return m
+
     def _output_box(self):
-        box = QGroupBox("Saída (vale para todos)")
+        box = QGroupBox("Saída desta aba")
         f = QFormLayout(box)
         self.container = QComboBox()
         self.container.addItem("MKV (aceita tudo)", "mkv")
@@ -352,7 +544,7 @@ class MainWindow(QMainWindow):
         self.warn.setWordWrap(True)
         self.warn.setStyleSheet("color: palette(link);")
         f.addRow(self.warn)
-        self._form = f
+        self.output_box = box
         return box
 
     def _refresh_output_rows(self):
@@ -381,10 +573,7 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- configurações lembradas
 
-    SAVED = (("container", "container"), ("compress", "compress"), ("encoder", "encoder"),
-             ("out_mode", "out_mode"), ("name_mode", "name_mode"), ("title_mode", "title_mode"))
-
-    def _load_settings(self):
+    def load_settings(self):
         s = self.settings
         for attr, key in self.SAVED:
             box: QComboBox = getattr(self, attr)
@@ -399,12 +588,9 @@ class MainWindow(QMainWindow):
                 getattr(self, attr).setText(value)
         for attr in ("replace", "trash_subs"):
             getattr(self, attr).setChecked(s.value(f"saida/{attr}", False, type=bool))
-        geo = s.value("janela/geometria")
-        if geo is not None:
-            self.restoreGeometry(geo)
         self._refresh_output_rows()
 
-    def _save_settings(self):
+    def save_settings(self):
         s = self.settings
         for attr, key in self.SAVED:
             s.setValue(f"saida/{key}", str(getattr(self, attr).currentData()))
@@ -412,77 +598,102 @@ class MainWindow(QMainWindow):
             s.setValue(f"saida/{attr}", getattr(self, attr).text())
         for attr in ("replace", "trash_subs"):
             s.setValue(f"saida/{attr}", getattr(self, attr).isChecked())
-        s.setValue("janela/geometria", self.saveGeometry())
+
+    # ---------------------------------------------------------------- nome e progresso da aba
+
+    def display_name(self) -> str:
+        if not self.episodes:
+            return Path(self.sources[0]).name if self.sources else "Nova aba"
+        names = Counter(series_name(ep.pair.video) for ep in self.episodes)
+        return names.most_common(1)[0][0]
+
+    def progress_value(self) -> float | None:
+        """0–1 enquanto processa; None parado."""
+        if not self.busy_muxing() or not self.jobs_total:
+            return None
+        return min(1.0, (self.jobs_done + self.job_fraction) / self.jobs_total)
 
     # ---------------------------------------------------------------- entrada
 
-    def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls():
-            e.acceptProposedAction()
-
-    def dropEvent(self, e):
-        paths = [host_path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()]
-        if paths:
-            self.add_paths(paths)
-
-    def open_folder(self):
-        d = QFileDialog.getExistingDirectory(self, "Pasta da temporada", self.settings.value("last_dir", str(Path.home())))
+    def pick_folder(self) -> str | None:
+        d = QFileDialog.getExistingDirectory(self, "Pasta da temporada ou do filme",
+                                             self.settings.value("last_dir", str(Path.home())))
         if d:
             self.settings.setValue("last_dir", d)
-            self.load([d])
+        return d or None
 
-    def open_files(self):
+    def pick_files(self) -> list[str]:
         files, _ = QFileDialog.getOpenFileNames(
             self, "Vídeos e legendas", self.settings.value("last_dir", str(Path.home())),
             "Vídeos e legendas (*.mkv *.mp4 *.m4v *.avi *.mov *.webm *.ts *.m2ts *.srt *.ass *.ssa *.vtt *.sup);;Todos (*)")
         if files:
             self.settings.setValue("last_dir", str(Path(files[0]).parent))
+        return files
+
+    def open_folder(self):
+        d = self.pick_folder()
+        if d:
+            self.add_paths([d])
+
+    def open_files(self):
+        files = self.pick_files()
+        if files:
             self.add_paths(files)
 
     def add_paths(self, paths):
         """Só legendas e já há vídeos abertos: junta aos vídeos (sem perder o que foi ajustado).
-        Senão, abre tudo de novo junto com o que já estava."""
+        Vídeos/pastas: acrescenta à lista, mantendo os ajustes dos vídeos que já estavam."""
         paths = [Path(p) for p in paths]
         only_subs = paths and all(p.is_file() and p.suffix.lower() in SUB_EXTS for p in paths)
         if only_subs and self.episodes:
             self.attach_subtitles(paths)
         else:
-            self.load(self.sources + [str(p) for p in paths])
+            self.load(self.sources + [str(p) for p in paths], keep_edits=True)
 
-    def load(self, paths):
-        if self.busy():
+    def load(self, paths, keep_edits=False):
+        if self.busy_muxing():
+            self.hint.setText("Espere terminar o processamento desta aba (ou abra uma aba nova).")
             return
+        self._stop_worker()
+        old = {ep.pair.video: ep for ep in self.episodes} if keep_edits else {}
         self.sources = list(dict.fromkeys(paths))
         videos, subs = scan(self.sources)
         pairs, self.leftover = pair(videos, subs)
-        self.episodes = [Episode(p, row=i) for i, p in enumerate(pairs)]
+        self.episodes = []
+        for p in pairs:
+            prev = old.get(p.video)
+            if prev is not None and prev.tracks is not None:
+                # já estava aberto: mantém o que foi ajustado e junta as legendas novas que apareceram
+                for s in p.subtitles:
+                    if not any(t.path == s.path for t in prev.tracks):
+                        self._add_track(prev, s.path)
+                prev.pair = Pair(p.video, p.key, prev.pair.subtitles + [s for s in p.subtitles
+                                                                         if s not in prev.pair.subtitles])
+                self.episodes.append(prev)
+            else:
+                self.episodes.append(Episode(p, checked=bool(p.subtitles)))
         self.current = None
-        self.table.setRowCount(len(self.episodes))
-        many_folders = len({ep.pair.video.parent for ep in self.episodes}) > 1
-        for ep in self.episodes:
-            v = ep.pair.video
-            self._set(ep.row, COL_EP, ep.pair.key.label() if ep.pair.key else "—")
-            it = self.table.item(ep.row, COL_EP)
-            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-            # Só marca quem ganha legenda; os outros entram quando forem editados
-            it.setCheckState(Qt.Checked if ep.pair.subtitles else Qt.Unchecked)
-            self._set(ep.row, COL_VIDEO, f"{v.parent.name} / {v.name}" if many_folders else v.name, tip=str(v))
-            for c in (COL_AUDIO, COL_SUBS):
-                self._set(ep.row, c, "…")
-            self._set(ep.row, COL_STATUS, "lendo faixas…")
+        self._sort_episodes()
+        self._render_all()
         self._hint()
         self._show_tracks()
-        if self.episodes:
-            self._spawn(ProbeWorker(self.episodes))
+        self.name_changed.emit()
+        todo = [ep for ep in self.episodes if ep.tracks is None]
+        if todo:
+            self._spawn(ProbeWorker(todo))
             self.worker.done.connect(self._probed)
+        if self.episodes:
             self.table.selectRow(0)
-        self.go.setEnabled(False)
+        self.go.setEnabled(any(ep.info for ep in self.episodes))
+
+    def clear(self):
+        self.load([])
 
     def _hint(self):
         if not self.episodes:
-            self.hint.setText("Nenhum vídeo encontrado. Arraste uma pasta de temporada para cá."
-                              if self.sources else "Arraste uma pasta de temporada (ou vídeos e legendas) para cá, "
-                                                   "ou use “Abrir pasta”.")
+            self.hint.setText("Nenhum vídeo encontrado nas pastas abertas." if self.sources else
+                              "Arraste uma pasta de temporada ou de filme (ou vídeos e legendas) para cá, use "
+                              "“Abrir pasta” ou clique com o botão direito. Cada aba é um trabalho separado.")
             return
         n_new = sum(1 for ep in self.episodes for t in (ep.tracks or []) if t.external) if \
             all(ep.tracks is not None for ep in self.episodes) else sum(len(ep.pair.subtitles) for ep in self.episodes)
@@ -491,38 +702,144 @@ class MainWindow(QMainWindow):
             hint += f" · {len(self.leftover)} legenda(s) sem vídeo: " + ", ".join(s.path.name for s in self.leftover[:3])
         self.hint.setText(hint)
 
-    def _probed(self, row, info, error):
-        ep = self.episodes[row]
+    def _probed(self, ep, info, error):
+        if ep not in self.episodes:
+            return
         ep.info, ep.error = info, error
         if info:
             ep.tracks = tracks_from(info, [(s.path, s.tags) for s in ep.pair.subtitles])
-            self._set(row, COL_STATUS, "pronto")
-            self._refresh_row(ep)
+            ep.status = "pronto"
         else:
             ep.tracks = []
-            self._set(row, COL_STATUS, f"erro: {error}")
+            ep.status = f"erro: {error}"
+        self._render(ep)
         if ep is self.current:
             self._show_tracks()
 
     # ---------------------------------------------------------------- lista de episódios
 
-    def _refresh_row(self, ep: Episode):
+    def _render_all(self):
+        self.table.blockSignals(True)
+        self.table.setRowCount(len(self.episodes))
+        for i, ep in enumerate(self.episodes):
+            ep.row = i
+            self._render(ep)
+        self.table.blockSignals(False)
+
+    def _render(self, ep: Episode):
+        """Escreve a linha inteira a partir do estado do episódio."""
+        blocked = self.table.blockSignals(True)
+        many_folders = len({e.pair.video.parent for e in self.episodes}) > 1
+        v = ep.pair.video
+        it = self._set(ep.row, COL_EP, ep.pair.key.label() if ep.pair.key else "—")
+        it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+        it.setCheckState(Qt.Checked if ep.checked else Qt.Unchecked)
+        it.setToolTip("Caixinha marcada = este vídeo será processado")
+        self._set(ep.row, COL_VIDEO, f"{v.parent.name} / {v.name}" if many_folders else v.name, tip=str(v))
+        if ep.info:
+            self._set(ep.row, COL_FORMAT, *video_format(ep.info))
+        else:
+            self._set(ep.row, COL_FORMAT, "…", tip="")
         if ep.tracks is None:
-            return
-        for col, kind in ((COL_AUDIO, "audio"), (COL_SUBS, "subtitle")):
-            kept = [t for t in ep.tracks if t.kind == kind and t.keep]
-            text = ", ".join(short(t) + ("+" if t.external else "") for t in kept) or "nenhuma"
-            tip = "\n".join(("arquivo " + t.path.name if t.external else "no vídeo") + f": {language_name(t.language)}"
-                            + (f" “{t.final_title()}”" if t.final_title() else "")
-                            + (" · padrão" if t.default else "") + (" · forçada" if t.forced else "") for t in kept)
-            removed = sum(1 for t in ep.tracks if t.kind == kind and not t.keep)
-            if removed:
-                text += f"  (−{removed})"
-            self._set(ep.row, col, text, tip=(tip + "\n\n+ = de arquivo · ★ = padrão · F = forçada").strip())
+            self._set(ep.row, COL_AUDIO, "…", tip="")
+            self._set(ep.row, COL_SUBS, "…", tip="")
+        else:
+            self._set(ep.row, COL_AUDIO, *summary(ep.tracks, "audio", limit=3))
+            self._set(ep.row, COL_SUBS, *summary(ep.tracks, "subtitle"))
+        self._set(ep.row, COL_STATUS, ep.status, tip=ep.status_tip or ep.status)
+        self.table.blockSignals(blocked)
+
+    def _set_status(self, ep: Episode, text: str, tip: str = ""):
+        ep.status, ep.status_tip = text, tip
+        if ep in self.episodes:
+            self._set(ep.row, COL_STATUS, text, tip=tip or text)
+
+    def _item_changed(self, item):
+        if item.column() == COL_EP and 0 <= item.row() < len(self.episodes):
+            self.episodes[item.row()].checked = item.checkState() == Qt.Checked
+
+    def _mark(self, ep: Episode, on: bool = True):
+        ep.checked = on
+        self._render(ep)
+
+    def _header_clicked(self, col):
+        if col == self.sort_col:
+            self.sort_desc = not self.sort_desc
+        else:
+            self.sort_col, self.sort_desc = col, False
+        self._sort_episodes()
+        self._render_all()
+        if self.current is not None:
+            self.table.blockSignals(True)
+            self.table.selectRow(self.current.row)
+            self.table.blockSignals(False)
+
+    def _sort_episodes(self):
+        def key(ep: Episode):
+            name = natural(str(ep.pair.video))
+            if self.sort_col == COL_EP:
+                k = ep.pair.key
+                return (k is None, (k.season or 0) if k else 0, k.episode if k else 0, name)
+            if self.sort_col == COL_FORMAT:
+                return (ep.info.size if ep.info else 0, name)
+            if self.sort_col in (COL_AUDIO, COL_SUBS):
+                kind = "audio" if self.sort_col == COL_AUDIO else "subtitle"
+                return (sum(1 for t in ep.tracks or [] if t.kind == kind and t.keep), name)
+            if self.sort_col == COL_STATUS:
+                return (ep.status, name)
+            return (name,)
+        self.episodes.sort(key=key, reverse=self.sort_desc)
+        self.table.horizontalHeader().setSortIndicator(self.sort_col,
+                                                       Qt.DescendingOrder if self.sort_desc else Qt.AscendingOrder)
 
     def _select(self, row):
         self.current = self.episodes[row] if 0 <= row < len(self.episodes) else None
         self._show_tracks()
+
+    def _episode_menu(self, pos):
+        m = QMenu(self)
+        m.addAction(QIcon.fromTheme("folder-open"), "Abrir pasta…", self.open_folder)
+        m.addAction(QIcon.fromTheme("list-add"), "Adicionar arquivos…", self.open_files)
+        sel = self._selected_episodes()
+        if sel:
+            m.addSeparator()
+            ready = [ep for ep in sel if ep.tracks is not None and ep.info]
+            if len(sel) == 1 and ready:
+                m.addAction(QIcon.fromTheme("add-subtitle", QIcon.fromTheme("list-add")),
+                            f"Adicionar legenda a “{sel[0].pair.video.name}”…", self.add_subtitle_dialog)
+            n = f" ({len(sel)})" if len(sel) > 1 else ""
+            m.addAction(QIcon.fromTheme("checkbox"), "Marcar para processar" + n,
+                        lambda: [self._mark(ep, True) for ep in sel])
+            m.addAction("Não processar" + n, lambda: [self._mark(ep, False) for ep in sel])
+            if ready:
+                m.addAction(QIcon.fromTheme("chronometer", QIcon.fromTheme("player-time")),
+                            "Sincronizar legendas novas automaticamente" + n, lambda: self.auto_sync_new(ready))
+            m.addAction(QIcon.fromTheme("list-remove"), "Tirar da lista" + n, lambda: self.remove_episodes(sel))
+            m.addSeparator()
+            m.addAction(QIcon.fromTheme("document-open-folder"), "Abrir a pasta do vídeo",
+                        lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(sel[0].pair.video.parent))))
+        if self.episodes:
+            m.addSeparator()
+            m.addAction("Marcar todos", lambda: [self._mark(ep, True) for ep in self.episodes])
+            m.addAction("Desmarcar todos", lambda: [self._mark(ep, False) for ep in self.episodes])
+            m.addAction(QIcon.fromTheme("edit-clear-all"), "Limpar a lista", self.clear)
+        busy = self.busy_muxing()
+        for a in m.actions():
+            a.setEnabled(not busy or a.text().startswith("Abrir a pasta"))
+        m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def remove_episodes(self, eps):
+        if self.busy():
+            return
+        for ep in eps:
+            if ep in self.episodes:
+                self.episodes.remove(ep)
+        if self.current in eps:
+            self.current = None
+        self._render_all()
+        self._show_tracks()
+        self._hint()
+        self.name_changed.emit()
 
     # ---------------------------------------------------------------- faixas do episódio
 
@@ -556,9 +873,11 @@ class MainWindow(QMainWindow):
         lang.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         lang.setMinimumContentsLength(13)
         for k, label in LANG_CHOICES:
-            lang.addItem(label, k)
+            lang.addItem(f"{flag(k)}  {label}" if flag(k) != "?" else label, k)
         if lang.findData(t.language) < 0:
-            lang.addItem(t.language, t.language)
+            label = f"{language_name(t.language)} ({t.language})" if language_name(t.language) != t.language \
+                else t.language
+            lang.addItem(f"{flag(t.language)}  {label}" if flag(t.language) != t.language else label, t.language)
         lang.setCurrentIndex(lang.findData(t.language))
         lang.currentIndexChanged.connect(lambda _i, t=t, w=lang: self._edit(t, language=w.currentData()))
         title = QLineEdit(t.title)
@@ -574,22 +893,40 @@ class MainWindow(QMainWindow):
             if not t.keep:
                 it.setForeground(self.palette().placeholderText())
             self.tracks.setItem(r, c, it)
-        self.tracks.setCellWidget(r, T_KEEP, self._centered(keep))
+        self.tracks.setCellWidget(r, T_KEEP, centered(keep))
         self.tracks.setCellWidget(r, T_LANG, lang)
         self.tracks.setCellWidget(r, T_TITLE, title)
-        self.tracks.setCellWidget(r, T_DEFAULT, self._centered(dflt))
-        self.tracks.setCellWidget(r, T_FORCED, self._centered(frc))
-        sync = None
+        self.tracks.setCellWidget(r, T_DEFAULT, centered(dflt))
+        self.tracks.setCellWidget(r, T_FORCED, centered(frc))
+        sync_box = None
         if t.kind == "subtitle":
+            sync_box = QWidget()
+            sl = QHBoxLayout(sync_box)
+            sl.setContentsMargins(0, 0, 0, 0)
+            sl.setSpacing(2)
             sync = QDoubleSpinBox()
+            sync.setObjectName("sync")
             sync.setRange(-600, 600)
             sync.setDecimals(2)
             sync.setSingleStep(0.1)
             sync.setSuffix(" s")
             sync.setValue(t.offset)
-            sync.setToolTip("+ atrasa a legenda (aparece depois) · − adianta")
+            tip = "+ atrasa a legenda (aparece depois) · − adianta"
+            if t.scale != 1:
+                tip += f"\nCom correção de taxa de quadros (×{t.scale:.4f}), achada pela sincronia automática."
+                sync.setPrefix("fps ")
+            sync.setToolTip(tip)
             sync.valueChanged.connect(lambda v, t=t: self._edit(t, offset=round(v, 3)))
-            self.tracks.setCellWidget(r, T_SYNC, sync)
+            auto = QToolButton()
+            auto.setText("Auto")
+            auto.setAutoRaise(True)
+            auto.setToolTip("Sincronizar sozinho: compara as falas com o áudio do vídeo\n"
+                            "(ou com outra legenda que já está nele). Leva alguns segundos.")
+            auto.setEnabled(not t.image)
+            auto.clicked.connect(lambda _=False, t=t: self.auto_sync(t))
+            sl.addWidget(sync, 1)
+            sl.addWidget(auto)
+            self.tracks.setCellWidget(r, T_SYNC, sync_box)
         prev = QToolButton()
         prev.setAutoRaise(True)
         if t.kind == "audio":
@@ -600,10 +937,38 @@ class MainWindow(QMainWindow):
             prev.setToolTip("Ver as primeiras falas desta legenda")
             prev.setEnabled(not t.image)
         prev.clicked.connect(lambda _=False, t=t: self.preview(t))
-        self.tracks.setCellWidget(r, T_PREVIEW, self._centered(prev))
-        for w in (lang, title, dflt, frc, sync):
+        self.tracks.setCellWidget(r, T_PREVIEW, centered(prev))
+        for w in (lang, title, dflt, frc, sync_box):
             if w is not None:
                 w.setEnabled(t.keep)
+
+    def _track_menu(self, pos):
+        ep = self.current
+        if ep is None or ep.tracks is None or self.busy_muxing():
+            return
+        r = self.tracks.rowAt(pos.y())
+        t = ep.tracks[r] if 0 <= r < len(ep.tracks) else None
+        m = QMenu(self)
+        if t is not None:
+            self.tracks.selectRow(r)
+            if t.kind == "subtitle" and not t.image:
+                m.addAction(QIcon.fromTheme("chronometer", QIcon.fromTheme("player-time")),
+                            "Sincronizar automaticamente", lambda: self.auto_sync(t))
+                if len(self.episodes) > 1:
+                    m.addAction("Sincronizar esta legenda em todos os vídeos da aba", lambda: self.auto_sync_all(t))
+                if t.offset or t.scale != 1:
+                    m.addAction("Zerar a sincronia", lambda: self._edit(t, offset=0.0, scale=1.0))
+            m.addAction(QIcon.fromTheme("media-playback-start" if t.kind == "audio" else "document-preview"),
+                        "Ouvir 20 s" if t.kind == "audio" else "Ver as primeiras falas", lambda: self.preview(t))
+            if t.external:
+                m.addAction(QIcon.fromTheme("list-remove"), "Tirar esta legenda", self.remove_subtitle)
+            m.addSeparator()
+        m.addAction(QIcon.fromTheme("add-subtitle", QIcon.fromTheme("list-add")), "Adicionar legenda…",
+                    self.add_subtitle_dialog)
+        km = self._keep_menu()
+        km.setTitle("Manter / tirar várias")
+        m.addMenu(km)
+        m.exec(self.tracks.viewport().mapToGlobal(pos))
 
     def _edit(self, t: Track, **changes):
         ep = self.current
@@ -623,20 +988,56 @@ class MainWindow(QMainWindow):
             if not t.keep and t.default:
                 t.default = False
             rebuild = True
-        if "language" in changes or "forced" in changes:
-            rebuild = True               # atualiza o nome automático
-        # mexeu num vídeo: ele entra na lista de processamento
-        self.table.item(ep.row, COL_EP).setCheckState(Qt.Checked)
-        self._refresh_row(ep)
+        if {"language", "forced", "scale"} & changes.keys():
+            rebuild = True               # atualiza o nome automático / a marca de fps
+        self._mark(ep)                   # mexeu num vídeo: ele entra na lista de processamento
         if rebuild:
-            cur = self.tracks.currentRow()
-            self._show_tracks()
-            self.tracks.selectRow(cur)
+            self._rebuild_tracks()
+
+    def _rebuild_tracks(self):
+        cur = self.tracks.currentRow()
+        self._show_tracks()
+        self.tracks.selectRow(cur)
+
+    def _keep_all(self, kind: str | None, on: bool):
+        ep = self.current
+        if ep is None or not ep.tracks:
+            return
+        for t in ep.tracks:
+            if kind is None or t.kind == kind:
+                t.keep = on
+                if not on:
+                    t.default = False
+        self._mark(ep)
+        self._rebuild_tracks()
+        self.hint.setText("Feito neste vídeo. Para repetir nos outros: “Aplicar a todos os vídeos”.")
+
+    def keep_languages_dialog(self):
+        ep = self.current
+        if ep is None or not ep.tracks:
+            return
+        ready = [e for e in self.episodes if e.tracks]
+        dlg = KeepDialog(self, ready, ep)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        targets = ready if dlg.all.isChecked() else [ep]
+        audio, subs = dlg.chosen("audio"), dlg.chosen("subtitle")
+        notes = []
+        for e in targets:
+            for n in keep_languages(e.tracks, audio, subs):
+                notes.append(f"{e.pair.key.label() if e.pair.key else e.pair.video.name}: {n}")
+            self._mark(e)
+        self._show_tracks()
+        msg = f"Idiomas aplicados a {len(targets)} vídeo(s)."
+        if notes:
+            msg += " " + "; ".join(notes[:3]) + ("…" if len(notes) > 3 else "")
+        self.hint.setText(msg)
 
     def _update_buttons(self):
         ep = self.current
         ready = ep is not None and ep.tracks is not None and ep.info is not None and not self.busy_muxing()
         self.add_sub.setEnabled(ready)
+        self.keep_btn.setEnabled(ready and bool(ep.tracks))
         self.apply_all.setEnabled(ready and len(self.episodes) > 1)
         r = self.tracks.currentRow()
         self.del_sub.setEnabled(ready and 0 <= r < len(ep.tracks) and ep.tracks[r].external)
@@ -645,14 +1046,16 @@ class MainWindow(QMainWindow):
 
     def add_subtitle_dialog(self):
         ep = self.current
+        if ep is None or ep.tracks is None:
+            return
         files, _ = QFileDialog.getOpenFileNames(
             self, f"Legendas para {ep.pair.video.name}", str(ep.pair.video.parent),
             "Legendas (*.srt *.ass *.ssa *.vtt *.sup);;Todos (*)")
         for f in files:
-            self._add_track(ep, Path(f), origin=False)
-        self._refresh_row(ep)
-        self._show_tracks()
-        self.table.item(ep.row, COL_EP).setCheckState(Qt.Checked)
+            self._add_track(ep, Path(host_path(f)), origin=False)
+        if files:
+            self._mark(ep)
+            self._show_tracks()
 
     def _add_track(self, ep: Episode, path: Path, origin: bool = True):
         if any(t.path == path for t in ep.tracks):
@@ -677,12 +1080,11 @@ class MainWindow(QMainWindow):
                 self._add_track(ep, s.path)
                 added += 1
             if p.subtitles:
-                self._refresh_row(ep)
-                self.table.item(ep.row, COL_EP).setCheckState(Qt.Checked)
+                self._mark(ep)
         # Uma legenda só que não casou com nada: vai para o vídeo selecionado
         if len(left) == 1 and self.current is not None and self.current.tracks is not None:
             self._add_track(self.current, left[0].path, origin=False)
-            self._refresh_row(self.current)
+            self._mark(self.current)
             added += 1
             left = []
         self._show_tracks()
@@ -695,7 +1097,7 @@ class MainWindow(QMainWindow):
         ep, r = self.current, self.tracks.currentRow()
         if ep and 0 <= r < len(ep.tracks) and ep.tracks[r].external:
             del ep.tracks[r]
-            self._refresh_row(ep)
+            self._render(ep)
             self._show_tracks()
 
     def move_track(self, step: int):
@@ -710,8 +1112,7 @@ class MainWindow(QMainWindow):
         if not 0 <= j < len(ep.tracks):
             return
         ep.tracks[r], ep.tracks[j] = ep.tracks[j], ep.tracks[r]
-        self.table.item(ep.row, COL_EP).setCheckState(Qt.Checked)
-        self._refresh_row(ep)
+        self._mark(ep)
         self._show_tracks()
         self.tracks.selectRow(j)
 
@@ -742,6 +1143,96 @@ class MainWindow(QMainWindow):
             return
         QApplication.restoreOverrideCursor()
 
+    # ---------------------------------------------------------------- sincronia automática
+
+    def auto_sync(self, t: Track):
+        if self.current is not None:
+            self._run_sync([(self.current, t)])
+
+    def auto_sync_all(self, t: Track):
+        """A legenda correspondente de cada vídeo da aba, cada uma com o seu próprio ajuste."""
+        src = self.current
+        jobs = [(src, t)]
+        for ep in self.episodes:
+            if ep is not src and ep.tracks and ep.info:
+                other = counterpart(src.tracks, t, ep.tracks)
+                if other is not None and not other.image:
+                    jobs.append((ep, other))
+        self._run_sync(jobs)
+
+    def auto_sync_new(self, eps):
+        """Legendas de arquivo (as que estão entrando) dos vídeos escolhidos."""
+        jobs = [(ep, t) for ep in eps for t in ep.tracks if t.external and t.keep and not t.image]
+        if not jobs:
+            self.hint.setText("Nenhuma legenda de arquivo nesses vídeos. Para uma legenda que já está no vídeo, "
+                              "use o botão direito nela (ou “Auto” na coluna Sincronia).")
+            return
+        self._run_sync(jobs)
+
+    def _run_sync(self, jobs):
+        if self.busy():
+            self.hint.setText("Espere a tarefa atual desta aba terminar.")
+            return
+        self.sync_results = []
+        for ep, _ in jobs:
+            self._set_status(ep, "na fila da sincronia…")
+        self._spawn(SyncWorker(jobs), self._sync_finished)
+        self.worker.started_ep.connect(lambda ep: self._set_status(ep, "sincronizando…"))
+        self.worker.done.connect(self._synced)
+        self.tracks_box.setEnabled(False)
+        self.hint.setText(f"Sincronizando {len(jobs)} legenda(s)… (alguns segundos cada)")
+
+    def _synced(self, ep, t, result, error):
+        self.sync_results.append((ep, t, result, error))
+        if result is None:
+            self._set_status(ep, f"sincronia: não deu ({error})")
+            return
+        fps = f", fps ×{result.scale:.4f}" if result.scale != 1 else ""
+        text = f"{result.offset:+.2f} s{fps}".replace(".", ",")
+        if result.reliable:
+            t.offset, t.scale = result.offset, result.scale
+            ep.checked = True
+            self._set_status(ep, f"sincronia: {text}", tip=f"Pela {result.reference}; confiança {result.confidence:.0f}")
+        else:
+            self._set_status(ep, f"sincronia incerta ({text}): não aplicada",
+                             tip=f"Pela {result.reference}; confiança {result.confidence:.0f} (baixa). "
+                                 "A legenda pode ser de outra versão do vídeo (cenas cortadas) ou de outro episódio.")
+        self._render(ep)
+
+    def _sync_finished(self):
+        self.tracks_box.setEnabled(True)
+        self._show_tracks()
+        results = self.sync_results
+        ok = [r for r in results if r[2] is not None and r[2].reliable]
+        doubtful = [r for r in results if r[2] is not None and not r[2].reliable]
+        failed = [r for r in results if r[2] is None]
+        if len(results) == 1:
+            ep, t, res, err = results[0]
+            if res is None:
+                QMessageBox.warning(self, APP, f"Não deu para sincronizar:\n{err}")
+            elif res.reliable:
+                fps = (f"\nTambém corrigiu a taxa de quadros (×{res.scale:.4f}): a legenda era de uma versão "
+                       "com outro fps." if res.scale != 1 else "")
+                self.hint.setText(f"Sincronia automática: {res.offset:+.2f} s pela {res.reference}.".replace(".", ",", 1)
+                                  + fps.replace("\n", " "))
+            elif QMessageBox.question(
+                    self, APP, f"O melhor encaixe achado foi {res.offset:+.2f} s, mas com pouca certeza "
+                               f"(confiança {res.confidence:.0f}; acima de 8 é seguro).\n\nA legenda pode ser de outra "
+                               "versão do vídeo (cenas cortadas) ou de outro episódio.\n\nAplicar mesmo assim?"
+                    ) == QMessageBox.Yes:
+                t.offset, t.scale = res.offset, res.scale
+                self._mark(ep)
+                self._show_tracks()
+        else:
+            msg = f"Sincronia automática: {len(ok)} ajustada(s)"
+            if doubtful:
+                msg += f", {len(doubtful)} incerta(s) não aplicada(s) (confira na coluna Situação)"
+            if failed:
+                msg += f", {len(failed)} com erro"
+            self.hint.setText(msg + ".")
+
+    # ---------------------------------------------------------------- aplicar a vários
+
     def _selected_episodes(self) -> list[Episode]:
         rows = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
         return [self.episodes[r] for r in rows if r < len(self.episodes)]
@@ -762,10 +1253,13 @@ class MainWindow(QMainWindow):
             return
         hand_added = sum(1 for t in src.tracks if t.external and not t.origin)
         which = "selecionados" if pool is chosen else "outros"
-        q = (f"Copiar as escolhas de “{src.pair.video.name}” para os {which} {len(targets)} vídeos?\n\n"
-             "Faixas do vídeo casam pela posição (1º áudio com 1º áudio…), legendas de arquivo pelo idioma.")
+        q = (f"Copiar as escolhas de “{src.pair.video.name}” para os {which} {len(targets)} vídeos desta aba?\n\n"
+             "Faixas do vídeo casam pelo idioma e forçada/SDH, legendas de arquivo pelo idioma.")
         if hand_added:
             q += f"\n\n{hand_added} legenda(s) escolhida(s) à mão neste vídeo não são copiadas (são deste vídeo)."
+        if any(t.offset or t.scale != 1 for t in src.tracks):
+            q += ("\n\nA sincronia também é copiada. Se cada episódio precisa de um ajuste diferente, use "
+                  "“Sincronizar esta legenda em todos os vídeos” (botão direito na legenda).")
         if QMessageBox.question(self, APP, q) != QMessageBox.Yes:
             return
         partial = []
@@ -773,24 +1267,14 @@ class MainWindow(QMainWindow):
             _done, missing = apply_to(src.tracks, ep.tracks)
             if missing:
                 partial.append(ep.pair.video.name)
-            self._refresh_row(ep)
-            self.table.item(ep.row, COL_EP).setCheckState(Qt.Checked)
-        self.table.item(src.row, COL_EP).setCheckState(Qt.Checked)
+            self._mark(ep)
+        self._mark(src)
         msg = f"Aplicado a {len(targets)} vídeos."
         if partial:
             msg += (f" {len(partial)} {'não tem' if len(partial) == 1 else 'não têm'} alguma faixa deste "
                     "(nessa faixa ficaram como estavam): "
                     + ", ".join(partial[:3]) + ("…" if len(partial) > 3 else ""))
         self.hint.setText(msg)
-
-    @staticmethod
-    def _centered(w):
-        box = QWidget()
-        l = QHBoxLayout(box)
-        l.setContentsMargins(0, 0, 0, 0)
-        l.setAlignment(Qt.AlignCenter)
-        l.addWidget(w)
-        return box
 
     # ---------------------------------------------------------------- execução
 
@@ -822,31 +1306,34 @@ class MainWindow(QMainWindow):
         return root.parent if len(set(folders)) == 1 else root
 
     def start(self):
+        if self.busy():
+            self.hint.setText("Espere a tarefa atual desta aba terminar.")
+            return
         focus = QApplication.focusWidget()
         if isinstance(focus, QLineEdit):
             focus.editingFinished.emit()   # grava o nome que ainda está sendo digitado
         opt = self.options()
-        jobs, problems, outputs = [], [], {}
-        for ep in self.episodes:
-            if not ep.info or self.table.item(ep.row, COL_EP).checkState() != Qt.Checked:
-                continue
-            plan = build(ep.info, ep.tracks, opt, key=ep.pair.key)
-            if plan.output in outputs:
-                plan.errors.append(f"mesmo nome de saída de {outputs[plan.output]}")
-            outputs[plan.output] = ep.pair.video.name
-            if plan.ok:
-                jobs.append((ep.row, plan))
-                self._set(ep.row, COL_STATUS, "na fila" + (" — " + plan.warnings[0] if plan.warnings else ""),
-                          tip="\n".join(plan.warnings))
-            else:
-                problems.append(f"{ep.pair.video.name}: {'; '.join(plan.errors)}")
-                self._set(ep.row, COL_STATUS, "não dá: " + "; ".join(plan.errors))
         try:
             opt.subfolder_template.format(name="x", serie="x", ep="x", pasta="x")
             opt.name_template.format(name="x", serie="x", ep="x", pasta="x")
         except (KeyError, IndexError, ValueError):
             QMessageBox.warning(self, APP, "Nos nomes só valem {name}, {serie}, {ep} e {pasta}.")
             return
+        jobs, problems, outputs = [], [], {}
+        for ep in self.episodes:
+            if not ep.info or not ep.checked:
+                continue
+            plan = build(ep.info, ep.tracks, opt, key=ep.pair.key)
+            if plan.output in outputs:
+                plan.errors.append(f"mesmo nome de saída de {outputs[plan.output]}")
+            outputs[plan.output] = ep.pair.video.name
+            if plan.ok:
+                jobs.append((ep, plan))
+                self._set_status(ep, "na fila" + (" — " + plan.warnings[0] if plan.warnings else ""),
+                                 tip="\n".join(plan.warnings))
+            else:
+                problems.append(f"{ep.pair.video.name}: {'; '.join(plan.errors)}")
+                self._set_status(ep, "não dá: " + "; ".join(plan.errors))
         if not jobs and not problems:
             QMessageBox.information(self, APP, "Nenhum vídeo marcado para processar.")
             return
@@ -862,9 +1349,10 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP, "Não cabe no disco:\n\n" + "\n".join(space)
                                 + "\n\nLibere espaço, escolha outra pasta ou processe menos vídeos de cada vez."
                                 + ("\n\n(Arquivos na lixeira continuam ocupando espaço no disco.)"
-                                   if opt.replace_original else ""))
+                                   if opt.replace_original else "")
+                                + "\n\n(Se outra aba está processando para o mesmo disco, ela também vai ocupar espaço.)")
             return
-        self._save_settings()
+        self.save_settings()
         to_trash = []
         if opt.replace_original:
             to_trash.append(f"os {len(jobs)} vídeos originais")
@@ -874,6 +1362,7 @@ class MainWindow(QMainWindow):
                 self, APP, f"Vão para a lixeira {' e '.join(to_trash)}, cada um só depois que o seu vídeo novo "
                            "ficar pronto. Continuar?") != QMessageBox.Yes:
             return
+        self.jobs_total, self.jobs_done, self.job_fraction = len(jobs), 0, 0.0
         self.total.setRange(0, len(jobs))
         self.total.setValue(0)
         self.total.show()
@@ -881,25 +1370,46 @@ class MainWindow(QMainWindow):
         self.cancel.setEnabled(True)
         self.go.setEnabled(False)
         self._spawn(MuxWorker(jobs), self._all_done)
-        self.worker.started_row.connect(lambda r: self._set(r, COL_STATUS, "processando… 0%"))
-        self.worker.progress.connect(lambda r, f: self._set(r, COL_STATUS, f"processando… {f*100:.0f}%"))
-        self.worker.row_done.connect(self._row_done)
+        self.worker.started_ep.connect(self._mux_started)
+        self.worker.progress.connect(self._mux_progress)
+        self.worker.ep_done.connect(self._ep_done)
         self.tracks_box.setEnabled(False)
+        self.output_box.setEnabled(False)
+        self.progress_changed.emit()
 
-    def _row_done(self, row, status, msg):
+    def _mux_started(self, ep):
+        self.job_fraction = 0.0
+        self._set_status(ep, "processando… 0%")
+        self.progress_changed.emit()
+
+    def _mux_progress(self, ep, f):
+        self.job_fraction = f
+        self._set_status(ep, f"processando… {f * 100:.0f}%")
+        self.progress_changed.emit()
+
+    def _ep_done(self, ep, status, msg):
         label = {"ok": "✔ pronto", "erro": "✘ erro", "cancelado": "parado"}[status]
-        self._set(row, COL_STATUS, f"{label}: {msg}" if msg else label, tip=msg)
-        self.total.setValue(self.total.value() + 1)
+        self._set_status(ep, f"{label}: {msg}" if msg else label, tip=msg)
+        if status == "ok":
+            ep.checked = False      # já foi: não reprocessa se apertar de novo
+            self._render(ep)
+        self.jobs_done += 1
+        self.job_fraction = 0.0
+        self.total.setValue(self.jobs_done)
+        self.progress_changed.emit()
 
     def _all_done(self):
         self.cancel.hide()
         self.go.setEnabled(True)
         self.tracks_box.setEnabled(True)
-        ok = sum(1 for r in range(self.table.rowCount()) if self.table.item(r, COL_STATUS).text().startswith("✔"))
-        self.hint.setText(f"Concluído: {ok} de {self.total.maximum()} vídeos.")
+        self.output_box.setEnabled(True)
+        ok = sum(1 for ep in self.episodes if ep.status.startswith("✔"))
+        self.finished_note = f"{ok}/{self.jobs_total}"
+        self.hint.setText(f"Concluído: {ok} de {self.jobs_total} vídeos.")
+        self.progress_changed.emit()
 
     def stop(self):
-        if isinstance(self.worker, MuxWorker):
+        if isinstance(self.worker, (MuxWorker, SyncWorker)):
             self.worker.stop = True
             self.cancel.setEnabled(False)
 
@@ -911,6 +1421,11 @@ class MainWindow(QMainWindow):
     def busy_muxing(self):
         return self.busy() and isinstance(self.worker, MuxWorker)
 
+    def _stop_worker(self):
+        if self.busy():
+            self.worker.stop = True
+            self.thread.wait(30000)
+
     def _spawn(self, worker, on_finished=None):
         self.thread = QThread(self)
         self.worker = worker
@@ -921,6 +1436,7 @@ class MainWindow(QMainWindow):
             worker.finished.connect(self._probe_finished)
         if on_finished:
             worker.finished.connect(on_finished)
+        self.thread.finished.connect(self._update_buttons)
         self.thread.start()
 
     def _probe_finished(self):
@@ -936,15 +1452,173 @@ class MainWindow(QMainWindow):
         it.setText(text)
         if tip is not None:
             it.setToolTip(tip)
+        return it
+
+    def shutdown(self, wait_ms=15000):
+        if self.busy():
+            self.worker.stop = True
+            self.thread.wait(wait_ms)
+
+
+# ------------------------------------------------------------------ janela
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP)
+        self.setWindowIcon(app_icon())
+        self.settings = QSettings(APP, APP)
+        self.taskbar = TaskbarProgress()
+
+        self._toolbar()
+        self.tabs = QTabWidget()
+        self.tabs.setTabsClosable(True)
+        self.tabs.setMovable(True)
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabCloseRequested.connect(self.close_tab)
+        self.tabs.currentChanged.connect(lambda _i: self._refresh_title())
+        plus = QToolButton()
+        plus.setIcon(QIcon.fromTheme("tab-new", QIcon.fromTheme("list-add")))
+        plus.setAutoRaise(True)
+        plus.setToolTip("Nova aba (Ctrl+T): outro trabalho, processado ao mesmo tempo")
+        plus.clicked.connect(lambda: self.new_tab())
+        self.tabs.setCornerWidget(plus, Qt.TopRightCorner)
+        self.setCentralWidget(self.tabs)
+        self.setAcceptDrops(True)
+        self.resize(1300, 820)
+        geo = self.settings.value("janela/geometria")
+        if geo is not None:
+            self.restoreGeometry(geo)
+        self.new_tab()
+
+    # ---------------------------------------------------------------- montagem
+
+    def _toolbar(self):
+        tb = QToolBar()
+        tb.setMovable(False)
+        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.addToolBar(tb)
+        for icon, text, slot, keys, tip in (
+                ("folder-open", "Abrir pasta", lambda: self.ws.open_folder(), QKeySequence.Open,
+                 "Acrescenta uma pasta (temporada, filme) a esta aba"),
+                ("list-add", "Adicionar arquivos", lambda: self.ws.open_files(), None,
+                 "Acrescenta vídeos e legendas a esta aba"),
+                ("tab-new", "Nova aba", lambda: self.new_tab(), QKeySequence.AddTab,
+                 "Outro trabalho (outra série, um filme), com opções próprias; abas processam ao mesmo tempo"),
+                ("edit-clear-all", "Limpar", lambda: self.ws.clear(), None, "Esvazia a lista desta aba")):
+            a = QAction(QIcon.fromTheme(icon), text, self)
+            a.triggered.connect(slot)
+            a.setToolTip(tip)
+            if keys:
+                a.setShortcut(keys)
+            tb.addAction(a)
+        close = QAction(self)
+        close.setShortcut(QKeySequence.Close)
+        close.triggered.connect(lambda: self.close_tab(self.tabs.currentIndex()))
+        self.addAction(close)
+        tb.addSeparator()
+        a = QAction(QIcon.fromTheme("help-about"), "Sobre", self)
+        a.triggered.connect(lambda: QMessageBox.about(
+            self, APP, f"<b>{APP} {__version__}</b><br>Junta legendas e escolhe áudios de temporadas inteiras "
+                       "de uma vez, em MKV ou MP4, sem recomprimir o áudio.<br>Usa o ffmpeg."))
+        tb.addAction(a)
+
+    @property
+    def ws(self) -> Workspace:
+        return self.tabs.currentWidget()
+
+    def workspaces(self) -> list[Workspace]:
+        return [self.tabs.widget(i) for i in range(self.tabs.count())]
+
+    def new_tab(self, paths=None) -> Workspace:
+        ws = Workspace(self.settings)
+        ws.progress_changed.connect(self._refresh_progress)
+        ws.name_changed.connect(self._refresh_progress)
+        i = self.tabs.addTab(ws, ws.display_name())
+        self.tabs.setCurrentIndex(i)
+        if paths:
+            ws.add_paths(paths)
+        return ws
+
+    def close_tab(self, i):
+        ws = self.tabs.widget(i)
+        if ws is None:
+            return
+        if ws.busy_muxing() and QMessageBox.question(
+                self, APP, f"A aba “{ws.display_name()}” ainda está processando. Parar e fechar?") != QMessageBox.Yes:
+            return
+        ws.shutdown()
+        self.tabs.removeTab(i)
+        ws.deleteLater()
+        if self.tabs.count() == 0:
+            self.new_tab()
+        self._refresh_progress()
+
+    # ---------------------------------------------------------------- progresso
+
+    def _refresh_progress(self):
+        total_jobs = done = 0.0
+        running = 0
+        for i, ws in enumerate(self.workspaces()):
+            value = ws.progress_value()
+            name = ws.display_name()
+            if len(name) > 40:
+                name = name[:38] + "…"
+            if value is not None:
+                running += 1
+                self.tabs.setTabText(i, f"{name} — {value * 100:.0f}%")
+                self.tabs.setTabIcon(i, QIcon.fromTheme("media-playback-start"))
+                total_jobs += ws.jobs_total
+                done += value * ws.jobs_total
+            else:
+                self.tabs.setTabText(i, name + (f" ✔ {ws.finished_note}" if ws.finished_note else ""))
+                self.tabs.setTabIcon(i, QIcon())
+            self.tabs.setTabToolTip(i, "\n".join(ws.sources) or "aba vazia")
+        overall = done / total_jobs if total_jobs else None
+        self.taskbar.update(overall)
+        self._refresh_title(running, overall)
+
+    def _refresh_title(self, running=None, overall=None):
+        if running is None:
+            values = [(ws.progress_value(), ws.jobs_total) for ws in self.workspaces()]
+            active = [(v, n) for v, n in values if v is not None]
+            running = len(active)
+            total = sum(n for _, n in active)
+            overall = sum(v * n for v, n in active) / total if total else None
+        if overall is None:
+            self.setWindowTitle(APP)
+        else:
+            tabs = f" ({running} abas)" if running > 1 else ""
+            self.setWindowTitle(f"{overall * 100:.0f}% processando{tabs} — {APP}")
+
+    # ---------------------------------------------------------------- arrastar e soltar
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        paths = [host_path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()]
+        if not paths:
+            return
+        ws = self.ws
+        # aba ocupada processando: o que chega vai para uma aba nova
+        if ws.busy_muxing():
+            ws = self.new_tab()
+        ws.add_paths(paths)
 
     def closeEvent(self, e):
-        self._save_settings()
-        if self.busy_muxing():
-            if QMessageBox.question(self, APP, "Ainda processando. Parar e sair?") != QMessageBox.Yes:
+        self.settings.setValue("janela/geometria", self.saveGeometry())
+        self.ws.save_settings()
+        busy = [ws for ws in self.workspaces() if ws.busy_muxing()]
+        if busy:
+            names = ", ".join(ws.display_name() for ws in busy)
+            if QMessageBox.question(self, APP, f"Ainda processando ({names}). Parar e sair?") != QMessageBox.Yes:
                 e.ignore()
                 return
-            self.worker.stop = True
-            self.thread.wait(15000)
+        for ws in self.workspaces():
+            ws.shutdown()
+        self.taskbar.update(None)
         e.accept()
 
 
@@ -959,7 +1633,7 @@ def main():
     w = MainWindow()
     w.show()
     if len(sys.argv) > 1:
-        w.load(sys.argv[1:])
+        w.ws.add_paths(sys.argv[1:])
     return app.exec()
 
 

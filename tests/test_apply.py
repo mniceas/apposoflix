@@ -18,7 +18,34 @@ def episode(n, subs=()):
     return tracks_from(info, files)
 
 
+def percy(subs):
+    """Temporada com faixas diferentes por episódio (como Percy Jackson S03: 33 legendas nos 1–4, 3 nos 5–8)."""
+    streams = [Stream(0, "video", "h264"), Stream(1, "audio", "eac3", "por", "Portuguese (Brazil)", default=True),
+               Stream(2, "audio", "eac3", "eng", "English")]
+    streams += [Stream(3 + i, "subtitle", "subrip", lang, title) for i, (lang, title) in enumerate(subs)]
+    return tracks_from(MediaInfo(Path("/x/p.mkv"), streams=streams))
+
+
 class ApplyTest(unittest.TestCase):
+    def test_casa_legendas_pelo_idioma_e_forcada_nao_pela_posicao(self):
+        modelo = percy([("por", "Portuguese (Brazil) [Forced]"), ("por", "Portuguese (Brazil)"),
+                        ("eng", "English [SDH]"), ("ara", "Arabic"), ("por", "Portuguese (Portugal)")])
+        alvo = percy([("por", "Portuguese (Brazil)"), ("por", "pt-BR--forced--"), ("eng", "English [CC]")])
+        for t in modelo:
+            if t.kind == "subtitle":
+                t.keep = t.language == "pt-br" and not t.forced     # só a pt-BR completa
+        apply_to(modelo, alvo)
+        subs = [(t.orig_title, t.keep) for t in alvo if t.kind == "subtitle"]
+        self.assertIn(("Portuguese (Brazil)", True), subs)
+        self.assertIn(("pt-BR--forced--", False), subs)
+        self.assertIn(("English [CC]", False), subs)
+
+    def test_variante_e_marcacoes_pelo_nome_da_faixa(self):
+        t = percy([("por", "Brazilian (Forced)"), ("por", "European"), ("spa", "Latin American"), ("eng", "SDH")])
+        subs = [(x.language, x.forced, x.sdh) for x in t if x.kind == "subtitle"]
+        self.assertEqual(subs, [("pt-br", True, False), ("pt-pt", False, False), ("es-419", False, False),
+                                ("eng", False, True)])
+
     def test_copia_correcao_do_audio_para_a_temporada(self):
         modelo = episode(1)
         modelo[1].language, modelo[1].title, modelo[1].default = "pt-br", "Dublado", True
@@ -71,3 +98,21 @@ class ApplyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeepLanguagesTest(unittest.TestCase):
+    def test_so_portugues_e_ingles(self):
+        from apposoflix.plan import keep_languages
+        t = percy([("por", "Portuguese (Brazil) [Forced]"), ("por", "Portuguese (Brazil)"), ("eng", "English [SDH]"),
+                   ("ara", "Arabic"), ("jpn", "Japanese")])
+        keep_languages(t, {"pt-br", "eng"}, {"pt-br", "eng"})
+        self.assertEqual([x.language for x in t if x.keep and x.kind == "subtitle"], ["pt-br", "pt-br", "eng"])
+        padrao = [x for x in t if x.kind == "subtitle" and x.default]
+        self.assertEqual([(x.language, x.forced) for x in padrao], [("pt-br", False)])
+
+    def test_nunca_fica_mudo(self):
+        from apposoflix.plan import keep_languages
+        t = percy([])
+        notes = keep_languages(t, {"jpn"}, set())
+        self.assertEqual([x.language for x in t if x.kind == "audio" and x.keep], ["pt-br"])
+        self.assertTrue(notes)
