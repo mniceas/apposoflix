@@ -22,6 +22,9 @@ prontos para o Jellyfin, sem recomprimir o áudio.
   aquele vídeo exato, já sincronizada) e por série/temporada/episódio; a melhor opção já vem escolhida
   e as que não foram feitas para o arquivo passam pela sincronia automática. Precisa de uma chave da
   API (grátis, em Configurações); login opcional aumenta a cota diária.
+- **Gerar legenda pelo áudio** (vídeo sem legenda): transcrição local com o whisper.cpp na placa de vídeo
+  (Vulkan). Num episódio de 45 min: ~1 min na RX 7600, 95% das palavras da legenda oficial. O modelo
+  (1,6 GB) é baixado na primeira vez. O Flatpak já traz o whisper.cpp; fora dele, instale o `whisper-cli`.
 - Ouça 20 s de um áudio ou veja as primeiras falas de uma legenda antes de decidir.
 - Salve na mesma pasta, numa pasta nova junto do vídeo ou em outra pasta, com nome no padrão do Jellyfin.
 - Saída em **MKV** (aceita tudo) ou **MP4** (legendas viram texto simples; legendas de imagem e fontes

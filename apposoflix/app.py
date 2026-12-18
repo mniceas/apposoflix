@@ -186,6 +186,54 @@ class DownloadWorker(QObject):
         self.finished.emit()
 
 
+class TranscribeWorker(QObject):
+    started_ep = Signal(object)
+    progress = Signal(object, float)
+    done = Signal(object, object, object, str)   # Episode, Track (áudio), Path|None, erro
+    finished = Signal()
+
+    def __init__(self, jobs, folder: Path):
+        super().__init__()
+        self.jobs, self.folder = jobs, folder
+        self.stop = False
+
+    def work(self):
+        from .transcribe import TranscribeError, WHISPER_LANG, transcribe
+        for ep, audio in self.jobs:
+            if self.stop:
+                break
+            self.started_ep.emit(ep)
+            code = WHISPER_LANG.get(audio.language, "und")
+            dest = self.folder / f"{ep.pair.video.stem} [transcrição].{code}.srt"
+            try:
+                path = transcribe(ep.info, audio, dest, lambda f, e=ep: self.progress.emit(e, f), lambda: self.stop)
+                self.done.emit(ep, audio, path, "")
+            except TranscribeError as e:
+                self.done.emit(ep, audio, None, str(e))
+            except Exception as e:  # noqa: BLE001
+                self.done.emit(ep, audio, None, str(e))
+        self.finished.emit()
+
+
+class ModelDownloadWorker(QObject):
+    progress = Signal(float)
+    done = Signal(str)          # erro ("" = ok)
+    finished = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.stop = False
+
+    def work(self):
+        from .transcribe import download_model
+        try:
+            download_model(self.progress.emit, lambda: self.stop)
+            self.done.emit("")
+        except Exception as e:  # noqa: BLE001
+            self.done.emit(str(e))
+        self.finished.emit()
+
+
 # ------------------------------------------------------------------ utilidades
 
 COL_EP, COL_VIDEO, COL_FORMAT, COL_AUDIO, COL_SUBS, COL_STATUS = range(6)
@@ -1023,6 +1071,8 @@ class Workspace(QWidget):
                             "Buscar legendas no OpenSubtitles" + n + "…", lambda: self.search_online(ready))
                 m.addAction(QIcon.fromTheme("chronometer", QIcon.fromTheme("player-time")),
                             "Sincronizar legendas novas automaticamente" + n, lambda: self.auto_sync_new(ready))
+                m.addAction(QIcon.fromTheme("audio-input-microphone", QIcon.fromTheme("media-record")),
+                            "Gerar legenda pelo áudio (transcrever)" + n, lambda: self.transcribe(ready))
             m.addAction(QIcon.fromTheme("list-remove"), "Tirar da lista" + n, lambda: self.remove_episodes(sel))
             m.addSeparator()
             m.addAction(QIcon.fromTheme("document-open-folder"), "Abrir a pasta do vídeo",
@@ -1167,6 +1217,9 @@ class Workspace(QWidget):
                     m.addAction("Sincronizar esta legenda em todos os vídeos da aba", lambda: self.auto_sync_all(t))
                 if t.offset or t.scale != 1:
                     m.addAction("Zerar a sincronia", lambda: self._edit(t, offset=0.0, scale=1.0))
+            if t.kind == "audio":
+                m.addAction(QIcon.fromTheme("audio-input-microphone", QIcon.fromTheme("media-record")),
+                            "Gerar legenda transcrevendo este áudio", lambda: self.transcribe([ep], audio=t))
             m.addAction(QIcon.fromTheme("media-playback-start" if t.kind == "audio" else "document-preview"),
                         "Ouvir 20 s" if t.kind == "audio" else "Ver as primeiras falas", lambda: self.preview(t))
             if t.external:
@@ -1532,6 +1585,97 @@ class Workspace(QWidget):
             return
         self._run_sync(jobs)
 
+    # ---------------------------------------------------------------- transcrição (whisper.cpp)
+
+    def transcribe(self, eps, audio: Track | None = None):
+        from .transcribe import MODEL_SIZE, find_model, find_whisper, pick_audio
+        if self.busy():
+            self.hint.setText("Espere a tarefa atual desta aba terminar.")
+            return
+        if find_whisper() is None:
+            QMessageBox.warning(self, APP, "Para gerar legenda pelo áudio falta o whisper.cpp (programa “whisper-cli”).\n\n"
+                                           "Ele vem junto no Flatpak do ApposoFlix; rodando de outro jeito, instale o "
+                                           "whisper.cpp com suporte a Vulkan.")
+            return
+        jobs = []
+        for ep in eps:
+            a = audio if audio is not None else pick_audio(ep.tracks or [])
+            if a is not None:
+                jobs.append((ep, a))
+        if not jobs:
+            self.hint.setText("Nenhum desses vídeos tem áudio.")
+            return
+        if find_model() is None:
+            if QMessageBox.question(
+                    self, APP, f"A transcrição usa o modelo “large-v3-turbo” do Whisper ({MODEL_SIZE / 1e9:.1f} GB), "
+                               "que ainda não está neste computador.\n\nBaixar agora (do repositório oficial do "
+                               "whisper.cpp no Hugging Face)? É só uma vez.") != QMessageBox.Yes:
+                return
+            self._download_model_then(lambda: self.transcribe(eps, audio))
+            return
+        names = {j[1].language for j in jobs}
+        q = (f"Transcrever o áudio de {len(jobs)} vídeo(s)? Leva cerca de 1 minuto por episódio na placa de vídeo "
+             f"(áudio usado: {', '.join(language_name(n) or n for n in names)}).\n\nA legenda gerada entra como faixa "
+             "nova, na língua falada. Confira antes de processar: transcrição automática erra nomes e gírias.")
+        if QMessageBox.question(self, APP, q) != QMessageBox.Yes:
+            return
+        folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "legendas-geradas"
+        self.transcribed = []
+        for ep, _ in jobs:
+            self._set_status(ep, "na fila da transcrição…")
+        worker = TranscribeWorker(jobs, folder)
+        self._spawn(worker, self._transcribe_finished)
+        worker.started_ep.connect(lambda ep: self._set_status(ep, "transcrevendo… 0%"))
+        worker.progress.connect(lambda ep, f: self._set_status(ep, f"transcrevendo… {f * 100:.0f}%"))
+        worker.done.connect(self._transcribed)
+        self.cancel.show()
+        self.cancel.setEnabled(True)
+        self.tracks_box.setEnabled(False)
+        self.hint.setText(f"Transcrevendo {len(jobs)} vídeo(s)… (dá para usar as outras abas enquanto isso)")
+
+    def _transcribed(self, ep, audio, path, error):
+        if path is None:
+            self._set_status(ep, f"transcrição: {error}")
+            return
+        before = len(ep.tracks)
+        self._add_track(ep, Path(path), origin=False)
+        if len(ep.tracks) > before:
+            t = ep.tracks[-1]
+            t.language = audio.language if audio.language != "und" else t.language
+            t.default = False if t.language not in ("pt-br", "por") else t.default
+            t.title = f"{language_name(t.language) or 'Legenda'} (transcrição automática)"
+            self.transcribed.append(ep)
+        self._set_status(ep, "legenda gerada pelo áudio")
+        self._mark(ep)
+        if ep is self.current:
+            self._show_tracks()
+
+    def _transcribe_finished(self):
+        self.cancel.hide()
+        self.tracks_box.setEnabled(True)
+        self._show_tracks()
+        self.hint.setText(f"Transcrição: {len(self.transcribed)} legenda(s) gerada(s). Use 📄 para conferir as falas.")
+
+    def _download_model_then(self, after):
+        worker = ModelDownloadWorker()
+        self.model_error = ""
+        self._spawn(worker, lambda: QTimer.singleShot(0, lambda: self._model_downloaded(after)))
+        worker.progress.connect(lambda f: self.hint.setText(f"Baixando o modelo de transcrição… {f * 100:.0f}%"))
+        worker.done.connect(lambda err: setattr(self, "model_error", err))
+        self.cancel.show()
+        self.cancel.setEnabled(True)
+
+    def _model_downloaded(self, after):
+        if self.busy():
+            QTimer.singleShot(100, lambda: self._model_downloaded(after))
+            return
+        self.cancel.hide()
+        if self.model_error:
+            QMessageBox.warning(self, APP, f"Não deu para baixar o modelo:\n{self.model_error}")
+            return
+        self.hint.setText("Modelo baixado.")
+        after()
+
     # ---------------------------------------------------------------- aplicar a vários
 
     def _selected_episodes(self) -> list[Episode]:
@@ -1710,7 +1854,8 @@ class Workspace(QWidget):
         self.progress_changed.emit()
 
     def stop(self):
-        if isinstance(self.worker, (MuxWorker, SyncWorker, OnlineSearchWorker, DownloadWorker)):
+        if isinstance(self.worker, (MuxWorker, SyncWorker, OnlineSearchWorker, DownloadWorker, TranscribeWorker,
+                                    ModelDownloadWorker)):
             self.worker.stop = True
             self.cancel.setEnabled(False)
 

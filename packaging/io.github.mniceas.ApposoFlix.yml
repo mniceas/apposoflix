@@ -61,6 +61,48 @@ modules:
         tag: n9.0.3
         commit: 76c070aa057b590b75343e848f8b98b03c496572
 
+  # Transcrição de áudio (gerar legenda): whisper.cpp com Vulkan (placa de vídeo AMD/Intel/NVIDIA).
+  # O modelo (1,6 GB) não vai no pacote: o app baixa na primeira vez, do repositório oficial.
+  # Só cabeçalhos, exigidos para compilar o suporte a Vulkan do whisper.cpp (o SDK do KDE não traz)
+  - name: spirv-headers
+    buildsystem: cmake-ninja
+    builddir: true
+    sources:
+      - type: git
+        url: https://github.com/KhronosGroup/SPIRV-Headers.git
+        tag: vulkan-sdk-1.4.363.0
+        commit: 496543121ce6419f23d6fa5d7194ba66c36212d2
+    cleanup:
+      - '*'
+
+  - name: whisper-cpp
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DGGML_VULKAN=ON
+      - -DGGML_NATIVE=OFF          # roda em qualquer processador x86-64, não só no que compilou
+      - -DWHISPER_BUILD_TESTS=OFF
+      - -DWHISPER_BUILD_EXAMPLES=ON
+      - -DWHISPER_BUILD_SERVER=OFF
+      - -DWHISPER_SDL2=OFF
+    sources:
+      - type: git
+        url: https://github.com/ggml-org/whisper.cpp.git
+        tag: v1.9.6
+        commit: 96ec4d9823e9d0211944172da35f9f29134af990
+    cleanup:
+      - /include
+      - /lib/cmake
+      - /lib/pkgconfig
+      - /bin/whisper-bench
+      - /bin/whisper-quantize
+      - /bin/whisper-vad-speech-segments
+      - /bin/quantize
+      - /bin/vad-speech-segments
+      - /bin/main
+      - /bin/bench
+
   - name: apposoflix
     buildsystem: simple
     build-commands:
