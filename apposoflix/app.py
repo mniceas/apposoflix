@@ -215,6 +215,43 @@ class TranscribeWorker(QObject):
         self.finished.emit()
 
 
+class TranslateWorker(QObject):
+    started_ep = Signal(object)
+    progress = Signal(object, float)
+    done = Signal(object, object, object, str)   # Episode, Track (origem), Path|None, erro
+    finished = Signal()
+
+    def __init__(self, jobs, folder: Path, model: str, reviewer: str | None):
+        super().__init__()
+        self.jobs, self.folder, self.model, self.reviewer = jobs, folder, model, reviewer
+        self.stop = False
+
+    def work(self):
+        from .transcribe import subtitle_cues, write_srt
+        from .translate import model_for, translate_cues
+        for ep, track in self.jobs:
+            if self.stop:
+                break
+            self.started_ep.emit(ep)
+            try:
+                cues = subtitle_cues(ep.info, track)
+                title = series_name(ep.pair.video) if ep.pair.key else clean_release_name(ep.pair.video.stem)
+                out = translate_cues(cues, track.language, model_for(self.model), title=title,
+                                     reviewer=model_for(self.reviewer) if self.reviewer else None,
+                                     progress=lambda f, e=ep: self.progress.emit(e, f), should_stop=lambda: self.stop)
+                if track.offset or track.scale != 1:      # a tradução já sai com a sincronia da original
+                    for c in out:
+                        c.start, c.end = c.start * track.scale + track.offset, c.end * track.scale + track.offset
+                    out = [c for c in out if c.end > 0]
+                dest = self.folder / f"{ep.pair.video.stem} [tradução].pt-BR.srt"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(write_srt(out), encoding="utf-8")
+                self.done.emit(ep, track, dest, "")
+            except Exception as e:  # noqa: BLE001
+                self.done.emit(ep, track, None, str(e))
+        self.finished.emit()
+
+
 class ModelDownloadWorker(QObject):
     progress = Signal(float)
     done = Signal(str)          # erro ("" = ok)
@@ -369,6 +406,11 @@ def online_config(settings: QSettings) -> dict:
             "languages": langs or ["pt-br", "eng"]}
 
 
+def translate_config(settings: QSettings) -> dict:
+    return {"model": str(settings.value("traducao/modelo", "translategemma:4b") or "translategemma:4b"),
+            "reviewer": str(settings.value("traducao/revisao", "") or "")}
+
+
 class SettingsDialog(QDialog):
     def __init__(self, parent, settings: QSettings):
         super().__init__(parent)
@@ -406,6 +448,29 @@ class SettingsDialog(QDialog):
         self.langs.setToolTip("Em ordem de preferência. Ex.: pt-br, eng, spa, jpn")
         f.addRow("Idiomas:", self.langs)
         lay.addWidget(box)
+
+        from .translate import installed_models
+        tbox = QGroupBox("Tradução automática (Ollama, no seu computador)")
+        tf = QFormLayout(tbox)
+        models = installed_models()
+        self.tr_model = QComboBox()
+        self.tr_review = QComboBox()
+        self.tr_review.addItem("Não revisar", "")
+        for m in models:
+            self.tr_model.addItem(m, m)
+            self.tr_review.addItem(f"Revisar com {m} (mais lento)", m)
+        cfg_t = translate_config(settings)
+        if not models:
+            self.tr_model.addItem("(o Ollama não está rodando ou não tem modelos)", "")
+        i = self.tr_model.findData(cfg_t["model"])
+        self.tr_model.setCurrentIndex(max(i, 0))
+        self.tr_review.setCurrentIndex(max(self.tr_review.findData(cfg_t["reviewer"]), 0))
+        self.tr_model.setToolTip("translategemma:4b foi o melhor no teste (legenda do Percy Jackson × legenda oficial).")
+        self.tr_review.setToolTip("Segunda passada que relê a tradução com o contexto e corrige gênero, pronomes e\n"
+                                  "nomes. No teste com modelos que cabem em 8 GB mudou pouco e demorou bem mais.")
+        tf.addRow("Modelo:", self.tr_model)
+        tf.addRow("Revisão:", self.tr_review)
+        lay.addWidget(tbox)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.save)
         bb.rejected.connect(self.reject)
@@ -419,6 +484,9 @@ class SettingsDialog(QDialog):
         s.setValue("opensubtitles/idiomas", self.langs.text().strip() or "pt-br, eng")
         SESSION["password"] = self.password.text()
         s.setValue("opensubtitles/senha", self.password.text() if self.remember.isChecked() else "")
+        if self.tr_model.currentData():
+            s.setValue("traducao/modelo", self.tr_model.currentData())
+        s.setValue("traducao/revisao", self.tr_review.currentData() or "")
         s.sync()
         try:
             os.chmod(s.fileName(), 0o600)
@@ -1072,7 +1140,11 @@ class Workspace(QWidget):
                 m.addAction(QIcon.fromTheme("chronometer", QIcon.fromTheme("player-time")),
                             "Sincronizar legendas novas automaticamente" + n, lambda: self.auto_sync_new(ready))
                 m.addAction(QIcon.fromTheme("audio-input-microphone", QIcon.fromTheme("media-record")),
-                            "Gerar legenda pelo áudio (transcrever)" + n, lambda: self.transcribe(ready))
+                            "Gerar legenda em português pelo áudio" + n,
+                            lambda: self.transcribe(ready, then_translate=True))
+                m.addAction("Gerar legenda pelo áudio, na língua falada" + n, lambda: self.transcribe(ready))
+                m.addAction(QIcon.fromTheme("translate", QIcon.fromTheme("preferences-desktop-locale")),
+                            "Traduzir legenda para português (Brasil)" + n, lambda: self.translate(ready))
             m.addAction(QIcon.fromTheme("list-remove"), "Tirar da lista" + n, lambda: self.remove_episodes(sel))
             m.addSeparator()
             m.addAction(QIcon.fromTheme("document-open-folder"), "Abrir a pasta do vídeo",
@@ -1217,6 +1289,9 @@ class Workspace(QWidget):
                     m.addAction("Sincronizar esta legenda em todos os vídeos da aba", lambda: self.auto_sync_all(t))
                 if t.offset or t.scale != 1:
                     m.addAction("Zerar a sincronia", lambda: self._edit(t, offset=0.0, scale=1.0))
+                if t.language not in ("pt-br", "por"):
+                    m.addAction(QIcon.fromTheme("translate", QIcon.fromTheme("preferences-desktop-locale")),
+                                "Traduzir esta legenda para português (Brasil)", lambda: self.translate([ep], source=t))
             if t.kind == "audio":
                 m.addAction(QIcon.fromTheme("audio-input-microphone", QIcon.fromTheme("media-record")),
                             "Gerar legenda transcrevendo este áudio", lambda: self.transcribe([ep], audio=t))
@@ -1587,7 +1662,7 @@ class Workspace(QWidget):
 
     # ---------------------------------------------------------------- transcrição (whisper.cpp)
 
-    def transcribe(self, eps, audio: Track | None = None):
+    def transcribe(self, eps, audio: Track | None = None, then_translate: bool = False):
         from .transcribe import MODEL_SIZE, find_model, find_whisper, pick_audio
         if self.busy():
             self.hint.setText("Espere a tarefa atual desta aba terminar.")
@@ -1611,16 +1686,21 @@ class Workspace(QWidget):
                                "que ainda não está neste computador.\n\nBaixar agora (do repositório oficial do "
                                "whisper.cpp no Hugging Face)? É só uma vez.") != QMessageBox.Yes:
                 return
-            self._download_model_then(lambda: self.transcribe(eps, audio))
+            self._download_model_then(lambda: self.transcribe(eps, audio, then_translate))
             return
         names = {j[1].language for j in jobs}
+        if then_translate and not self._translation_ready():
+            return
         q = (f"Transcrever o áudio de {len(jobs)} vídeo(s)? Leva cerca de 1 minuto por episódio na placa de vídeo "
-             f"(áudio usado: {', '.join(language_name(n) or n for n in names)}).\n\nA legenda gerada entra como faixa "
-             "nova, na língua falada. Confira antes de processar: transcrição automática erra nomes e gírias.")
+             f"(áudio usado: {', '.join(language_name(n) or n for n in names)}).\n\n"
+             + ("Depois a legenda é traduzida para português (mais uns 3 minutos por episódio). "
+                if then_translate else "A legenda gerada entra como faixa nova, na língua falada. ")
+             + "Confira antes de processar: legenda automática erra nomes e gírias.")
         if QMessageBox.question(self, APP, q) != QMessageBox.Yes:
             return
         folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "legendas-geradas"
         self.transcribed = []
+        self.then_translate = then_translate
         for ep, _ in jobs:
             self._set_status(ep, "na fila da transcrição…")
         worker = TranscribeWorker(jobs, folder)
@@ -1644,7 +1724,7 @@ class Workspace(QWidget):
             t.language = audio.language if audio.language != "und" else t.language
             t.default = False if t.language not in ("pt-br", "por") else t.default
             t.title = f"{language_name(t.language) or 'Legenda'} (transcrição automática)"
-            self.transcribed.append(ep)
+            self.transcribed.append((ep, t))
         self._set_status(ep, "legenda gerada pelo áudio")
         self._mark(ep)
         if ep is self.current:
@@ -1655,6 +1735,106 @@ class Workspace(QWidget):
         self.tracks_box.setEnabled(True)
         self._show_tracks()
         self.hint.setText(f"Transcrição: {len(self.transcribed)} legenda(s) gerada(s). Use 📄 para conferir as falas.")
+        if self.then_translate:
+            jobs = [(ep, t) for ep, t in self.transcribed if t.language not in ("pt-br", "por")]
+            if jobs:
+                QTimer.singleShot(0, lambda: self._when_idle(lambda: self._start_translation(jobs)))
+
+    # ---------------------------------------------------------------- tradução (Ollama)
+
+    def _translation_ready(self) -> bool:
+        from .translate import installed_models
+        models = installed_models()
+        want = translate_config(self.settings)["model"]
+        if not models:
+            QMessageBox.warning(self, APP, "A tradução usa o Ollama, que não está respondendo.\n\n"
+                                           "No Konsole: sudo systemctl enable --now ollama")
+            return False
+        if want not in models:
+            QMessageBox.warning(self, APP, f"O modelo de tradução “{want}” não está no Ollama.\n\n"
+                                           f"No Konsole: ollama pull {want}\n(ou escolha outro em Configurações)")
+            return False
+        return True
+
+    @staticmethod
+    def pick_translation_source(tracks: list[Track]) -> Track | None:
+        """Legenda de texto a traduzir: transcrição > inglês completo > inglês SDH > outra (nunca pt, nem forçada)."""
+        from .plan import TEXT_SUB_CODECS
+        cands = [t for t in tracks if t.kind == "subtitle" and not t.forced and t.language not in ("pt-br", "por")
+                 and ((t.external and t.path.suffix.lower() in (".srt", ".vtt", ".ass", ".ssa"))
+                      or (not t.external and t.codec in TEXT_SUB_CODECS))]
+        cands.sort(key=lambda t: (not (t.external and "[transcrição]" in t.path.name), t.language != "eng", t.sdh,
+                                  not t.keep))
+        return cands[0] if cands else None
+
+    def translate(self, eps, source: Track | None = None):
+        if self.busy():
+            self.hint.setText("Espere a tarefa atual desta aba terminar.")
+            return
+        jobs, missing = [], []
+        for ep in eps:
+            t = source if source is not None else self.pick_translation_source(ep.tracks or [])
+            (jobs.append((ep, t)) if t is not None else missing.append(ep))
+        if not jobs:
+            QMessageBox.information(self, APP, "Nenhuma legenda de texto (em outra língua) para traduzir nesses vídeos.\n\n"
+                                               "Sem legenda nenhuma? Use “Gerar legenda em português pelo áudio”.")
+            return
+        if not self._translation_ready():
+            return
+        cfg = translate_config(self.settings)
+        q = (f"Traduzir para português (Brasil) a legenda de {len(jobs)} vídeo(s) com o modelo {cfg['model']}"
+             + (f" e revisão com {cfg['reviewer']}" if cfg["reviewer"] else "") + "?\nCerca de 3 minutos por episódio."
+             + (f"\n\n{len(missing)} vídeo(s) sem legenda de texto ficam de fora." if missing else ""))
+        if QMessageBox.question(self, APP, q) != QMessageBox.Yes:
+            return
+        self._start_translation(jobs)
+
+    def _start_translation(self, jobs):
+        cfg = translate_config(self.settings)
+        folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "legendas-traduzidas"
+        self.translated = []
+        for ep, _ in jobs:
+            self._set_status(ep, "na fila da tradução…")
+        worker = TranslateWorker(jobs, folder, cfg["model"], cfg["reviewer"] or None)
+        self._spawn(worker, self._translate_finished)
+        worker.started_ep.connect(lambda ep: self._set_status(ep, "traduzindo… 0%"))
+        worker.progress.connect(lambda ep, f: self._set_status(ep, f"traduzindo… {f * 100:.0f}%"))
+        worker.done.connect(self._translated)
+        self.cancel.show()
+        self.cancel.setEnabled(True)
+        self.tracks_box.setEnabled(False)
+        self.hint.setText(f"Traduzindo {len(jobs)} legenda(s)… (dá para usar as outras abas enquanto isso)")
+
+    def _translated(self, ep, source, path, error):
+        if path is None:
+            self._set_status(ep, f"tradução: {error}")
+            return
+        before = len(ep.tracks)
+        self._add_track(ep, Path(path), origin=False)
+        if len(ep.tracks) > before:
+            t = ep.tracks[-1]
+            t.language = "pt-br"
+            t.title = "Português (Brasil) (tradução automática)"
+            self.translated.append(ep)
+            if source.external and "[transcrição]" in source.path.name:
+                source.keep = False     # a transcrição em inglês era só um passo: não vai para o vídeo
+        self._set_status(ep, "legenda traduzida")
+        self._mark(ep)
+        if ep is self.current:
+            self._show_tracks()
+
+    def _translate_finished(self):
+        self.cancel.hide()
+        self.tracks_box.setEnabled(True)
+        self._show_tracks()
+        self.hint.setText(f"Tradução: {len(self.translated)} legenda(s) em português. Confira as falas (📄) antes de "
+                          "processar: tradução automática pode errar gênero e nomes.")
+
+    def _when_idle(self, fn):
+        if self.busy():
+            QTimer.singleShot(100, lambda: self._when_idle(fn))
+            return
+        fn()
 
     def _download_model_then(self, after):
         worker = ModelDownloadWorker()
@@ -1855,7 +2035,7 @@ class Workspace(QWidget):
 
     def stop(self):
         if isinstance(self.worker, (MuxWorker, SyncWorker, OnlineSearchWorker, DownloadWorker, TranscribeWorker,
-                                    ModelDownloadWorker)):
+                                    ModelDownloadWorker, TranslateWorker)):
             self.worker.stop = True
             self.cancel.setEnabled(False)
 

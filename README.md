@@ -25,6 +25,10 @@ prontos para o Jellyfin, sem recomprimir o áudio.
 - **Gerar legenda pelo áudio** (vídeo sem legenda): transcrição local com o whisper.cpp na placa de vídeo
   (Vulkan). Num episódio de 45 min: ~1 min na RX 7600, 95% das palavras da legenda oficial. O modelo
   (1,6 GB) é baixado na primeira vez. O Flatpak já traz o whisper.cpp; fora dele, instale o `whisper-cli`.
+- **Traduzir legenda para português (Brasil)**, também no computador: usa o [Ollama](https://ollama.com)
+  (`ollama pull translategemma:4b`). A tradução vai em blocos com as falas anteriores e o nome da
+  série como contexto, mantém os tempos e tira marcas como [música]. Num episódio de 45 min, ~3 min.
+  Vídeo sem legenda nenhuma: "Gerar legenda em português pelo áudio" transcreve e depois traduz.
 - Ouça 20 s de um áudio ou veja as primeiras falas de uma legenda antes de decidir.
 - Salve na mesma pasta, numa pasta nova junto do vídeo ou em outra pasta, com nome no padrão do Jellyfin.
 - Saída em **MKV** (aceita tudo) ou **MP4** (legendas viram texto simples; legendas de imagem e fontes

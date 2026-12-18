@@ -34,3 +34,54 @@ class CleanTest(unittest.TestCase):
         en = Track("audio", stream=2, language="eng")
         self.assertIs(pick_audio([pt, en]), en)
         self.assertIs(pick_audio([pt]), pt)
+
+
+class TranslateHelpersTest(unittest.TestCase):
+    def test_tira_marcas_de_sdh(self):
+        from apposoflix.translate import strip_for_translation as s
+        self.assertEqual(s("[♪ tense music playing]"), "")
+        self.assertEqual(s("PERCY: What do you mean?"), "What do you mean?")
+        self.assertEqual(s("- (gasps) <i>No way.</i>"), "No way.")
+
+    def test_le_linhas_numeradas(self):
+        from apposoflix.translate import parse_numbered
+        self.assertEqual(parse_numbered("Aqui:\n5: Oi.\n6) Tudo bem?\n", 5, 2), ["Oi.", "Tudo bem?"])
+        self.assertIsNone(parse_numbered("5: Oi.", 5, 2))          # faltou linha → refaz o lote
+
+    def test_traduz_com_ollama_falso(self):
+        import json, threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from apposoflix.translate import model_for, translate_cues
+        from apposoflix.transcribe import Cue
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path == "/api/chat":
+                    user = body["messages"][-1]["content"]
+                    lines = [l for l in user.splitlines() if l[:1].isdigit()]
+                    reply = "\n".join(l.split(":")[0] + ": PT " + l.split(":", 1)[1].strip() for l in lines)
+                    raw = json.dumps({"message": {"content": reply}}).encode()
+                else:
+                    raw = b"{}"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            cues = [Cue(1, 2, "Hello."), Cue(3, 4, "[music]"), Cue(5, 6, "PERCY: Bye.")] + \
+                   [Cue(10 + i, 11 + i, f"Line {i}.") for i in range(25)]
+            out = translate_cues(cues, "eng", model_for("translategemma:4b"),
+                                 base=f"http://127.0.0.1:{srv.server_address[1]}")
+            self.assertEqual([c.text for c in out[:2]], ["PT Hello.", "PT Bye."])
+            self.assertEqual((out[1].start, out[1].end), (5, 6))      # tempos mantidos
+            self.assertEqual(len(out), 27)                             # a fala só de [music] some
+        finally:
+            srv.shutdown()
+            srv.server_close()

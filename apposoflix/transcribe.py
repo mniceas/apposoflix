@@ -228,3 +228,25 @@ def transcribe(info: MediaInfo, audio: Track, dest: Path, progress=None, should_
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(write_srt(cues), encoding="utf-8")
     return dest
+
+
+def subtitle_cues(info: MediaInfo, track: Track) -> list[Cue]:
+    """Falas (com texto) de uma legenda de texto, de arquivo ou de dentro do vídeo."""
+    from .naming import read_text
+    from .plan import TEXT_SUB_CODECS
+    if track.external:
+        if track.path.suffix.lower() in (".srt", ".vtt"):
+            return parse_srt(read_text(track.path, limit=50_000_000))
+        src = track.path
+        stream = 0
+    else:
+        if track.codec not in TEXT_SUB_CODECS:
+            raise TranscribeError("legenda de imagem não dá para traduzir (não é texto)")
+        src, stream = info.path, track.stream
+    with tempfile.TemporaryDirectory(prefix="apposoflix-leg-") as d:
+        dst = Path(d) / "faixa.srt"
+        r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(src), "-map", f"0:{stream}", str(dst)],
+                           capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            raise TranscribeError(r.stderr.strip()[-200:] or "não deu para ler a legenda")
+        return parse_srt(dst.read_text(encoding="utf-8", errors="replace"))
