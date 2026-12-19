@@ -82,7 +82,14 @@ modules:
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DGGML_VULKAN=ON
-      - -DGGML_NATIVE=OFF          # roda em qualquer processador x86-64, não só no que compilou
+      - -DGGML_NATIVE=OFF          # não só no processador que compilou; com AVX2 (2013 em diante), que o
+                                   # flatpak-builder desligaria (SOURCE_DATE_EPOCH) e sem placa fica lento demais
+      - -DGGML_SSE42=ON
+      - -DGGML_AVX=ON
+      - -DGGML_AVX2=ON
+      - -DGGML_BMI2=ON
+      - -DGGML_FMA=ON
+      - -DGGML_F16C=ON
       - -DWHISPER_BUILD_TESTS=OFF
       - -DWHISPER_BUILD_EXAMPLES=ON
       - -DWHISPER_BUILD_SERVER=OFF

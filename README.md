@@ -69,9 +69,16 @@ prontos para o Jellyfin, sem recomprimir o áudio.
 - **Respeita o seu jogo**: antes de traduzir, transcrever ou comprimir, o app vê se a placa de vídeo (AMD) ou o
   processador já está ocupado e pergunta se continua; se você esperar, começa sozinho quando liberar.
 - **Avisa quando termina**, com uma notificação do sistema.
+- **Avisa antes de perder trabalho**: fechar o app, fechar uma aba ou limpar a lista com vídeos ainda não processados pede
+  confirmação.
 - **Configurações** com idioma principal das legendas, SDH opcional, áudio padrão, idioma dos metadados, opções das abas novas, modelos de tradução (instalar e remover por botão), espaço usado e
-  **atalhos de teclado** personalizáveis. Dá para exportar e importar tudo, sem as chaves.
+  **atalhos de teclado** personalizáveis. O botão **Aplicar** grava sem fechar a janela. Dá para exportar e importar tudo, sem as chaves.
 - Nada é apagado: o original só vai para a **lixeira** se você marcar essa opção.
+
+## Documentação
+
+O passo a passo completo está na [wiki](https://github.com/mniceas/apposoflix/wiki), e as novidades de cada versão, nas
+[releases](https://github.com/mniceas/apposoflix/releases).
 
 ## Telas
 

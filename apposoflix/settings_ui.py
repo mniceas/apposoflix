@@ -1,4 +1,4 @@
-"""Janela de Configurações: seções à esquerda, opções à direita. Nada é gravado antes do OK
+"""Janela de Configurações: seções à esquerda, opções à direita. Nada é gravado antes de OK ou Aplicar
 (menos a conta do OpenSubtitles, gravada quando "Conectar" dá certo)."""
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSize, Qt, QThread, Signal
+from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
@@ -311,6 +311,7 @@ class FolderField(QWidget):
 # ------------------------------------------------------------------ a janela
 
 class SettingsDialog(QDialog):
+    applied = Signal()               # botão Aplicar: gravado, com a janela ainda aberta
     PAGES = (("status", "Status", "dialog-ok-apply"), ("geral", "Geral", "configure"),
              ("idiomas", "Idiomas e legendas", "preferences-desktop-locale"),
              ("pastas", "Pastas", "folder"), ("abas", "Novas abas", "tab-new"),
@@ -345,7 +346,16 @@ class SettingsDialog(QDialog):
             scroll.setWidget(body)
             self.stack.addWidget(scroll)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
-        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Apply | QDialogButtonBox.Cancel)
+        self.apply_btn = bb.button(QDialogButtonBox.Apply)
+        self.apply_btn.setText("Aplicar")
+        self.apply_btn.setToolTip("Grava e já passa a valer, sem fechar esta janela")
+        self.apply_btn.clicked.connect(self.apply)
+        self.saved_note = QLabel()
+        self.saved_note.setStyleSheet(f"color: {MARKS['ok'][1]}; font-weight: bold;")
+        self.saved_timer = QTimer(self)
+        self.saved_timer.setSingleShot(True)
+        self.saved_timer.timeout.connect(self.saved_note.clear)
         bb.accepted.connect(self.save)
         bb.rejected.connect(self.reject)
         row = QHBoxLayout()
@@ -354,7 +364,10 @@ class SettingsDialog(QDialog):
         row.addWidget(self.stack, 1)
         lay = QVBoxLayout(self)
         lay.addLayout(row, 1)
-        lay.addWidget(bb)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.saved_note)
+        bottom.addWidget(bb, 1)
+        lay.addLayout(bottom)
         self.resize(900, 620)
         self.go(page)
         self.check(online=False)
@@ -523,7 +536,7 @@ class SettingsDialog(QDialog):
         box = QGroupBox("Levar as configurações para outro computador")
         v = QVBoxLayout(box)
         v.addWidget(note("O arquivo leva idiomas, pastas, opções de saída, modelo, avisos e atalhos. Contas, senhas e chaves "
-                         "não entram. Exporta o que está gravado: clique em OK antes, se mudou algo agora."))
+                         "não entram. Exporta o que está gravado: clique em Aplicar antes, se mudou algo agora."))
         row = QHBoxLayout()
         for icon, text, fn in (("document-export", "Exportar…", self.export_file), ("document-import", "Importar…", self.import_file)):
             b = QPushButton(QIcon.fromTheme(icon), text)
@@ -1076,10 +1089,25 @@ class SettingsDialog(QDialog):
     # ---------------------------------------------------------------- gravar
 
     def save(self):
+        if self._store():
+            self.accept()
+
+    def apply(self):
+        self.saved_note.clear()
+        if not self._store():
+            return
+        self._stored_accounts()
+        self._show_space()                 # a pasta das legendas pode ter mudado
+        self.applied.emit()
+        self.saved_note.setText("✔ Alterações aplicadas")
+        self.saved_timer.start(4000)
+
+    def _store(self) -> bool:
+        """Grava tudo. False: há atalho repetido, nada foi gravado."""
         if self._key_conflicts():
             self.go("atalhos")
             self.stack.currentWidget().ensureWidgetVisible(self.key_warning)
-            return
+            return False
         s = self.settings
         s.setValue("idiomas/legendas", ", ".join(self.langs.languages()))
         s.setValue("idiomas/audio", self.audio.currentData())
@@ -1121,4 +1149,4 @@ class SettingsDialog(QDialog):
             os.chmod(s.fileName(), 0o600)
         except OSError:
             pass
-        self.accept()
+        return True

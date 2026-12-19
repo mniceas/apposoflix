@@ -61,6 +61,14 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 %{_metainfodir}/io.github.mniceas.ApposoFlix.metainfo.xml
 
 %changelog
+* Sat Dec 19 2026 Matheus Nicéas - 0.6.0-1
+- Aba livre durante a tradução e a transcrição, com fila e Parar próprios
+- Pasta completa do Jellyfin junto do vídeo; bibliotecas à escolha, com tipo
+- Configurações por seções, com Aplicar, atalhos, modelos, espaço usado, exportar e importar
+- Sincronia sozinha das legendas novas; pergunta antes de disputar a placa com um jogo
+- Aviso ao fechar ou limpar com vídeos não processados; notificação ao terminar
+- Transcrição no RPM pelo pacote apposoflix-whisper
+
 * Fri Dec 18 2026 Matheus Nicéas - 0.4.0-1
 - Pôster e informações do TMDB; organizar para a biblioteca do Jellyfin (séries e filmes)
 - Busca de legendas por qualidade/fps, resultados guardados, várias por vídeo, cota nas Configurações

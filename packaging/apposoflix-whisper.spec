@@ -34,7 +34,10 @@ from the audio. The speech model is not included: ApposoFlix downloads it once.
 %autosetup -n whisper.cpp-%{version}
 
 %build
+# O rpmbuild define SOURCE_DATE_EPOCH, e aí o ggml desliga até o AVX: sem placa de vídeo ficaria lento demais.
+# Este é o conjunto padrão do projeto (processadores de 2013 em diante).
 %cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_VULKAN=ON -DGGML_NATIVE=OFF \
+    -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_BMI2=ON -DGGML_FMA=ON -DGGML_F16C=ON \
     -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_BUILD_SERVER=OFF -DWHISPER_SDL2=OFF
 %cmake_build --target whisper-cli
 

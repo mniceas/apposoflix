@@ -72,6 +72,7 @@ class Episode:
     custom_dir: str = ""                  # pasta de saída escolhida à mão (vazio = automática)
     custom_name: str = ""                 # nome do arquivo escolhido à mão (sem extensão)
     done_output: str = ""                 # arquivo gerado nesta sessão
+    skipped: bool = False                 # pulado por já existir pronto no destino
 
     @property
     def movie(self) -> bool:
@@ -1190,6 +1191,34 @@ class IdentifyDialog(QDialog):
 
 # ------------------------------------------------------------------ uma aba
 
+def confirm_loss(parent, busy: list[str], tabs: list, action: str) -> bool:
+    """Antes de fechar ou limpar: avisa do trabalho em andamento (busy) e dos vídeos ainda não processados das abas.
+    Sem nada a perder, não pergunta. action: texto do botão vermelho."""
+    waiting = [(ws.display_name(), len(ws.unprocessed())) for ws in tabs if ws.unprocessed()]
+    if not busy and not waiting:
+        return True
+    text = []
+    if busy:
+        text.append(f"Ainda trabalhando ({', '.join(busy)}).")
+    if waiting:
+        lines = [f"• {name}: {n} vídeo{'' if n == 1 else 's'}" for name, n in waiting[:8]]
+        if len(waiting) > 8:
+            lines.append(f"… e mais {len(waiting) - 8} aba(s)")
+        text.append("Ainda não processados:\n" + "\n".join(lines) + "\n\nOs arquivos originais não mudam, mas as escolhas "
+                    "feitas aqui (faixas, nomes, sincronia) se perdem.")
+    box = QMessageBox(QMessageBox.Warning, APP, "\n\n".join(text), parent=parent)
+    box.setOption(QMessageBox.Option.DontUseNativeDialog)      # a janela do KDE ignora a cor do botão
+    go = box.addButton(action, QMessageBox.DestructiveRole)
+    go.setStyleSheet("QPushButton { background: #c9303e; color: white; border: 1px solid #a82632; border-radius: 4px;"
+                     " padding: 6px 14px; } QPushButton:hover { background: #da4453; }"
+                     " QPushButton:pressed { background: #a82632; } QPushButton:focus { border: 2px solid white; }")
+    back = box.addButton("Cancelar", QMessageBox.RejectRole)
+    box.setDefaultButton(back)
+    box.setEscapeButton(back)
+    box.exec()
+    return box.clickedButton() is go
+
+
 class Workspace(QWidget):
     progress_changed = Signal()       # a % desta aba mudou (ou terminou)
     name_changed = Signal()
@@ -1943,6 +1972,12 @@ class Workspace(QWidget):
     def clear(self):
         self.load([])
 
+    def ask_clear(self):
+        """Botão Limpar: avisa antes, se há o que perder. Processando, load() só manda esperar."""
+        busy = [self.display_name()] if self.busy_ai() else []
+        if self.busy_muxing() or confirm_loss(self, busy, [self], "Parar e limpar" if busy else "Limpar sem processar"):
+            self.clear()
+
     def _hint(self):
         if not self.episodes:
             self.hint.setText("Nenhum vídeo encontrado nas pastas abertas." if self.sources else
@@ -2059,11 +2094,12 @@ class Workspace(QWidget):
 
     def _item_changed(self, item):
         if item.column() == COL_EP and 0 <= item.row() < len(self.episodes):
-            self.episodes[item.row()].checked = item.checkState() == Qt.Checked
+            ep = self.episodes[item.row()]
+            ep.checked, ep.skipped = item.checkState() == Qt.Checked, False
             self._refresh_marks()
 
     def _mark(self, ep: Episode, on: bool = True):
-        ep.checked = on
+        ep.checked, ep.skipped = on, False
         self._render(ep)
 
     def _header_clicked(self, col):
@@ -2300,7 +2336,7 @@ class Workspace(QWidget):
             m.addSeparator()
             m.addAction("Marcar todos", lambda: [self._mark(ep, True) for ep in self.episodes])
             m.addAction("Desmarcar todos", lambda: [self._mark(ep, False) for ep in self.episodes])
-            m.addAction(QIcon.fromTheme("edit-clear-all"), "Limpar a lista", self.clear)
+            m.addAction(QIcon.fromTheme("edit-clear-all"), "Limpar a lista", self.ask_clear)
         busy = self.busy_muxing()
         for a in m.actions():
             a.setEnabled(not busy or a.text().startswith("Abrir a pasta"))
@@ -2816,7 +2852,7 @@ class Workspace(QWidget):
         text = self._sync_text(result).removeprefix("sincronia: ")
         if result.reliable:
             t.offset, t.scale, t.segments = result.offset, result.scale, result.segments
-            ep.checked = True
+            ep.checked, ep.skipped = True, False
             self._set_status(ep, f"sincronia: {text}", tip=f"Pela {result.reference}; confiança {result.confidence:.1f} (seguro a partir de {result.threshold:g})")
         else:
             self._set_status(ep, f"sincronia incerta ({text}): não aplicada",
@@ -3417,6 +3453,7 @@ class Workspace(QWidget):
         jobs, problems, outputs = [], [], {}
         for ep in marked:
             if id(ep) in skip:
+                ep.skipped = True
                 self._set_status(ep, "pulado (já existe)")
                 continue
             plan = build(ep.info, ep.tracks, opt, key=ep.pair.key, output=self.planned_output(ep, opt))
@@ -3523,6 +3560,13 @@ class Workspace(QWidget):
 
     def busy_muxing(self) -> bool:
         return self.busy() and isinstance(self.main.worker, MuxWorker)
+
+    def unprocessed(self) -> list[Episode]:
+        """O que se perde ao fechar: os marcados que ainda não saíram; se nada foi processado na aba, todos os vídeos."""
+        videos = [ep for ep in self.episodes if not ep.error]
+        if not any(ep.done_output or ep.skipped for ep in videos):
+            return videos
+        return [ep for ep in videos if ep.checked and not ep.skipped]
 
     def busy_ai(self) -> bool:
         return self.ai.running() or bool(self.ai_queue)
@@ -3762,7 +3806,7 @@ class MainWindow(QMainWindow):
                  "Outro trabalho (outra série, um filme), com opções próprias; abas processam ao mesmo tempo"),
                 ("edit-find", "Buscar legendas", lambda: self.ws.search_online(), "buscar_legendas",
                  "Procura legendas no OpenSubtitles para os vídeos selecionados (ou todos) desta aba"),
-                ("edit-clear-all", "Limpar", lambda: self.ws.clear(), "limpar", "Esvazia a lista desta aba")):
+                ("edit-clear-all", "Limpar", lambda: self.ws.ask_clear(), "limpar", "Esvazia a lista desta aba")):
             a = QAction(QIcon.fromTheme(icon), text, self)
             a.triggered.connect(slot)
             a.setToolTip(tip)
@@ -3829,17 +3873,24 @@ class MainWindow(QMainWindow):
         def metadata():
             return tmdb_key(self.settings), config.metadata_language(self.settings)
         before = metadata()
+
+        def refresh(saved: bool):
+            nonlocal before
+            now = metadata()
+            if saved:
+                config.apply_languages(self.settings)
+                self.apply_shortcuts()
+                for ws in self.workspaces():
+                    ws.show_info(self.info_action.isChecked())      # a dica do botão mostra o atalho
+            if saved or now != before:
+                for ws in self.workspaces():
+                    ws.settings_changed(now != before)
+            before = now
         dlg = SettingsDialog(self, self.settings, page)
+        dlg.applied.connect(lambda: refresh(True))                  # botão Aplicar: a janela continua aberta
         saved = dlg.exec() == QDialog.Accepted
         dlg.deleteLater()
-        if saved:
-            config.apply_languages(self.settings)
-            self.apply_shortcuts()
-            for ws in self.workspaces():
-                ws.show_info(self.info_action.isChecked())      # a dica do botão mostra o atalho
-        if saved or metadata() != before:
-            for ws in self.workspaces():
-                ws.settings_changed(metadata() != before)
+        refresh(saved)
 
     def ai_busy(self) -> bool:
         return any(ws.busy_ai() for ws in self.workspaces())
@@ -3902,9 +3953,8 @@ class MainWindow(QMainWindow):
         ws = self.tabs.widget(i)
         if ws is None:
             return
-        if (ws.busy_muxing() or ws.busy_ai()) and QMessageBox.question(
-                self, APP, f"A aba “{ws.display_name()}” ainda está {'processando' if ws.busy_muxing() else 'fazendo legenda'}. "
-                           "Parar e fechar?") != QMessageBox.Yes:
+        busy = [ws.display_name()] if ws.busy_muxing() or ws.busy_ai() else []
+        if not confirm_loss(self, busy, [ws], "Parar e fechar a aba" if busy else "Fechar sem processar"):
             return
         ws.shutdown()
         self.tabs.removeTab(i)
@@ -3966,15 +4016,19 @@ class MainWindow(QMainWindow):
             ws = self.new_tab()
         ws.add_paths(paths)
 
+    def _may_quit(self) -> bool:
+        """Pergunta antes de sair com trabalho em andamento ou vídeos abertos ainda não processados."""
+        busy = [ws.display_name() for ws in self.workspaces() if ws.busy_muxing() or ws.busy_ai()]
+        if installer().running():
+            busy.append("instalando o modelo")
+        return confirm_loss(self, busy, self.workspaces(), "Parar e sair" if busy else "Sair sem processar")
+
     def closeEvent(self, e):
         self.settings.setValue("janela/geometria", self.saveGeometry())
         self.ws.save_settings()
-        busy = [ws for ws in self.workspaces() if ws.busy_muxing() or ws.busy_ai()]
-        if busy or installer().running():
-            names = ", ".join([ws.display_name() for ws in busy] + (["instalando o modelo"] if installer().running() else []))
-            if QMessageBox.question(self, APP, f"Ainda trabalhando ({names}). Parar e sair?") != QMessageBox.Yes:
-                e.ignore()
-                return
+        if not self._may_quit():
+            e.ignore()
+            return
         installer().stop()                     # o Ollama guarda o que já baixou
         for ws in self.workspaces():
             ws.shutdown()

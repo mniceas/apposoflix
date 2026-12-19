@@ -270,5 +270,96 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(d.chosen("subtitle"), {"por", "eng"})
 
 
+    # ------------------------------------------------ aplicar e fechar
+
+    def test_aplicar_grava_e_deixa_a_janela_aberta(self):
+        w = self.window()
+        seen = []
+
+        def use(d):
+            self.addCleanup(d.deleteLater)
+            self.wait(d.check_btn.isEnabled)
+            d.show()
+            d.shelves.add_all([Shelf(Path("/j/Séries"), "serie")])
+            d.keys["traduzir"].setKeySequence("Ctrl+Alt+T")
+            d.apply_btn.click()
+            seen.append((d.isVisible(), d.saved_note.text(), [x.name for x in config.libraries(self.s)],
+                         w.actions_by_name["traduzir"].shortcut().toString()))
+            d.keys["traduzir"].setKeySequence("Ctrl+Alt+Y")
+            d.reject()                                     # Cancelar: só perde o que veio depois do Aplicar
+            return d.result()
+        with mock.patch.object(self.U.SettingsDialog, "exec", use):
+            w.open_settings("pastas")
+        self.assertEqual(seen, [(True, "✔ Alterações aplicadas", ["Séries"], "Ctrl+Alt+T")])
+        self.assertEqual(w.actions_by_name["traduzir"].shortcut().toString(), "Ctrl+Alt+T")
+
+    def test_aplicar_com_atalho_repetido_nao_grava(self):
+        d = self.dialog("pastas")
+        d.shelves.add_all([Shelf(Path("/j/Séries"), "serie")])
+        d.keys["traduzir"].setKeySequence(d.keys["buscar_legendas"].keySequence())
+        d.apply_btn.click()
+        self.assertEqual((config.libraries(self.s), d.saved_note.text()), ([], ""))
+
+    def test_fechar_avisa_do_que_nao_foi_processado(self):
+        from PySide6.QtWidgets import QMessageBox
+        from apposoflix.match import Pair
+        from apposoflix.probe import MediaInfo
+        w = self.window()
+        asked, answer = [], ["Cancelar"]
+
+        def ask(box):
+            asked.append(box.text())
+            self.assertTrue(box.testOption(QMessageBox.Option.DontUseNativeDialog))      # a do KDE perde o vermelho
+            next(b for b in box.buttons() if b.text() == answer[0]).click()
+            return 0
+        p = mock.patch.object(QMessageBox, "exec", ask)
+        p.start()
+        self.addCleanup(p.stop)
+        self.assertTrue(w._may_quit())                     # aba vazia: sai direto
+        self.assertEqual(asked, [])
+        ws = w.ws
+        for n in (1, 2):
+            v = self.tmp / f"Série S01E0{n}.mkv"
+            ws.episodes.append(self.A.Episode(Pair(v, None), MediaInfo(v), tracks=[], status="pronto"))
+        ws._render_all()
+        w.show()
+        self.assertFalse(w.close())                        # aberto e nada processado, mesmo sem marcar
+        self.assertTrue(w.isVisible())
+        self.assertIn("2 vídeos", asked[-1])
+        one, two = ws.episodes
+        ws._mark(one)
+        ws._mark(two)
+        ws._ep_done(one, "ok", "x.mkv")
+        self.assertFalse(w._may_quit())
+        self.assertIn("1 vídeo", asked[-1])
+        two.skipped = True                                 # já existia no destino
+        n = len(asked)
+        self.assertTrue(w._may_quit())
+        ws._mark(one)                                      # editou depois de pronto: falta processar de novo
+        self.assertFalse(w._may_quit())
+        self.assertEqual(len(asked), n + 1)
+        w.actions_by_name["limpar"].trigger()              # Limpar e fechar a aba avisam do mesmo jeito
+        self.assertEqual((len(asked), len(ws.episodes)), (n + 2, 2))
+        w.close_tab(0)
+        self.assertEqual((len(asked), w.ws), (n + 3, ws))
+        answer[0] = "Sair sem processar"
+        self.assertTrue(w.close())
+        answer[0] = "Limpar sem processar"
+        w.actions_by_name["limpar"].trigger()
+        self.assertEqual(ws.episodes, [])
+        n = len(asked)
+        w.actions_by_name["limpar"].trigger()              # já vazia: nada a perguntar
+        w.close_tab(0)
+        self.assertEqual(len(asked), n)
+        self.assertIsNot(w.ws, ws)
+        new = w.ws
+        new.episodes.append(two)
+        two.skipped = False
+        answer[0] = "Fechar sem processar"
+        w.close_tab(0)
+        self.assertEqual(len(asked), n + 1)
+        self.assertIsNot(w.ws, new)
+
+
 if __name__ == "__main__":
     unittest.main()
