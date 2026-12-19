@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gera os pacotes em dist/:  tools/empacotar.sh [rpm|flatpak|tudo]
+# Gera os pacotes em dist/:  tools/empacotar.sh [rpm|whisper|flatpak|tudo]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ALVO=${1:-tudo}
@@ -21,6 +21,20 @@ rpm_() {
     cp "$top"/RPMS/noarch/*.rpm "$top"/SRPMS/*.src.rpm dist/
 }
 
+whisper_() {  # RPM só com o whisper-cli; muda raramente
+    local top="$PWD/build/rpmbuild-whisper" spec=packaging/apposoflix-whisper.spec tag src
+    tag=$(sed -n 's/^%global tag //p' $spec)
+    src="$top/SOURCES/whisper.cpp-${tag#v}.tar.gz"
+    rm -rf "$top"; mkdir -p "$top/SOURCES"
+    if git -C build/whisper.cpp rev-parse -q --verify "$tag^{commit}" >/dev/null 2>&1; then
+        git -C build/whisper.cpp archive --prefix="whisper.cpp-${tag#v}/" -o "$src" "$tag"
+    else
+        curl -fL -o "$src" "https://github.com/ggml-org/whisper.cpp/archive/$tag/whisper.cpp-${tag#v}.tar.gz"
+    fi
+    rpmbuild --define "_topdir $top" -ba $spec
+    find "$top/RPMS" "$top/SRPMS" -name '*.rpm' ! -name '*debug*' -exec cp {} dist/ \;
+}
+
 flatpak_() {
     flatpak-builder --user --force-clean --repo=build/repo --install-deps-from=flathub \
         build/flatpak packaging/$APP.yml
@@ -30,8 +44,9 @@ flatpak_() {
 
 case "$ALVO" in
     rpm) rpm_ ;;
+    whisper) whisper_ ;;
     flatpak) flatpak_ ;;
-    tudo) rpm_; flatpak_ ;;
-    *) echo "uso: $0 [rpm|flatpak|tudo]"; exit 1 ;;
+    tudo) rpm_; whisper_; flatpak_ ;;
+    *) echo "uso: $0 [rpm|whisper|flatpak|tudo]"; exit 1 ;;
 esac
 ls -lh dist/

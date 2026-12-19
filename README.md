@@ -45,7 +45,8 @@ prontos para o Jellyfin, sem recomprimir o áudio.
   mostra se está conectado e quantos downloads restam hoje. Precisa de uma chave da API (grátis).
 - **Gerar legenda pelo áudio** (vídeo sem legenda): transcrição local com o whisper.cpp na placa de vídeo
   (Vulkan). Num episódio de 45 min: ~1 min na RX 7600, 95% das palavras da legenda oficial. O modelo
-  (1,6 GB) é baixado na primeira vez. O Flatpak já traz o whisper.cpp; fora dele, instale o `whisper-cli`.
+  (1,6 GB) é baixado na primeira vez. O Flatpak já traz o whisper.cpp; no Fedora, instale
+  também o RPM `apposoflix-whisper`.
 - **Traduzir legenda para português (Brasil)**, também no computador: usa o [Ollama](https://ollama.com)
   (`ollama pull translategemma:4b`). Junta a frase cortada em várias legendas antes de traduzir e manda
   como contexto as falas anteriores, quem está falando, a sinopse e o elenco do episódio (TMDB). Mantém os
@@ -103,5 +104,7 @@ Configurações: o que está pronto para usar, idiomas, pastas, contas, modelos 
 
 ## Pacotes
 
-- RPM: `packaging/apposoflix.spec` (precisa de `rpm-build`).
+- RPM: `packaging/apposoflix.spec` (precisa de `rpm-build`). A transcrição do áudio vem à parte, em
+  `packaging/apposoflix-whisper.spec` (só o `whisper-cli`, com Vulkan). Para instalar os dois:
+  `sudo dnf install ./apposoflix-0.6.0-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm`
 - Flatpak: `packaging/io.github.mniceas.ApposoFlix.yml` (precisa de `flatpak-builder`).

@@ -19,6 +19,8 @@ Recommends:     glib2
 # ler legenda de imagem (PGS de Blu-ray) como texto
 Recommends:     tesseract-libs
 Recommends:     tesseract-langpack-eng
+# gerar legenda pelo áudio (whisper-cli)
+Recommends:     apposoflix-whisper
 
 %description
 Drop a season folder: ApposoFlix matches each subtitle to its episode by number,
