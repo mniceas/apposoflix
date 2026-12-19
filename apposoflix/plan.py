@@ -50,6 +50,9 @@ def language_name(key: str) -> str:
     return OTHER_NAMES.get(key, key)
 
 
+FORMAT_NAMES = {"hdmv_pgs_subtitle": "PGS (imagem)", "dvd_subtitle": "VobSub (imagem)", "subrip": "srt"}
+
+
 @dataclass
 class Track:
     kind: str                      # audio | subtitle
@@ -65,6 +68,7 @@ class Track:
     sdh: bool = False
     offset: float = 0.0            # segundos: + atrasa a legenda, − adianta
     scale: float = 1.0             # legenda feita para outra taxa de quadros (sincronia automática)
+    segments: tuple = ()           # cenas cortadas: ((início, deslocamento | None = sai), …); ver autosync.Pieces
     orig_title: str = ""           # nome que a faixa tinha no arquivo
     # Como a faixa foi reconhecida (para copiar a configuração de um episódio para os outros):
     # faixas do vídeo por idioma/forçada/SDH + ordem entre as iguais; legendas de arquivo pelo nome
@@ -74,6 +78,10 @@ class Track:
     @property
     def external(self) -> bool:
         return self.path is not None
+
+    @property
+    def retimed(self) -> bool:
+        return bool(self.offset or self.scale != 1 or self.segments)
 
     @property
     def image(self) -> bool:
@@ -96,7 +104,7 @@ class Track:
     def describe_format(self) -> str:
         if self.external:
             return self.path.suffix.lower().lstrip(".")
-        parts = [self.codec]
+        parts = [FORMAT_NAMES.get(self.codec, self.codec)]
         if self.channels:
             parts.append({1: "mono", 2: "estéreo", 6: "5.1", 8: "7.1"}.get(self.channels, f"{self.channels} canais"))
         return " ".join(parts)
@@ -319,9 +327,9 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
             if not t.path.exists():
                 err.append(f"a legenda {t.path.name} não existe mais")
                 continue
-            if (t.offset or t.scale != 1) and not t.image:
+            if t.retimed and not t.image:
                 dst = workfile(f"{len(plan.prepare)}{t.path.suffix.lower()}")
-                plan.prepare.append(("shift", t.path, dst, t.offset, t.scale))
+                plan.prepare.append(("shift", t.path, dst, t.offset, t.scale, t.segments))
                 shifted_ext[id(t)] = t.path.suffix.lower()
                 args += ["-sub_charenc", "UTF-8", "-i", str(dst)]
             elif t.offset and t.offset < 0:
@@ -336,12 +344,12 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
             src = f"{next_input}:0"
             next_input += 1
             plan.used_subtitles.append(t.path)
-        elif (t.offset or t.scale != 1) and t.kind == "subtitle":
+        elif t.retimed and t.kind == "subtitle":
             if t.codec in TEXT_SUB_CODECS:
                 # legenda do vídeo fora de sincronia: extrai como texto, ajusta e põe de volta
                 ext = TEXT_SUB_CODECS[t.codec]
                 raw, dst = workfile(f"{len(plan.prepare)}-orig{ext}"), workfile(f"{len(plan.prepare)}{ext}")
-                plan.prepare += [("extract", info.path, t.stream, raw), ("shift", raw, dst, t.offset, t.scale)]
+                plan.prepare += [("extract", info.path, t.stream, raw), ("shift", raw, dst, t.offset, t.scale, t.segments)]
                 shifted_ext[id(t)] = ext
                 args += ["-sub_charenc", "UTF-8", "-i", str(dst)]
                 src = f"{next_input}:0"
@@ -510,7 +518,9 @@ def apply_to(source: list[Track], target: list[Track]) -> tuple[int, int]:
             continue
         for t in matches:
             touched.add(id(t))
-            t.keep, t.language, t.forced, t.sdh, t.offset, t.scale = s.keep, s.language, s.forced, s.sdh, s.offset, s.scale
+            t.keep, t.language, t.forced, t.sdh = s.keep, s.language, s.forced, s.sdh
+            if not (s.segments or t.segments):     # sincronia por trechos é de cada episódio: não se copia
+                t.offset, t.scale = s.offset, s.scale
             if copy_default[s.kind]:
                 t.default = s.default
             if s.external:

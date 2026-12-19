@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -149,6 +150,29 @@ class TMDB:
         return [EpisodeInfo(season, int(e.get("episode_number") or 0), e.get("name") or "", e.get("overview") or "",
                             e.get("air_date") or "", e.get("still_path") or "", float(e.get("vote_average") or 0))
                 for e in data.get("episodes") or []]
+
+    def characters(self, work: Work, season: int | None = None, episode: int | None = None) -> list[tuple[str, str]]:
+        """Personagens [(nome, "f"/"m"/"")], os mais importantes primeiro: os do episódio, depois os da série."""
+        if work.kind == "serie":
+            paths = ([f"tv/{work.id}/season/{season}/episode/{episode}/credits"] if episode is not None else []) \
+                + [f"tv/{work.id}/aggregate_credits"]
+        else:
+            paths = [f"movie/{work.id}/credits"]
+        out: dict[str, str] = {}
+        for path in paths:
+            try:
+                data = self._get(path)
+            except TMDBError:
+                continue
+            for p in [*(data.get("cast") or []), *(data.get("guest_stars") or [])][:60]:
+                roles = [p["character"]] if p.get("character") else \
+                    [r.get("character") or "" for r in (p.get("roles") or []) if (r.get("episode_count") or 0) > 1]
+                for role in roles:
+                    for name in role.split(" / "):
+                        name = re.sub(r"\([^)]*\)", "", name).strip()
+                        if name and name.lower() not in ("self", "narrator"):
+                            out.setdefault(name, {1: "f", 2: "m"}.get(p.get("gender"), ""))
+        return list(out.items())
 
     def image(self, path: str, size: str = "w342") -> bytes | None:
         """Pôster/imagem (bytes JPEG), com cache de 30 dias."""

@@ -56,6 +56,10 @@ def _ass_lines(text: str, limit: int) -> list[str]:
 
 def subtitle_lines(info: MediaInfo, track: Track, limit: int = 40) -> list[str]:
     """Primeiras falas de uma legenda de texto (de arquivo ou de dentro do vídeo)."""
+    from .ocr import is_pgs, ocr_track
+    if is_pgs(track):
+        return [f"{int(c.start) // 3600}:{int(c.start) // 60 % 60:02d}:{int(c.start) % 60:02d}  "
+                + c.text.replace("\n", " / ") for c in ocr_track(info, track, limit=limit)]
     if track.image:
         raise ValueError("legenda de imagem (PGS/VobSub): não tem texto para mostrar")
     if track.external:
@@ -72,3 +76,82 @@ def subtitle_lines(info: MediaInfo, track: Track, limit: int = 40) -> list[str]:
             raise RuntimeError(r.stderr.decode("utf-8", "replace").strip()[-300:])
         text = r.stdout.decode("utf-8", "replace")
     return _ass_lines(text, limit) if ass else _srt_lines(text, limit)
+
+
+# ---------------------------------------------------------------- vídeo + legenda (conferir a sincronia)
+
+# O ffmpeg recua ~0,13 s no -ss (quadros B): pedindo o corte exatamente no quadro-chave ele começa no anterior
+# e a legenda sairia adiantada em ~2 s
+SEEK_SLACK = 0.2
+
+
+def keyframe_before(video: Path, start: float) -> float:
+    """Quadro-chave em que o corte sem recompressão realmente começa."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey", "-show_entries",
+                        "frame=pts_time", "-of", "csv=p=0", "-read_intervals", f"{max(0.0, start - 20):.3f}%{start + 0.5:.3f}",
+                        str(video)], capture_output=True, text=True, timeout=120)
+    times = []
+    for line in r.stdout.splitlines():
+        try:
+            times.append(float(line.strip().strip(",")))
+        except ValueError:
+            pass
+    before = [t for t in times if t <= start + 0.01]
+    return max(before) if before else max(0.0, start)
+
+
+def peek_spots(info: MediaInfo, sub: Track | None) -> list[tuple[str, float]]:
+    """Trechos para conferir: pontos do vídeo e, na sincronia por trechos, logo depois de cada corte."""
+    def clock(t: float) -> str:
+        return f"{int(t) // 3600}:{int(t) // 60 % 60:02d}:{int(t) % 60:02d}"
+    out = [(f"{name} ({clock(info.duration * f)})", info.duration * f)
+           for name, f in (("Começo", 0.05), ("Um terço", 0.35), ("Dois terços", 0.65), ("Perto do fim", 0.88))]
+    cuts = [(s, o) for s, o in (sub.segments if sub else ()) if o is not None and s > 0]
+    cuts = [(s, o, p) for (s, o), p in zip(cuts, [sub.segments[0][1] or 0.0] + [o for _, o in cuts])
+            if abs(o - p) >= 8] if cuts else []            # só os cortes grandes
+    step = max(1, len(cuts) // 8)
+    return out + [(f"Depois de uma cena cortada ({clock(s + o + sub.offset)})", max(0.0, s + o + sub.offset - 10))
+                  for s, o, _ in cuts[::step]]
+
+
+def video_clip(info: MediaInfo, tracks: list[Track], sub: Track | None, folder: Path, start: float,
+               seconds: int = 90) -> Path:
+    """Trecho do vídeo (sem recomprimir) com o áudio padrão e a legenda já ajustada, para abrir no player."""
+    from .subshift import retime
+    from .transcribe import Cue, subtitle_cues, write_srt
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob("teste *.mkv"):            # só o último teste fica guardado
+        old.unlink(missing_ok=True)
+    start = min(max(0.0, start), max(0.0, info.duration - 20))
+    start = keyframe_before(info.path, start) + SEEK_SLACK if start > 0 else 0.0
+    audios = [t for t in tracks if t.kind == "audio" and t.keep]
+    audio = next((t for t in audios if t.default), audios[0] if audios else None)
+    dst = folder / f"teste {int(start) // 60:02d}m{int(start) % 60:02d} {info.path.stem[:60]}.mkv"
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", f"{start:.3f}",
+           "-i", str(info.path)]
+    maps = ["-map", "0:v:0"] + (["-map", f"0:{audio.stream}"] if audio else [])
+    text = folder / "teste.srt"
+    codec = "copy"
+    if sub is not None and not sub.image:
+        cues = []
+        for c in subtitle_cues(info, sub):
+            t = retime(c.start, c.end, sub.offset, sub.scale, sub.segments)
+            if t and t[1] > start and t[0] < start + seconds:
+                cues.append(Cue(max(0.0, t[0] - start), t[1] - start, c.text))
+        if not cues:
+            raise RuntimeError("essa legenda não tem falas nesse trecho do vídeo; escolha outro trecho na seta do botão")
+        text.write_text(write_srt(cues), encoding="utf-8")
+        cmd += ["-i", str(text)]
+        maps += ["-map", "1:0"]
+        codec = "srt"
+    elif sub is not None and not sub.external:
+        maps += ["-map", f"0:{sub.stream}"]            # legenda de imagem: vai como está
+    cmd += maps + ["-map_chapters", "-1", "-t", str(seconds), "-c", "copy", "-c:s", codec, "-disposition:s:0", "default", str(dst)]
+    if sub is None:
+        cmd.remove("-disposition:s:0")
+        cmd.remove("default")
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    text.unlink(missing_ok=True)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip()[-300:] or "o ffmpeg não conseguiu recortar o trecho")
+    return dst

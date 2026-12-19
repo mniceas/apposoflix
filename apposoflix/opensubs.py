@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import struct
 import time
@@ -59,6 +60,8 @@ class Result:
     trusted: bool = False
     fits: bool = False      # combina com o vídeo: feita para o arquivo, ou mesma qualidade e mesmo fps
     why: str = ""           # por que combina ("mesma release 1080p WEB", "23,976 fps"…)
+    tmdb_id: int = 0        # obra da legenda (na série, o número da série), segundo o OpenSubtitles
+    year: int = 0
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -121,36 +124,52 @@ def rank(results: list[Result], video_name: str, languages: list[str], quality: 
          fps: float = 0.0) -> list[Result]:
     """Ordena do melhor para o pior e marca as que combinam com o vídeo (r.fits).
 
-    Combina: feita para o arquivo (hash) ou, sem hash, mesma qualidade (1080p/2160p…) e mesmo fps —
-    legenda de outra release com o mesmo fps costuma estar perto da sincronia; fps diferente nunca.
-    Ordem: idioma preferido, combina, mesma release/fonte, sem "só partes estrangeiras", não traduzida
-    por máquina, mais baixada."""
+    Combina: feita para o arquivo (hash) ou, sem hash, mesma qualidade (1080p/2160p…) e mesmo fps.
+    Ordem: idioma preferido, hash, completa e não traduzida por máquina, mesmo fps, mesma origem (WEB,
+    Blu-ray: costuma ter o mesmo corte), qualidade mais próxima, nome parecido. Os downloads só desempatam:
+    antes uma 720p muito baixada passava na frente da 1080p para um vídeo em 4K."""
     mine = _tokens(Path(video_name).stem)
     my_source = source_of(video_name)
+    steps = {"480p": 0, "720p": 1, "1080p": 2, "2160p": 3}
     for r in results:
         lang_pos = languages.index(r.language) if r.language in languages else len(languages)
         text = f"{r.release} {r.file_name}"
         overlap = len(mine & _tokens(text)) / max(len(mine), 1)
         q, src = quality_of(text), source_of(text)
-        same_fps = bool(fps and r.fps and abs(r.fps - fps) < 0.05)
-        fps_bad = bool(fps and r.fps and not same_fps)
+        same_fps = bool(fps and r.fps and abs(r.fps - fps) < 0.01)
+        # 24 × 23,976: ~9 s de atraso no fim de um filme de 2h37, mas o site às vezes só arredondou o número
+        near_fps = bool(fps and r.fps and not same_fps and abs(r.fps - fps) < 0.05)
+        fps_bad = bool(fps and r.fps and not same_fps and not near_fps)
         reasons = []
         if r.hash_match:
             reasons.append("feita para este arquivo")
         if quality and q == quality:
             reasons.append(q)
+        far = abs(steps[q] - steps[quality]) if q and quality else (1.5 if quality else 0)
         if my_source and src == my_source:
             reasons.append(src)
         if same_fps:
             reasons.append(f"{r.fps:g} fps".replace(".", ","))
         r.fits = r.hash_match or (not fps_bad and (q == quality if quality else False) and (same_fps or not r.fps))
         r.why = " · ".join(reasons)
-        r.score = (-lang_pos * 1000 + (500 if r.hash_match else 0) + (250 if r.fits else 0) + overlap * 200
-                   + (40 if my_source and src == my_source else 0) - (200 if fps_bad else 0)
-                   - (60 if quality and q and q != quality else 0)
-                   - (300 if r.foreign_parts_only else 0) - (150 if r.machine_translated else 0)
-                   + (15 if r.trusted else 0) - (20 if r.hearing_impaired else 0) + min(r.downloads, 100_000) / 1000)
+        r.score = (-lang_pos * 10_000 + (2000 if r.hash_match else 0)
+                   - (3000 if r.foreign_parts_only else 0) - (1000 if r.machine_translated else 0)
+                   + (250 if same_fps else -250 if fps_bad else 0 if near_fps else 150)
+                   + (120 if my_source and src == my_source else 0) - 110 * far + overlap * 60
+                   + (15 if r.trusted else 0) - (20 if r.hearing_impaired else 0)
+                   + 6 * math.log10(1 + max(r.downloads, 0)))
     return sorted(results, key=lambda r: r.score, reverse=True)
+
+
+def same_work(results: list[Result], tmdb_id: int | None = None, year: int | None = None) -> list[Result]:
+    """Tira as legendas de outras obras que a busca por nome traz junto. Sem dado para comparar, fica."""
+    def other(r: Result) -> bool:
+        if r.hash_match:
+            return False
+        if tmdb_id and r.tmdb_id:
+            return r.tmdb_id != tmdb_id
+        return bool(year and r.year and abs(r.year - year) > 1)
+    return [r for r in results if not other(r)]
 
 
 class OpenSubtitles:
@@ -239,8 +258,11 @@ class OpenSubtitles:
         return data
 
     def search(self, video: Path, languages: list[str], query: str = "", season: int | None = None,
-               episode: int | None = None, quality: str = "", fps: float = 0.0) -> list[Result]:
-        """Legendas para um vídeo. languages = chaves da interface em ordem de preferência."""
+               episode: int | None = None, quality: str = "", fps: float = 0.0,
+               tmdb_id: int | None = None, year: int | None = None) -> list[Result]:
+        """Legendas para um vídeo. languages = chaves da interface em ordem de preferência.
+
+        Com o número do TMDB a busca é pela obra certa; se não vier nada, busca pelo nome."""
         codes = sorted({OS_LANG.get(k, k) for k in languages})
         params = {"languages": ",".join(codes)}
         try:
@@ -249,7 +271,9 @@ class OpenSubtitles:
             h = None
         if h:
             params["moviehash"] = h
-        if query:
+        if tmdb_id:
+            params["parent_tmdb_id" if episode is not None else "tmdb_id"] = tmdb_id
+        elif query:
             params["query"] = query
         if season is not None:
             params["season_number"] = season
@@ -257,12 +281,15 @@ class OpenSubtitles:
             params["episode_number"] = episode
             params["type"] = "episode"
         data = self._request("GET", "subtitles", params=params).get("data") or []
+        if tmdb_id and query and not data:
+            return self.search(video, languages, query, season, episode, quality, fps, None, year)
         out = []
         for item in data:
             a = item.get("attributes") or {}
             files = a.get("files") or []
             if not files or not files[0].get("file_id"):
                 continue
+            work = a.get("feature_details") or {}
             lang = FROM_OS.get(str(a.get("language", "")).lower(), str(a.get("language", "")).lower())
             out.append(Result(
                 file_id=int(files[0]["file_id"]), language=lang, release=a.get("release") or "",
@@ -271,7 +298,11 @@ class OpenSubtitles:
                 machine_translated=bool(a.get("machine_translated") or a.get("ai_translated")),
                 downloads=int(a.get("download_count") or 0), fps=float(a.get("fps") or 0),
                 file_name=files[0].get("file_name") or "", upload_date=str(a.get("upload_date") or "")[:10],
-                trusted=bool(a.get("from_trusted"))))
+                trusted=bool(a.get("from_trusted")),
+                tmdb_id=int((work.get("parent_tmdb_id") if episode is not None else work.get("tmdb_id")) or 0),
+                year=int(work.get("year") or 0)))
+        # na série o ano é o do episódio: só serve para filmes
+        out = same_work(out, tmdb_id, year if episode is None else None)
         return rank(out, video.name, [k if k != "por" else "pt-br" for k in languages], quality, fps)
 
     def download(self, result: Result, dest: Path) -> Path:

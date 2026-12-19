@@ -53,8 +53,8 @@ def _prepare(plan: Plan) -> None:
             if r.returncode != 0:
                 raise RuntimeError(f"não deu para extrair a legenda do vídeo: {r.stderr.strip()[-200:]}")
         else:
-            _, src, dst, offset, scale = step
-            shift_file(Path(src), Path(dst), offset, scale)
+            _, src, dst, offset, scale, segments = step
+            shift_file(Path(src), Path(dst), offset, scale, segments)
 
 
 def _mux(plan: Plan, replace_original: bool, progress, should_stop) -> Path:

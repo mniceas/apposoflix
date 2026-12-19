@@ -21,6 +21,13 @@ prontos para o Jellyfin, sem recomprimir o áudio.
 - **Sincronia automática**: compara as falas com o áudio (no 5.1, só o canal dos diálogos) ou com outra
   legenda do vídeo; corrige atraso e legenda feita para outra taxa de quadros (25 × 23,976 fps). Em
   desenhos e vídeos com música o tempo todo, onde o áudio não basta, compara com a transcrição das falas.
+- **Legenda de outra versão do vídeo** (estendida, da TV, com cenas cortadas): acha um ajuste para cada
+  trecho e tira as falas das cenas que o seu vídeo não tem. Perto dos cortes pode sobrar uma fala fora do
+  lugar; confira no teste.
+- **Testar vídeo + legenda**: abre no seu player 1min30 do vídeo com a legenda já ajustada, antes de
+  processar. Dá para escolher o trecho, inclusive logo depois de uma cena cortada.
+- **Legenda de imagem (PGS, de Blu-ray)** vira texto no próprio computador (Tesseract), para traduzir; e os
+  tempos dela servem de referência para sincronizar outra legenda.
 - **Pronto para o Jellyfin**: “Organizar para o Jellyfin em…” cria `Série (Ano) [tmdbid-…]/Season 03/Série S03E05.mkv`
   e `Filme (Ano) [tmdbid-…]/Filme (Ano).mkv` na pasta da biblioteca (os originais ficam onde estão). O caminho
   de cada vídeo aparece em “Vai virar” e pode ser editado. Se o arquivo já existe, o app pergunta se
@@ -30,16 +37,18 @@ prontos para o Jellyfin, sem recomprimir o áudio.
 - **Abas**: uma série numa aba, um filme na outra; cada aba tem as suas opções e as abas processam
   ao mesmo tempo, com a % no nome da aba e no ícone da barra de tarefas.
 - **Buscar legendas no OpenSubtitles.com**: procura pelo “hash” do arquivo (acha a legenda feita para
-  aquele vídeo exato, já sincronizada) e por série/temporada/episódio. Separa as que **combinam com o
-  vídeo** (mesma qualidade, 1080p/4K, e mesmo fps) das outras, marca uma recomendada e deixa baixar mais
-  de uma. A busca fica guardada e legenda já baixada não gasta a cota de novo; Configurações mostra
-  se está conectado e quantos downloads restam hoje. Precisa de uma chave da API (grátis).
+  aquele vídeo exato, já sincronizada) e por série/temporada/episódio. A recomendada é sempre no **seu
+  idioma** primeiro e, nele, a mais parecida com o vídeo (fps, origem e qualidade); a sincronia é acertada depois. Também oferece **baixar em
+  inglês e traduzir**. A busca fica guardada e legenda já baixada não gasta a cota de novo; Configurações
+  mostra se está conectado e quantos downloads restam hoje. Precisa de uma chave da API (grátis).
 - **Gerar legenda pelo áudio** (vídeo sem legenda): transcrição local com o whisper.cpp na placa de vídeo
   (Vulkan). Num episódio de 45 min: ~1 min na RX 7600, 95% das palavras da legenda oficial. O modelo
   (1,6 GB) é baixado na primeira vez. O Flatpak já traz o whisper.cpp; fora dele, instale o `whisper-cli`.
 - **Traduzir legenda para português (Brasil)**, também no computador: usa o [Ollama](https://ollama.com)
-  (`ollama pull translategemma:4b`). A tradução vai em blocos com as falas anteriores e o nome da
-  série como contexto, mantém os tempos e tira marcas como [música]. Num episódio de 45 min, ~3 min.
+  (`ollama pull translategemma:4b`). Junta a frase cortada em várias legendas antes de traduzir e manda
+  como contexto as falas anteriores, quem está falando, a sinopse e o elenco do episódio (TMDB). Mantém os
+  tempos e tira marcas como [música]. Rápida (modelo de 4B, ~2 min por episódio) ou melhor qualidade
+  (`translategemma:12b`, ~12 min). É tradução automática: confira antes de usar.
   Vídeo sem legenda nenhuma: "Gerar legenda em português pelo áudio" transcreve e depois traduz.
 - Ouça 20 s de um áudio ou veja as primeiras falas de uma legenda antes de decidir.
 - Salve na mesma pasta, numa pasta nova junto do vídeo ou em outra pasta, com nome no padrão do Jellyfin.
@@ -72,7 +81,7 @@ Configurações: OpenSubtitles, TMDB e modelo de tradução do Ollama.
 
 ## Rodar sem instalar
 
-    sudo dnf install ffmpeg python3-pyside6 python3-numpy   # ou ffmpeg-free
+    sudo dnf install ffmpeg python3-pyside6 python3-numpy tesseract-libs tesseract-langpack-eng   # ou ffmpeg-free
     python3 -m apposoflix [pasta]
 
 ## Testes

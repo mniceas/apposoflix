@@ -127,6 +127,36 @@ class OpenSubtitlesTest(unittest.TestCase):
 
 
 class RankQualityTest(unittest.TestCase):
+    def test_4k_prefere_a_qualidade_mais_proxima_e_nao_a_mais_baixada(self):
+        from apposoflix.opensubs import Result, rank
+        def r(i, rel, fps=23.976, dl=10, machine=False):
+            return Result(i, "pt-br", rel, False, False, False, machine, dl, fps, rel)
+        res = rank([r(1, "The.Film.2023.720p.WEBRip", dl=31418), r(2, "The.Film.2023.1080p.BluRay", dl=476),
+                    r(3, "O Filme 2023 WEB-DL 1080p", dl=15162), r(4, "The.Film.2023.2160p.WEB", 25.0, dl=90000),
+                    r(5, "The.Film.2023.2160p.WEB", machine=True)], "The Film (2023).mkv", ["pt-br"], "2160p", 23.976)
+        self.assertEqual({res[0].file_id, res[1].file_id}, {2, 3})
+        self.assertEqual(res[2].file_id, 1)
+        self.assertEqual(res[-1].file_id, 5)
+
+    def test_fps_arredondado_e_fps_nao_informado(self):
+        from apposoflix.opensubs import Result, rank
+        def r(i, rel, fps, dl):
+            return Result(i, "eng", rel, False, False, False, False, dl, fps, rel)
+        res = rank([r(1, "A.1080p.WEB", 24.0, 499534), r(2, "A.1080p.WEB", 23.976, 100)],
+                   "A.mkv", ["eng"], "2160p", 23.976)
+        self.assertEqual([x.file_id for x in res], [2, 1])
+        res = rank([r(1, "S.S03E08.720p.WEBRip", 25.0, 10206), r(2, "S.S03E08.1080p.BluRay", 0.0, 497)],
+                   "S S03E08 (1080p BluRay).mkv", ["eng"], "1080p", 25.0)
+        self.assertEqual([x.file_id for x in res], [2, 1])
+
+    def test_tira_outras_obras(self):
+        from apposoflix.opensubs import Result, same_work
+        def r(i, tmdb, year, hash_=False):
+            return Result(i, "eng", "x", hash_, False, False, False, 1, 0, "x", tmdb_id=tmdb, year=year)
+        rs = [r(1, 10, 2023), r(2, 99, 2023), r(3, 0, 1988), r(4, 0, 0), r(5, 99, 1988, True), r(6, 0, 2022)]
+        self.assertEqual([x.file_id for x in same_work(rs, 10, 2023)], [1, 4, 5, 6])
+        self.assertEqual([x.file_id for x in same_work(rs)], [1, 2, 3, 4, 5, 6])
+
     def test_combina_por_qualidade_e_fps(self):
         from apposoflix.opensubs import Result, rank
         def r(i, rel, fps, hash_=False, lang="pt-br", dl=10):

@@ -1,5 +1,5 @@
 Name:           apposoflix
-Version:        0.4.0
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
 License:        MIT
@@ -16,6 +16,9 @@ Requires:       python3-numpy
 Requires:       /usr/bin/ffmpeg
 Requires:       /usr/bin/ffprobe
 Recommends:     glib2
+# ler legenda de imagem (PGS de Blu-ray) como texto
+Recommends:     tesseract-libs
+Recommends:     tesseract-langpack-eng
 
 %description
 Drop a season folder: ApposoFlix matches each subtitle to its episode by number,

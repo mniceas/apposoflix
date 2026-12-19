@@ -5,21 +5,24 @@ correção de taxa de quadros 23,976↔25) que melhor alinha a legenda com uma r
 - outra legenda de texto que já está no vídeo (o mais preciso), ou
 - o áudio: energia na faixa de voz; em 5.1/7.1 só o canal central, onde ficam os diálogos.
 
-Corrige atraso constante e diferença de fps. Legenda de outra edição (cenas cortadas) não tem
-deslocamento único: a confiança sai baixa e a interface avisa.
+Corrige atraso constante e diferença de fps. Legenda de outra edição (cenas a mais ou a menos) não
+tem deslocamento único: find_pieces acha um para cada trecho e tira as falas das cenas que faltam.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
+from .cognates import EN_PT
 from .plan import TEXT_SUB_CODECS, Track
 from .probe import MediaInfo
-from .subshift import read_cues
+from .subshift import piece_offset, read_cues, retime
 
 RATE = 100          # amostras do sinal por segundo (10 ms)
 MAX_SHIFT = 240     # procura até 4 min para cada lado
@@ -34,6 +37,9 @@ class SyncResult:
     confidence: float    # pico da correlação em desvios-padrão (≥ 10 costuma ser certeiro)
     reference: str       # descrição da referência usada
     threshold: float = 8.0   # áudio: 8 · transcrição: 5,5 (medido no CyberSix: certo 6,2–6,8 × errado 3,4–3,9)
+    segments: tuple = ()     # cenas cortadas: um deslocamento por trecho (offset fica 0)
+    dropped: int = 0         # falas de cenas que este vídeo não tem
+    total: int = 0
 
     @property
     def reliable(self) -> bool:
@@ -55,8 +61,11 @@ def cue_signal(cues: list[tuple[float, float]], length: int, scale: float = 1.0)
 
 def track_cues(info: MediaInfo, track: Track, ffmpeg: str = "ffmpeg") -> list[tuple[float, float]]:
     """Falas (início, fim) de uma legenda de texto, de arquivo ou de dentro do vídeo (sem ajuste de tempo)."""
-    if track.external:
+    from .ocr import is_pgs, pgs_pictures
+    if track.external and not is_pgs(track):
         return read_cues(track.path)
+    if is_pgs(track):              # legenda de imagem do Blu-ray: os tempos dá para ler sem OCR
+        return [(p.start, p.end) for p in pgs_pictures(info, track, ffmpeg)]
     if track.codec not in TEXT_SUB_CODECS:
         raise SyncError("legenda de imagem não dá para ler como texto")
     with tempfile.TemporaryDirectory(prefix="apposoflix-sync-") as d:
@@ -126,11 +135,12 @@ def pick_reference(tracks: list[Track], target: Track) -> Track | None:
     O áudio preferido é o de outro idioma que não o da legenda (legendas são feitas no tempo do
     áudio original; a dublagem às vezes tem outro ritmo).
     """
+    from .ocr import is_pgs
     subs = [t for t in tracks if t is not target and t.kind == "subtitle" and not t.external
-            and t.codec in TEXT_SUB_CODECS and not t.forced]
+            and (t.codec in TEXT_SUB_CODECS or is_pgs(t)) and not t.forced]
     if subs:
         # a legenda do vídeo no mesmo idioma tende a ter as falas cortadas igual; senão a original/inglês
-        subs.sort(key=lambda t: (t.language != target.language, t.language != "eng", t.sdh))
+        subs.sort(key=lambda t: (t.language != target.language, t.language != "eng", t.image, t.sdh))
         return subs[0]
     audios = [t for t in tracks if t.kind == "audio"]
     if not audios:
@@ -146,8 +156,10 @@ def sync(info: MediaInfo, tracks: list[Track], target: Track, reference: Track |
         raise SyncError("o vídeo não tem áudio nem outra legenda para comparar")
     cues = track_cues(info, target, ffmpeg)
     length = int(max(info.duration, max(b for _, b in cues) if cues else 0) * RATE) + 1
+    ref_cues = None
     if reference.kind == "subtitle":
-        ref = cue_signal(track_cues(info, reference, ffmpeg), length)
+        ref_cues = track_cues(info, reference, ffmpeg)
+        ref = cue_signal(ref_cues, length)
         desc = f"legenda do vídeo ({reference.language}{', ' + reference.orig_title if reference.orig_title else ''})"
     else:
         ref = speech_signal(info, reference, ffmpeg)
@@ -156,13 +168,64 @@ def sync(info: MediaInfo, tracks: list[Track], target: Track, reference: Track |
         ref = ref[:length]
         desc = f"áudio {reference.language} {reference.describe_format()}"
     offset, scale, conf = find_offset(ref, cues)
-    return SyncResult(offset, scale, conf, desc)
+    plain = SyncResult(offset, scale, conf, desc)
+    if ref_cues is None:
+        return plain
+    return _with_pieces(info, target, plain, ref_cues, reference, 0.5, ffmpeg)
+
+
+def longer_than_video(info: MediaInfo, target: Track, ffmpeg: str = "ffmpeg") -> bool:
+    """A legenda vai bem além do fim do vídeo: com certeza é de uma versão mais longa."""
+    cues = track_cues(info, target, ffmpeg)
+    return bool(info.duration and cues and cues[-1][0] > info.duration * 1.06 + 20)
+
+
+def _with_pieces(info, target, plain: SyncResult, ref_cues, reference: Track, width: float, ffmpeg) -> SyncResult:
+    """Troca o deslocamento único pela sincronia por trechos quando ela encaixa claramente melhor."""
+    from .transcribe import TranscribeError, subtitle_cues
+    from .translate import strip_for_translation
+    cues = track_cues(info, target, ffmpeg)
+
+    def fit(segments, scale, offset) -> float:
+        starts = np.sort(np.array([a for a, _ in ref_cues]))
+        value = kept = 0
+        for a, b in cues:
+            t = retime(a, b, offset, scale, segments)
+            if t is not None:
+                k = int(np.searchsorted(starts, t[0]))
+                d = min(abs(starts[x] - t[0]) for x in (k - 1, k) if 0 <= x < len(starts))
+                value += np.exp(-(d / width) ** 2)
+                kept += 1
+        return float(value / max(kept, 1))
+
+    base = fit((), plain.scale, plain.offset)
+    if plain.reliable and base >= 0.6:
+        return plain                         # já encaixa no vídeo todo: nada a fazer
+    ref_text = text = None
+    try:                                     # com os textos acerta melhor onde cada cena foi cortada
+        got = subtitle_cues(info, reference)
+        mine = subtitle_cues(info, target)
+        # legenda SDH: "(multidão aplaude)" não é fala e só atrapalha
+        got = [(c.start, c.end, said) for c in got if (said := strip_for_translation(c.text))]
+        if len(mine) == len(cues) and len(got) >= 10:
+            ref_cues, ref_text = [(a, b) for a, b, _ in got], [t for _, _, t in got]
+            text = [c.text for c in mine]
+    except (TranscribeError, RuntimeError, ValueError, OSError):
+        pass
+    try:
+        p = find_pieces(ref_cues, cues, width, ref_text=ref_text, text=text)
+    except SyncError:
+        return plain
+    need = PIECES_THRESHOLD
+    if len(p.segments) < 2 or p.dropped >= p.total * 0.5 or p.score < need or p.score < base + 0.1:
+        return plain
+    return SyncResult(0.0, p.scale, p.score, plain.reference, need, p.segments, p.dropped, p.total)
 
 
 TRANSCRIPT_THRESHOLD = 5.5
 
 
-def sync_with_transcript(info: MediaInfo, target: Track, transcript: list[tuple[float, float]],
+def sync_with_transcript(info: MediaInfo, target: Track, transcript: Track,
                          ffmpeg: str = "ffmpeg") -> SyncResult:
     """Sincronia comparando com as falas de uma transcrição do áudio (whisper).
 
@@ -171,6 +234,235 @@ def sync_with_transcript(info: MediaInfo, target: Track, transcript: list[tuple[
     minutos; pela transcrição acertou com 6,2–6,8)."""
     cues = track_cues(info, target, ffmpeg)
     length = int(max(info.duration, max((b for _, b in cues), default=0)) * RATE) + 1
-    ref = cue_signal(transcript, length)
-    offset, scale, conf = find_offset(ref, cues)
-    return SyncResult(offset, scale, conf, "transcrição do áudio (falas achadas pelo whisper)", TRANSCRIPT_THRESHOLD)
+    ref_cues = track_cues(info, transcript, ffmpeg)
+    offset, scale, conf = find_offset(cue_signal(ref_cues, length), cues)
+    plain = SyncResult(offset, scale, conf, "transcrição do áudio (falas achadas pelo whisper)", TRANSCRIPT_THRESHOLD)
+    return _with_pieces(info, target, plain, ref_cues, transcript, 0.5, ffmpeg)
+
+
+# ---------------------------------------------------------------- cenas cortadas (sincronia por trechos)
+
+LAG_STEP = 0.1          # segundos entre os deslocamentos testados
+MAX_CUT = 900           # versão estendida × da TV: até 15 min de diferença acumulada
+SWITCH = 2.5            # custo de mudar de deslocamento
+ANCHOR_WEIGHT = 5.0     # peso do texto em comum (nomes, números, palavras parecidas)
+CUT_SIGHT = 14          # falas vizinhas que opinam sobre onde fica o corte
+ANCHOR_REACH = 12       # ±1,2 s: a tradução divide as falas em outro ponto
+BASELINE = 0.20         # encaixe que o acaso costuma dar (falas a cada 4–5 s)
+PIECES_THRESHOLD = 0.48         # nota média por fala (Ripper Street S03E08: certa 0,57–0,59 × outros episódios 0,34–0,37)
+
+
+@dataclass
+class Pieces:
+    """Mapa de tempos por trecho: a partir de `start` (tempo da legenda × scale), soma `offset`
+    segundos; offset None = cena que não existe neste vídeo (as falas saem)."""
+    segments: tuple
+    scale: float
+    score: float         # 0–1: quanto as falas mantidas casam com a referência
+    dropped: int         # falas em cenas que o vídeo não tem
+    total: int
+
+
+
+def _closeness(ref: np.ndarray, width: float, size: int, shift: float) -> np.ndarray:
+    """Curva "quão perto de um início de fala da referência" a cada LAG_STEP; índice 0 = −shift segundos."""
+    grid = np.zeros(size, dtype=np.float32)
+    reach = int(3 * width / LAG_STEP)
+    for t in ref:
+        c = (t + shift) / LAG_STEP
+        i0 = max(0, int(c) - reach)
+        i = np.arange(i0, min(size, int(c) + reach + 1))
+        if len(i):
+            np.maximum.at(grid, i, np.exp(-(((i - c) * LAG_STEP) / width) ** 2).astype(np.float32))
+    return grid
+
+
+def _running_max(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Maior valor até cada posição, e onde ele está."""
+    top = np.maximum.accumulate(values)
+    new = np.r_[True, values[1:] > top[:-1]]
+    return top, np.maximum.accumulate(np.where(new, np.arange(len(values)), 0))
+
+
+NOISE = set("the and you that this was for are have not with his her him but they what que com por uma para nao voce "
+            "ele ela seu sua como mais foi ser esta isso dos das nos meu minha".split())
+
+
+def _words(text: str) -> set[str]:
+    """Começo das palavras sem acento: "inspetor" e "inspector", nomes e números batem entre línguas."""
+    text = re.sub(r"<[^>]*>|\{[^}]*\}|\[[^\]]*\]|^[ \-]*[A-Z][A-Z .']+:", " ", text, flags=re.M)
+    plain = "".join(c for c in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(c))
+    words = re.findall(r"[a-z0-9]{2,}", plain)
+    found = {w[:4] for w in words if len(w) > 2 and w not in NOISE}
+    for w in words:
+        found |= EN_PT.get(w, set())          # legenda em inglês: junta as palavras em português
+    return found
+
+
+def text_anchors(ref: list[str], cues: list[str]) -> list[list[tuple[int, float]]]:
+    """Para cada fala, as falas da referência com palavras raras em comum e a força (0–1)."""
+    a, b = [_words(t) for t in cues], [_words(t) for t in ref]
+    where: dict[str, list[int]] = {}
+    for j, words in enumerate(b):
+        for w in words:
+            where.setdefault(w, []).append(j)
+    count: dict[str, int] = {}
+    for words in a:
+        for w in words:
+            count[w] = count.get(w, 0) + 1
+    out = []
+    for words in a:
+        points: dict[int, float] = {}
+        for w in words:
+            hits = where.get(w, ())
+            if hits:
+                rarity = 1.0 / (len(hits) * count[w]) ** 0.5      # palavra única nas duas: 1,0
+                if rarity >= 0.08:
+                    for j in hits:
+                        points[j] = points.get(j, 0.0) + rarity
+        out.append([(j, min(1.0, v)) for j, v in points.items() if v >= 0.15])
+    return out
+
+
+def _align(ref, cues, scale: float, width: float, max_cut: float, anchors=None):
+    """Viterbi: para cada fala, o deslocamento (ou "fora") que maximiza o encaixe, pagando por mudança.
+
+    O tempo no vídeo só anda para a frente: adiantar 30 s de uma vez exige ter largado 30 s de falas.
+    Por isso "fora" guarda, em vez do deslocamento, o menor deslocamento com que ainda dá para voltar."""
+    lags = np.arange(-round(max_cut / LAG_STEP), round(max_cut / LAG_STEP) + 1)
+    start = np.array([a for a, _ in cues]) * scale
+    end = np.array([b for _, b in cues]) * scale
+    pad = max_cut + 10
+    size = int((max(end.max(), max(b for _, b in ref)) + 2 * pad + max_cut) / LAG_STEP) + 2
+    near_start = _closeness(np.array([a for a, _ in ref]), width, size, pad)
+    near_end = _closeness(np.array([b for _, b in ref]), width, size, pad)
+    n, m = len(cues), len(lags)
+    here = np.arange(m)
+    back_in = np.zeros((n, m), dtype=np.int32)     # estado anterior: 0..m-1 = dentro; m..2m-1 = fora
+    back_out = np.zeros((n, m), dtype=np.int32)
+    inside = outside = None
+    for i in range(n):
+        s = np.clip(round((start[i] + pad) / LAG_STEP) + lags, 0, size - 1)
+        e = np.clip(round((end[i] + pad) / LAG_STEP) + lags, 0, size - 1)
+        emit = 0.65 * near_start[s] + 0.35 * near_end[e] - BASELINE
+        for j, strength in (anchors[i] if anchors else ()):
+            c = int(round((ref[j][0] - start[i] + max_cut) / LAG_STEP))
+            lo, hi = max(0, c - ANCHOR_REACH), min(m, c + ANCHOR_REACH + 1)
+            if lo < hi:
+                emit[lo:hi] += ANCHOR_WEIGHT * strength
+        if i == 0:
+            inside, outside = emit, np.full(m, -1e9, dtype=np.float32)
+            outside[0] = 0.0
+            continue
+        gap = int(round((start[i] - end[i - 1] + 0.3) / LAG_STEP))        # 0,3 s de tolerância
+        step = max(0, int(round((start[i] - start[i - 1]) / LAG_STEP)))
+        in_top, in_at = _running_max(inside)
+        out_top, out_at = _running_max(outside)
+        from_in, from_out = np.clip(here + gap, 0, m - 1), np.clip(here + step, 0, m - 1)
+        moved, back_from = in_top[from_in] - SWITCH, out_top[from_out] - SWITCH / 2
+        new = np.where(inside >= moved, inside, moved)
+        at = np.where(inside >= moved, here, in_at[from_in])
+        back_in[i] = np.where(new >= back_from, at, m + out_at[from_out])
+        new = np.maximum(new, back_from) + emit
+        # fora: continua fora (o limite anda junto com o tempo da legenda) ou sai agora
+        leave = in_top[from_in] - SWITCH / 2
+        keep_out = out_top[from_out]
+        back_out[i] = np.where(keep_out >= leave, m + out_at[from_out], in_at[from_in])
+        outside = np.maximum(keep_out, leave).astype(np.float32)
+        inside = new.astype(np.float32)
+    path = np.zeros(n, dtype=np.int64)
+    total = float(max(inside.max(), outside.max()))
+    state = int(np.argmax(inside)) if inside.max() >= outside.max() else m + int(np.argmax(outside))
+    for i in range(n - 1, -1, -1):
+        path[i] = min(state, m)                    # m = fora
+        if i:
+            state = int(back_in[i][state] if state < m else back_out[i][state - m])
+    return path, lags, m, total
+
+
+def _cut_point(cues, scale: float, value_at, a: float, b: float, first: int, last: int) -> tuple[float, float]:
+    """Entre as falas first..last o deslocamento passa de a para b: onde fica o corte?
+
+    Se b < a, o vídeo não tem (a − b) segundos que a legenda tem: procura a posição do corte em que as
+    falas que sobram mais casam. Devolve (começo, fim) do pedaço cortado, no tempo da legenda."""
+    cut = max(0.0, a - b)
+    spots = [cues[first][0] * scale - 0.05] + [cues[k][1] * scale + 0.05 for k in range(first, last + 1)]
+    best = None
+    for spot in spots:
+        value = 0.0
+        for k in range(first, last + 1):
+            x, y = cues[k][0] * scale, cues[k][1] * scale
+            if y <= spot + 0.3:
+                value += value_at(k, x + a)
+            elif x >= spot + cut - 0.3:
+                value += value_at(k, x + b)
+        if best is None or value > best[0]:
+            best = (value, spot)
+    return best[1], best[1] + cut
+
+
+def find_pieces(ref: list[tuple[float, float]], cues: list[tuple[float, float]], width: float = 0.3,
+                max_cut: float = MAX_CUT, scales=SCALES, ref_text: list[str] | None = None,
+                text: list[str] | None = None) -> Pieces:
+    """Sincroniza uma legenda de outra versão do vídeo (cenas a mais ou a menos) com falas de referência.
+
+    Com os textos (podem ser de línguas diferentes), nomes e palavras parecidas ajudam a decidir."""
+    if len(cues) < 10 or len(ref) < 10:
+        raise SyncError("poucas falas para sincronizar")
+    anchors = text_anchors(ref_text, text) if ref_text and text else None
+    best = None
+    for scale in scales:
+        path, lags, out, total = _align(ref, cues, scale, width, max_cut, anchors)
+        if best is None or total > best[0] * 1.05:
+            best = (total, scale, path, lags, out)
+    _, scale, path, lags, out = best
+    starts = np.sort(np.array([a for a, _ in ref]))
+
+    def gap(t: float) -> float:
+        k = int(np.searchsorted(starts, t))
+        return min((starts[x] - t for x in (k - 1, k) if 0 <= x < len(starts)), key=abs)
+
+    def near(t: float) -> float:
+        return float(np.exp(-(gap(t) / width) ** 2))
+
+    def value_at(k: int, t: float) -> float:
+        """Encaixe da fala k no tempo t: perto de um começo de fala e, se houver textos, palavras em comum."""
+        said = max((v for j, v in anchors[k] if abs(ref[j][0] - t) <= ANCHOR_REACH * LAG_STEP), default=0.0) if anchors else 0.0
+        return near(t) + ANCHOR_WEIGHT * said
+
+    # trechos seguros: (primeira fala, última fala, deslocamento com acerto fino)
+    runs, i, n = [], 0, len(cues)
+    while i < n:
+        j = i
+        while j < n and path[j] == path[i]:
+            j += 1
+        if path[i] != out:
+            lag = float(lags[path[i]] * LAG_STEP)
+            close = [d for d in (gap(a * scale + lag) for a, _ in cues[i:j]) if abs(d) <= 2 * width]
+            lag += float(np.median(close)) if close else 0.0
+            if runs and abs(runs[-1][2] - lag) < 0.25:
+                runs[-1][1] = j - 1                     # mesmo trecho: só algumas falas não casavam
+            else:
+                runs.append([i, j - 1, lag])
+        i = j
+    if not runs:
+        return Pieces(((0.0, None),), scale, 0.0, n, n)
+    segments = [(0.0, round(runs[0][2], 2))]
+    for (start_a, end_a, a), (start_b, end_b, b) in zip(runs, runs[1:]):
+        # decide com as falas sem dono e as vizinhas: um corte mal posto descartaria falas dos trechos seguros
+        first, last = max(start_a, end_a - CUT_SIGHT), min(end_b, start_b + CUT_SIGHT)
+        cut0, cut1 = _cut_point(cues, scale, value_at, a, b, first, last)
+        if cut1 > cut0 + 0.3:
+            segments.append((round(cut0, 3), None))
+        segments.append((round(cut1, 3), round(b, 2)))
+    result = Pieces(tuple(segments), scale, 0.0, 0, n)
+    good = kept = 0
+    for a, _ in cues:
+        offset = piece_offset(segments, a * scale)
+        if offset is None:
+            result.dropped += 1
+        else:
+            kept += 1
+            good += near(a * scale + offset)
+    result.score = good / max(kept, 1)
+    return result

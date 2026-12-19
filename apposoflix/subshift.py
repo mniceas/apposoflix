@@ -16,6 +16,25 @@ _SRT_LINE = re.compile(r"^\s*(\S+)\s*-->\s*(\S+)(.*)$")
 _ASS_TIME = re.compile(r"^(\d+):(\d{2}):(\d{2})\.(\d{2})$")
 
 
+def piece_offset(segments, t: float) -> float | None:
+    """Deslocamento que vale no tempo t (da legenda × scale); None = cena que o vídeo não tem."""
+    offset = segments[0][1] if segments else 0.0
+    for start, o in segments:
+        if t + 0.3 < start:
+            break
+        offset = o
+    return offset
+
+
+def retime(start: float, end: float, offset: float, scale: float = 1.0, segments=()) -> tuple[float, float] | None:
+    """Tempos novos (segundos) de uma fala; None = a fala sai (cena cortada ou antes do começo)."""
+    extra = piece_offset(segments, start * scale)
+    if extra is None:
+        return None
+    a, b = start * scale + offset + extra, end * scale + offset + extra
+    return (max(0.0, a), b) if b > 0 else None
+
+
 def _srt_ms(text: str) -> int:
     h, m, s, ms = map(int, _SRT_TIME.fullmatch(text.strip()).groups())
     return ((h * 60 + m) * 60 + s) * 1000 + ms
@@ -28,7 +47,7 @@ def _srt_fmt(ms: int, sep: str) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}{sep}{ms:03d}"
 
 
-def _shift_srt(text: str, delta: int, vtt: bool, scale: float = 1.0) -> str:
+def _shift_srt(text: str, offset: float, vtt: bool, scale: float = 1.0, segments=()) -> str:
     sep = "." if vtt else ","
     out_blocks = []
     blocks = re.split(r"\n\s*\n", text.replace("\r\n", "\n").strip("\n"))
@@ -42,13 +61,13 @@ def _shift_srt(text: str, delta: int, vtt: bool, scale: float = 1.0) -> str:
             continue
         m = _SRT_LINE.match(lines[idx])
         try:
-            start, end = round(_srt_ms(m.group(1)) * scale) + delta, round(_srt_ms(m.group(2)) * scale) + delta
+            times = retime(_srt_ms(m.group(1)) / 1000, _srt_ms(m.group(2)) / 1000, offset, scale, segments)
         except (AttributeError, ValueError):
             out_blocks.append(block)
             continue
-        if end <= 0:
-            continue           # fala inteira antes do começo: some
-        start = max(0, start)
+        if times is None:
+            continue           # fala de cena cortada, ou inteira antes do começo: some
+        start, end = round(times[0] * 1000), round(times[1] * 1000)
         n += 1
         timing = f"{_srt_fmt(start, sep)} --> {_srt_fmt(end, sep)}{m.group(3)}"
         body = lines[idx + 1:]
@@ -68,39 +87,38 @@ def _ass_fmt(cs: int) -> str:
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
-def _shift_ass(text: str, delta_ms: int, scale: float = 1.0) -> str:
-    delta = round(delta_ms / 10)
+def _shift_ass(text: str, offset: float, scale: float = 1.0, segments=()) -> str:
     out = []
     for line in text.replace("\r\n", "\n").split("\n"):
         if line.startswith(("Dialogue:", "Comment:")):
             kind, rest = line.split(":", 1)
             fields = rest.split(",", 9)
             try:
-                start, end = round(_ass_cs(fields[1]) * scale) + delta, round(_ass_cs(fields[2]) * scale) + delta
+                times = retime(_ass_cs(fields[1]) / 100, _ass_cs(fields[2]) / 100, offset, scale, segments)
             except (AttributeError, IndexError, ValueError):
                 out.append(line)
                 continue
-            if end <= 0:
+            if times is None:
                 continue
-            fields[1], fields[2] = _ass_fmt(max(0, start)), _ass_fmt(end)
+            fields[1], fields[2] = _ass_fmt(round(times[0] * 100)), _ass_fmt(round(times[1] * 100))
             line = f"{kind}:" + ",".join(fields)
         out.append(line)
     return "\n".join(out)
 
 
-def shift_file(src: Path, dst: Path, offset: float, scale: float = 1.0) -> None:
+def shift_file(src: Path, dst: Path, offset: float, scale: float = 1.0, segments=()) -> None:
     """Grava em dst a legenda src com os tempos ajustados, em UTF-8: novo = antigo × scale + offset.
 
     offset em segundos (+ atrasa, − adianta); scale ≠ 1 corrige legenda feita para outra taxa de
-    quadros (ex.: 25 fps num vídeo 23,976 fps, que vai saindo de sincronia aos poucos).
+    quadros (ex.: 25 fps num vídeo 23,976 fps, que vai saindo de sincronia aos poucos); segments:
+    ajuste por trechos para legenda de outra versão do vídeo (cenas cortadas), ver autosync.Pieces.
     """
     text = read_text(src, limit=50_000_000)
-    delta = round(offset * 1000)
     ext = src.suffix.lower()
     if ext in (".ass", ".ssa"):
-        result = _shift_ass(text, delta, scale)
+        result = _shift_ass(text, offset, scale, segments)
     elif ext in (".srt", ".vtt"):
-        result = _shift_srt(text, delta, vtt=ext == ".vtt", scale=scale)
+        result = _shift_srt(text, offset, vtt=ext == ".vtt", scale=scale, segments=segments)
     else:
         raise ValueError(f"não sei ajustar o tempo de legendas {ext}")
     dst.write_text(result, encoding="utf-8")

@@ -234,8 +234,11 @@ def transcribe(info: MediaInfo, audio: Track, dest: Path, progress=None, should_
     return dest
 
 
-def subtitle_cues(info: MediaInfo, track: Track) -> list[Cue]:
-    """Falas (com texto) de uma legenda de texto, de arquivo ou de dentro do vídeo."""
+def subtitle_cues(info: MediaInfo, track: Track, progress=None, should_stop=lambda: False) -> list[Cue]:
+    """Falas (com texto) de uma legenda, de arquivo ou de dentro do vídeo. A de imagem (PGS) passa por OCR."""
+    from .ocr import is_pgs, ocr_track
+    if is_pgs(track):
+        return ocr_track(info, track, progress, should_stop)
     from .naming import read_text
     from .plan import TEXT_SUB_CODECS
     if track.external:

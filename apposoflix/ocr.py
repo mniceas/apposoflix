@@ -1,0 +1,286 @@
+"""Lê legendas de imagem (PGS, as de Blu-ray) como texto: OCR com o Tesseract, no próprio computador.
+
+O ffmpeg copia a faixa para um .sup; aqui o .sup é aberto (tempos exatos + imagens) e cada imagem vai
+para a libtesseract por ctypes (não precisa do programa "tesseract", só da biblioteca e dos dados do
+idioma). Os tempos servem mesmo sem OCR: são a melhor referência para sincronizar outra legenda.
+"""
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import re
+import struct
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .plan import Track
+from .probe import MediaInfo
+from .transcribe import Cue, data_dir
+
+PGS_CODECS = {"hdmv_pgs_subtitle", "pgssub"}
+# chave da interface → dados do Tesseract
+TESS_LANG = {"eng": "eng", "pt-br": "por", "por": "por", "pt-pt": "por", "spa": "spa", "es-419": "spa", "fre": "fra",
+             "ger": "deu", "ita": "ita", "und": "eng"}
+
+
+class OcrError(RuntimeError):
+    pass
+
+
+def is_pgs(track: Track) -> bool:
+    return track.kind == "subtitle" and (track.codec in PGS_CODECS
+                                         or bool(track.external and track.path.suffix.lower() == ".sup"))
+
+
+# ---------------------------------------------------------------- Tesseract
+
+def _library():
+    for name in ("libtesseract.so.5.5", "libtesseract.so.5", "libtesseract.so", ctypes.util.find_library("tesseract")):
+        if not name:
+            continue
+        try:
+            return ctypes.CDLL(name)
+        except OSError:
+            continue
+    return None
+
+
+def find_tessdata(lang: str) -> Path | None:
+    for d in (data_dir() / "tessdata", Path("/app/share/tessdata"), Path("/usr/share/tesseract/tessdata"),
+              Path("/usr/share/tessdata"), Path("/usr/share/tesseract-ocr/5/tessdata")):
+        if (d / f"{lang}.traineddata").is_file():
+            return d
+    return None
+
+
+def available(language: str) -> bool:
+    lang = TESS_LANG.get(language)
+    return bool(lang and find_tessdata(lang) and _library())
+
+
+class Tesseract:
+    def __init__(self, language: str):
+        lang = TESS_LANG.get(language)
+        folder = find_tessdata(lang) if lang else None
+        lib = _library()
+        if lib is None:
+            raise OcrError("falta a biblioteca do Tesseract (no Fedora: sudo dnf install tesseract)")
+        if folder is None:
+            raise OcrError(f"faltam os dados do Tesseract para o idioma “{language}”"
+                           + (f" (no Fedora: sudo dnf install tesseract-langpack-{lang})" if lang else ""))
+        lib.TessBaseAPICreate.restype = ctypes.c_void_p
+        lib.TessBaseAPIInit3.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+        lib.TessBaseAPISetPageSegMode.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.TessBaseAPISetVariable.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+        lib.TessBaseAPISetImage.argtypes = [ctypes.c_void_p, ctypes.c_char_p] + [ctypes.c_int] * 4
+        lib.TessBaseAPISetSourceResolution.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.TessBaseAPIGetUTF8Text.argtypes = [ctypes.c_void_p]
+        lib.TessBaseAPIGetUTF8Text.restype = ctypes.c_void_p
+        lib.TessDeleteText.argtypes = [ctypes.c_void_p]
+        lib.TessBaseAPIEnd.argtypes = [ctypes.c_void_p]
+        lib.TessBaseAPIDelete.argtypes = [ctypes.c_void_p]
+        self.lib, self.api = lib, lib.TessBaseAPICreate()
+        if lib.TessBaseAPIInit3(self.api, str(folder).encode(), lang.encode()) != 0:
+            lib.TessBaseAPIDelete(self.api)
+            raise OcrError("o Tesseract não abriu os dados do idioma")
+        lib.TessBaseAPISetVariable(self.api, b"debug_file", b"/dev/null")
+        lib.TessBaseAPISetPageSegMode(self.api, 6)        # um bloco de texto
+
+    def read(self, gray: np.ndarray) -> str:
+        h, w = gray.shape
+        self.lib.TessBaseAPISetImage(self.api, gray.astype(np.uint8).tobytes(), w, h, 1, w)
+        self.lib.TessBaseAPISetSourceResolution(self.api, 150)
+        p = self.lib.TessBaseAPIGetUTF8Text(self.api)
+        if not p:
+            return ""
+        text = ctypes.string_at(p).decode("utf-8", "replace")
+        self.lib.TessDeleteText(p)
+        return text
+
+    def close(self):
+        if self.api:
+            self.lib.TessBaseAPIEnd(self.api)
+            self.lib.TessBaseAPIDelete(self.api)
+            self.api = None
+
+
+# ---------------------------------------------------------------- PGS (.sup)
+
+@dataclass
+class Picture:
+    start: float
+    end: float
+    parts: list[tuple[int, int, int, int, bytes]] = field(default_factory=list)   # x, y, larg., alt., RLE
+    palette: dict[int, tuple[int, int]] = field(default_factory=dict)             # cor → (brilho, opacidade)
+
+
+def read_sup(data: bytes) -> list[Picture]:
+    """Imagens com início e fim. Uma composição vazia (ou a seguinte) encerra a anterior."""
+    out: list[Picture] = []
+    objects: dict[int, tuple[int, int, bytes]] = {}
+    palettes: dict[int, dict[int, tuple[int, int]]] = {}
+    comp: list[tuple[int, int, int]] = []
+    pal_id = 0
+    pts = 0.0
+    pos = 0
+    current: Picture | None = None
+    while pos + 13 <= len(data):
+        if data[pos:pos + 2] != b"PG":
+            raise OcrError("a legenda de imagem está em um formato que não sei ler")
+        stamp, kind, size = struct.unpack(">I4xBH", data[pos + 2:pos + 13])
+        body = data[pos + 13:pos + 13 + size]
+        pos += 13 + size
+        if kind == 0x16 and len(body) >= 11:              # composição: o que aparece na tela
+            pts, state, pal_id, n = stamp / 90000, body[7], body[9], body[10]
+            if state == 0x80:                             # começo de época: esquece os objetos
+                objects.clear()
+                palettes.clear()
+            comp, q = [], 11
+            for _ in range(n):
+                if q + 8 > len(body):
+                    break
+                oid, _win, flags, x, y = struct.unpack(">HBBHH", body[q:q + 8])
+                q += 16 if flags & 0x80 else 8
+                comp.append((oid, x, y))
+        elif kind == 0x14 and len(body) >= 2:             # paleta
+            pal = palettes.setdefault(body[0], {})
+            for i in range(2, len(body) - 4, 5):
+                pal[body[i]] = (body[i + 1], body[i + 4])
+        elif kind == 0x15 and len(body) >= 4:             # objeto (imagem), às vezes em pedaços
+            oid, seq = struct.unpack(">H", body[:2])[0], body[3]
+            if seq & 0x80 and len(body) >= 11:
+                w, h = struct.unpack(">HH", body[7:11])
+                objects[oid] = (w, h, body[11:])
+            elif oid in objects:
+                w, h, old = objects[oid]
+                objects[oid] = (w, h, old + body[4:])
+        elif kind == 0x80:                                # fim da composição
+            parts = [(x, y, *objects[o]) for o, x, y in comp if o in objects]
+            if current is not None:
+                if parts and parts == current.parts:      # repetição (retomada): a mesma imagem continua
+                    continue
+                current.end = pts
+                if current.end > current.start:
+                    out.append(current)
+            current = Picture(pts, pts, parts, dict(palettes.get(pal_id, {}))) if parts else None
+    if current is not None:
+        current.end = current.start + 3
+        out.append(current)
+    return out
+
+
+def _decode(w: int, h: int, rle: bytes) -> np.ndarray:
+    img = np.zeros((h, w), dtype=np.uint8)
+    x = y = i = 0
+    n = len(rle)
+    while i < n and y < h:
+        c = rle[i]
+        i += 1
+        if c:
+            run = 1
+        else:
+            if i >= n:
+                break
+            f = rle[i]
+            i += 1
+            if f == 0:                                    # fim da linha
+                x, y = 0, y + 1
+                continue
+            run = f & 0x3F
+            if f & 0x40:
+                if i >= n:
+                    break
+                run = run << 8 | rle[i]
+                i += 1
+            if f & 0x80:
+                if i >= n:
+                    break
+                c = rle[i]
+                i += 1
+        if c:
+            img[y, x:x + run] = c
+        x += run
+    return img
+
+
+def render(pic: Picture) -> np.ndarray | None:
+    """Texto preto em fundo branco (o que o Tesseract lê melhor): só o miolo claro das letras."""
+    x0, y0 = min(p[0] for p in pic.parts), min(p[1] for p in pic.parts)
+    x1, y1 = max(p[0] + p[2] for p in pic.parts), max(p[1] + p[3] for p in pic.parts)
+    if not (0 < x1 - x0 <= 4096 and 0 < y1 - y0 <= 2304):
+        return None
+    ink = np.zeros(256, dtype=np.float32)
+    top = max((lum for lum, alpha in pic.palette.values() if alpha > 128), default=0)
+    for c, (lum, alpha) in pic.palette.items():
+        ink[c] = min(1.0, lum / max(top, 1)) * alpha / 255   # contorno preto e fundo transparente → 0
+    page = np.zeros((y1 - y0 + 40, x1 - x0 + 40), dtype=np.float32)
+    for x, y, w, h, rle in pic.parts:
+        view = page[y - y0 + 20:y - y0 + 20 + h, x - x0 + 20:x - x0 + 20 + w]
+        np.maximum(view, ink[_decode(w, h, rle)], out=view)
+    return (255 * (1 - page)).astype(np.uint8)
+
+
+def pgs_pictures(info: MediaInfo, track: Track, ffmpeg: str = "ffmpeg") -> list[Picture]:
+    if not is_pgs(track):
+        raise OcrError("só sei ler legenda de imagem do tipo PGS (Blu-ray)")
+    if track.external:
+        return read_sup(track.path.read_bytes())
+    with tempfile.TemporaryDirectory(prefix="apposoflix-pgs-") as d:
+        dst = Path(d) / "faixa.sup"
+        r = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", str(info.path), "-map", f"0:{track.stream}",
+                            "-c", "copy", "-f", "sup", str(dst)], capture_output=True, text=True, timeout=900)
+        if r.returncode != 0:
+            raise OcrError(r.stderr.strip()[-200:] or "não deu para ler a legenda de imagem")
+        return read_sup(dst.read_bytes())
+
+
+# ---------------------------------------------------------------- texto
+
+def tidy(text: str, english: bool = True) -> str:
+    """Trocas típicas do OCR: "|" no lugar de "I", aspas, notas musicais lidas como letras."""
+    lines = []
+    for line in text.replace("\r", "").split("\n"):
+        line = re.sub(r"\s+", " ", line).strip()
+        if not re.search(r"\w", line.replace("|", "I")):
+            continue
+        line = line.replace("|", "I").replace("‘", "'").replace("’", "'").replace("“", '"').replace("”", '"')
+        line = re.sub(r"^[—–_~]+\s*", "- ", line)
+        if english:
+            line = re.sub(r"\bl(?='(?:m|ll|ve|d)\b)", "I", line)
+            line = re.sub(r"(?<![\w'])l(?![\w'])", "I", line)
+            # o "i" inicial das letras sem serifa vira "I" no meio da frase ("What Is this?")
+            line = re.sub(r"(?<=[a-z,] )(Is|If|In|It|Into|Its|Sir)\b", lambda m: m.group(1).lower(), line)
+            line = re.sub(r"^\.\. ?(?=\w)", "...", line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def ocr_track(info: MediaInfo, track: Track, progress=None, should_stop=lambda: False, limit: int = 0) -> list[Cue]:
+    """Falas (tempo + texto) de uma legenda de imagem."""
+    tess = Tesseract(track.language)
+    try:
+        pics = pgs_pictures(info, track)
+        out: list[Cue] = []
+        for i, pic in enumerate(pics):
+            if limit and len(out) >= limit:
+                break
+            if should_stop():
+                raise OcrError("cancelado")
+            page = render(pic)
+            text = tidy(tess.read(page), track.language in ("eng", "und")) if page is not None else ""
+            if text:
+                if out and out[-1].text == text and pic.start - out[-1].end < 0.1:
+                    out[-1].end = pic.end
+                else:
+                    out.append(Cue(pic.start, pic.end, text))
+            if progress and i % 10 == 0:
+                progress(i / max(len(pics), 1))
+    finally:
+        tess.close()
+    if not out:
+        raise OcrError("não reconheci texto nessa legenda de imagem")
+    return out
