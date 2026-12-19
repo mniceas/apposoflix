@@ -2,6 +2,7 @@
 (menos a conta do OpenSubtitles, gravada quando "Conectar" dá certo)."""
 from __future__ import annotations
 
+import html
 import json
 import os
 import shutil
@@ -13,7 +14,7 @@ from PySide6.QtGui import QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QPushButton, QRadioButton, QScrollArea, QStackedWidget, QTableWidget,
+    QListWidget, QListWidgetItem, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QStackedWidget, QTableWidget,
     QMessageBox, QProgressBar, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -21,6 +22,7 @@ from . import config, logbook, storage
 from .config import CONSUMERS_URL, SESSION, online_config, quota_text, remember_quota, tmdb_key, translate_config
 from .models import installer
 from .naming import flag
+from .shelves import TYPES, Shelf, find, suggest
 from .plan import language_name
 
 GREEN, RED, GREY = "#27ae60", "#da4453", "#8a8f94"
@@ -55,10 +57,10 @@ def check_local(settings_values: dict) -> dict[str, tuple[str, str]]:
     """O que dá para conferir sem internet. {linha: (estado, texto)}"""
     from .ocr import available
     from .transcribe import MODEL_SIZE, find_model, find_whisper
-    from .translate import model_sizes
+    from .translate import model_sizes, usable_model
     out = {}
     models = model_sizes()
-    want = settings_values["model"]
+    want = usable_model(settings_values["model"], models or {})
     out["_models"] = models
     if models is None:
         out["ollama"] = ("erro", "não está respondendo. No Konsole: sudo systemctl enable --now ollama")
@@ -168,6 +170,118 @@ class LanguageList(QWidget):
         if self.list.count() > 1 and self.list.currentRow() >= 0:      # sempre sobra o principal
             self.list.takeItem(self.list.currentRow())
             self._number()
+
+
+class ShelfList(QWidget):
+    """As bibliotecas do Jellyfin: pasta + o que vai para ela. Procura e sugere; nada entra sem a pessoa pedir."""
+
+    def __init__(self, items: list[Shelf]):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.rows: list[tuple[Path, QComboBox, QWidget]] = []
+        self.box = QVBoxLayout()
+        self.box.setSpacing(6)
+        lay.addLayout(self.box)
+        self.empty = note("Nenhuma biblioteca ainda.")
+        lay.addWidget(self.empty)
+        self.tip = QWidget()
+        t = QHBoxLayout(self.tip)
+        t.setContentsMargins(0, 0, 0, 0)
+        self.tip_text = QLabel()
+        self.tip_text.setWordWrap(True)
+        use = QPushButton(QIcon.fromTheme("dialog-ok-apply"), "Usar estas")
+        use.clicked.connect(self._use_suggestion)
+        t.addWidget(self.tip_text, 1)
+        t.addWidget(use)
+        self.tip.hide()
+        lay.addWidget(self.tip)
+        row = QHBoxLayout()
+        for icon, text, tip, fn in (
+                ("edit-find", "Procurar na pasta dos vídeos…", "Escolha a pasta onde ficam as bibliotecas (ex.: o disco do "
+                 "Jellyfin):\no app lista as que achar e sugere o tipo. Só lê os nomes.", self._scan),
+                ("list-add", "Adicionar uma pasta…", "Uma biblioteca de cada vez", self._add)):
+            b = QPushButton(QIcon.fromTheme(icon), text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.suggestion: list[Shelf] = []
+        self.add_all(items)
+        if not items:
+            self.search = Check(suggest)          # um disco parado pode demorar a responder
+            self.search.result.connect(self._suggested)
+            self.search.start()
+
+    def shelves(self) -> list[Shelf]:
+        return [Shelf(p, combo.currentData()) for p, combo, _ in self.rows]
+
+    def add_all(self, items: list[Shelf]):
+        for s in items:
+            if any(p == s.folder for p, _, _ in self.rows):
+                continue
+            w = QWidget()
+            h = QHBoxLayout(w)
+            h.setContentsMargins(0, 0, 0, 0)
+            label = QLabel(f"<b>{html.escape(s.name)}</b><br><small>{html.escape(str(s.folder))}</small>")
+            label.setToolTip(str(s.folder))
+            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            combo = QComboBox()
+            for key, text in TYPES:
+                combo.addItem(text, key)
+            combo.setCurrentIndex(max(combo.findData(s.kind), 0))
+            combo.setToolTip("O que vai para esta biblioteca sozinho")
+            drop = QToolButton()
+            drop.setIcon(QIcon.fromTheme("list-remove"))
+            drop.setToolTip("Tirar da lista (a pasta e os vídeos continuam no disco)")
+            entry = (s.folder, combo, w)
+            drop.clicked.connect(lambda _=False, entry=entry: self._drop(entry))
+            h.addWidget(label, 1)
+            h.addWidget(combo)
+            h.addWidget(drop)
+            self.box.addWidget(w)
+            self.rows.append(entry)
+        self.empty.setVisible(not self.rows)
+
+    def _drop(self, entry):
+        self.rows.remove(entry)
+        entry[2].hide()
+        entry[2].deleteLater()
+        self.empty.setVisible(not self.rows)
+
+    def _suggested(self, found):
+        if isinstance(found, list) and found and not self.rows:
+            self._offer(found)
+
+    def _offer(self, found: list[Shelf]):
+        self.suggestion = found
+        self.tip_text.setText(f"Sugestão, em <b>{html.escape(str(found[0].folder.parent))}</b>: "
+                              + ", ".join(html.escape(s.name) for s in found) + ".")
+        self.tip.show()
+
+    def _use_suggestion(self):
+        self.add_all(self.suggestion)
+        self.tip.hide()
+
+    def _scan(self):
+        start = self.rows[0][0].parent if self.rows else self.suggestion[0].folder.parent if self.suggestion else Path.home()
+        d = QFileDialog.getExistingDirectory(self, "Pasta onde ficam os vídeos do Jellyfin", str(start))
+        if not d:
+            return
+        have = {p for p, _, _ in self.rows}
+        found = find(Path(d))
+        new = [s for s in found if s.folder not in have]
+        if new:
+            self._offer(new)
+        else:
+            QMessageBox.information(self, "ApposoFlix", "As bibliotecas dessa pasta já estão na lista." if found else
+                                    "Não achei pastas com séries ou filmes aí dentro. Use “Adicionar uma pasta…”.")
+
+    def _add(self):
+        d = QFileDialog.getExistingDirectory(self, "Pasta da biblioteca", str(self.rows[0][0].parent if self.rows else Path.home()))
+        if d:
+            self.add_all([Shelf(Path(d), next((s.kind for s in find(Path(d)) if s.folder == Path(d)), "manual"))])
 
 
 class FolderField(QWidget):
@@ -318,17 +432,19 @@ class SettingsDialog(QDialog):
         else:
             self.set_status("tmdb", "falta", "chave ainda não conferida")
 
-    def check(self, online: bool):
-        values = {"model": self.picked_model()}
+    def check(self, online: bool, only: str = ""):
+        """only: confere só essa conta ("tmdb"), sem mexer na outra."""
+        values = {"model": self.in_use}
         key, user, password, tmdb = (self.key.text().strip(), self.user.text().strip(), self.password.text(),
                                      self.tmdb.text().strip())
         logbook.hide_secret(key, user, password, tmdb)
         self._stored_accounts()
         self.check_btn.setEnabled(False)
+        self.tmdb_btn.setEnabled(False)
 
         def work():
             out = check_local(values)
-            if online and key:
+            if online and key and not only:
                 from .opensubs import OpenSubtitles
                 try:
                     client = OpenSubtitles(key)
@@ -351,7 +467,7 @@ class SettingsDialog(QDialog):
                     out["_tmdb"] = e
             return out
         if online:
-            for k, filled in (("opensubtitles", key), ("tmdb", tmdb)):
+            for k, filled in (("opensubtitles", key and not only), ("tmdb", tmdb)):
                 if filled:
                     self.set_status(k, "conferindo", "conferindo…")
         self.checking = Check(work)
@@ -360,6 +476,7 @@ class SettingsDialog(QDialog):
 
     def _checked(self, out):
         self.check_btn.setEnabled(True)
+        self.tmdb_btn.setEnabled(True)
         if isinstance(out, Exception):
             return
         self._stored_accounts()
@@ -376,9 +493,11 @@ class SettingsDialog(QDialog):
         if isinstance(r, Exception):
             self.settings.setValue("tmdb/conferido", "")
             self.set_status("tmdb", "erro", str(r))
+            self._show_tmdb(str(r))
         elif r is not None:
             self.settings.setValue("tmdb/chave", r)
             self.settings.setValue("tmdb/conferido", datetime.now().strftime("%d/%m %H:%M"))
+            self._show_tmdb()
             self._stored_accounts()
 
     # ---------------------------------------------------------------- geral
@@ -502,13 +621,12 @@ class SettingsDialog(QDialog):
             w = FolderField(str(s.value(f"pastas/{key}", "") or ""), placeholder, label.rstrip(":"))
             self.folders[key] = w
             form.addRow(label, w)
-        box = QGroupBox("Biblioteca do Jellyfin")
+        box = QGroupBox("Bibliotecas do Jellyfin")
         v = QVBoxLayout(box)
-        v.addWidget(note("Com “Jellyfin, em outra pasta…”, cada vídeo vai sozinho para a biblioteca certa."))
-        f = QFormLayout()
-        field(f, "series", "Séries:", "ex.: /mnt/JELLY/Séries")
-        field(f, "filmes", "Filmes:", "ex.: /mnt/JELLY/Filmes")
-        v.addLayout(f)
+        v.addWidget(note("Com “Jellyfin, em outra pasta…”, cada vídeo vai para a biblioteca onde a obra já está ou, se é nova, para "
+                         "a do tipo dela. Anime e dorama são reconhecidos pelo TMDB."))
+        self.shelves = ShelfList(config.libraries(s))
+        v.addWidget(self.shelves)
         lay.addWidget(box)
         box = QGroupBox("Outras pastas")
         f = QFormLayout(box)
@@ -637,21 +755,56 @@ class SettingsDialog(QDialog):
         from .tmdb import NOTICE
         box = QGroupBox("TMDB (pôster e informações, o mesmo que o Jellyfin usa)")
         v = QVBoxLayout(box)
+        self._tmdb_intro = QWidget()
+        outer_tmdb, v = v, QVBoxLayout(self._tmdb_intro)
+        v.setContentsMargins(0, 0, 0, 0)
         v.addWidget(note("Mostra pôster, sinopse e nome dos episódios, e acerta os nomes das pastas para o Jellyfin. Chave "
                          "grátis em <a href='https://www.themoviedb.org/settings/api'>themoviedb.org/settings/api</a> "
                          "(serve a “Chave da API” ou o “Token de leitura”).", links=True))
-        row = QHBoxLayout()
         self.tmdb = QLineEdit(tmdb_key(s))
         self.tmdb.setPlaceholderText("cole aqui a chave ou o token do TMDB")
         self.tmdb.setEchoMode(QLineEdit.PasswordEchoOnEdit)
-        test = QPushButton(QIcon.fromTheme("network-connect"), "Conferir")
-        test.setToolTip("Confere as contas e mostra o resultado em Status")
-        test.clicked.connect(lambda: (self.go("status"), self.check(online=True)))
-        row.addWidget(self.tmdb, 1)
-        row.addWidget(test)
-        v.addLayout(row)
-        v.addWidget(note(f"<small>{NOTICE}</small>"))
+        f = QFormLayout()
+        f.addRow("Chave da API:", self.tmdb)
+        v.addLayout(f)
+        outer_tmdb.addWidget(self._tmdb_intro)
+        self.tmdb_status = QLabel()
+        self.tmdb_status.setWordWrap(True)
+        outer_tmdb.addWidget(self.tmdb_status)
+        row = QHBoxLayout()
+        self.tmdb_btn = QPushButton(QIcon.fromTheme("network-connect"), "Conectar")
+        self.tmdb_btn.setToolTip("Confere a chave agora")
+        self.tmdb_btn.clicked.connect(self._test_tmdb)
+        self.tmdb_change = QPushButton("Trocar chave…")
+        self.tmdb_change.clicked.connect(lambda: self._show_tmdb_fields(True))
+        row.addWidget(self.tmdb_btn)
+        row.addWidget(self.tmdb_change)
+        row.addStretch()
+        outer_tmdb.addLayout(row)
+        outer_tmdb.addWidget(note(f"<small>{NOTICE}</small>"))
         lay.addWidget(box)
+        self._show_tmdb()
+
+    def _show_tmdb_fields(self, on: bool):
+        self._tmdb_intro.setVisible(on)
+        self.tmdb_change.setVisible(not on)
+        self.tmdb_btn.setText("Conectar" if on else "Conferir de novo")
+
+    def _show_tmdb(self, error: str = ""):
+        key, when = self.tmdb.text().strip(), str(self.settings.value("tmdb/conferido", "") or "")
+        ok = bool(key and when and key == tmdb_key(self.settings) and not error)
+        self.tmdb_status.setText(
+            f"<b><span style='color:{RED}'>✘</span> Não conectou:</b> {html.escape(error)}" if error else
+            f"<b><span style='color:{GREEN}'>✔</span> Conectado</b><br>Chave válida · conferida {when}" if ok else
+            "Ainda não conferido. Clique em Conectar." if key else "Não conectado. Cole a chave e clique em Conectar.")
+        self._show_tmdb_fields(not ok)
+
+    def _test_tmdb(self):
+        if not self.tmdb.text().strip():
+            self._show_tmdb()
+            return
+        self.tmdb_status.setText("Conferindo…")
+        self.check(online=True, only="tmdb")
 
     def _show_fields(self, on: bool):
         self._fields.setVisible(on)
@@ -708,8 +861,11 @@ class SettingsDialog(QDialog):
     def _page_traducao(self, lay):
         from .transcribe import MODEL_SIZE
         self.cfg_t = translate_config(self.settings)
+        self.in_use = self.cfg_t["model"]        # só muda em “Usar este”: clicar na linha é só para ver, instalar ou remover
+        self.models: dict[str, int] | None = None
         box = QGroupBox("Modelo de tradução (Ollama, no seu computador)")
         v = QVBoxLayout(box)
+        v.addWidget(note("Basta o recomendado, o mais leve e mais rápido. Nenhum modelo é instalado sem você pedir."))
         self.model_table = QTableWidget(0, 4)
         self.model_table.setHorizontalHeaderLabels(["Modelo", "Tamanho", "Instalado", "Para que serve"])
         self.model_table.verticalHeader().hide()
@@ -721,12 +877,16 @@ class SettingsDialog(QDialog):
             h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         h.setSectionResizeMode(3, QHeaderView.Stretch)
         self.model_table.setWordWrap(True)
-        self.model_table.setMinimumHeight(190)
+        self.model_table.setFixedHeight(140)
         self.model_table.currentCellChanged.connect(lambda *_: self._model_hint())
         v.addWidget(self.model_table)
         row = QHBoxLayout()
         self.model_hint = QLabel()
         self.model_hint.setWordWrap(True)
+        self.use_btn = QPushButton(QIcon.fromTheme("dialog-ok-apply"), "Usar este")
+        self.use_btn.setToolTip("Traduzir com o modelo selecionado")
+        self.use_btn.clicked.connect(self._use_model)
+        row.addWidget(self.use_btn)
         self.install_btn = QPushButton(QIcon.fromTheme("download"), "Instalar")
         self.install_btn.clicked.connect(self._install)
         self.remove_btn = QPushButton(QIcon.fromTheme("edit-delete"), "Remover…")
@@ -734,7 +894,7 @@ class SettingsDialog(QDialog):
         self.stop_install = QPushButton(QIcon.fromTheme("process-stop"), "Parar")
         self.stop_install.setToolTip("Instalar de novo continua de onde parou")
         self.stop_install.clicked.connect(lambda: (installer().stop(), self.stop_install.setEnabled(False)))
-        row.addWidget(self.model_hint, 1)
+        row.insertWidget(0, self.model_hint, 1)
         for b in (self.install_btn, self.remove_btn, self.stop_install):
             row.addWidget(b)
         v.addLayout(row)
@@ -751,7 +911,11 @@ class SettingsDialog(QDialog):
         self.tr_review = QComboBox()
         self.tr_review.setToolTip("Segunda passada que relê a tradução com o contexto e corrige gênero, pronomes e\n"
                                   "nomes. No teste com modelos que cabem em 8 GB mudou pouco e demorou bem mais.")
-        f.addRow("Revisão:", self.tr_review)
+        self.more_models = QCheckBox("Mostrar outros modelos (maiores e mais lentos; não são necessários)")
+        self.more_models.toggled.connect(lambda: self._show_models(self.models))
+        v.addWidget(self.more_models)
+        self.review_label = QLabel("Revisão:")
+        f.addRow(self.review_label, self.tr_review)
         v.addLayout(f)
         lay.addWidget(box)
         box = QGroupBox("Transcrição do áudio (whisper.cpp)")
@@ -759,26 +923,30 @@ class SettingsDialog(QDialog):
         v.addWidget(note(f"Usa o modelo large-v3-turbo ({size_text(MODEL_SIZE)}), baixado uma vez só, na primeira "
                          "transcrição. A situação aparece em Status."))
         lay.addWidget(box)
-        self.models: dict[str, int] | None = None
         self._show_models(None)
 
     def _show_models(self, models: dict[str, int] | None):
-        from .translate import KNOWN_MODELS
-        picked = self.picked_model() if self.model_table.rowCount() else self.cfg_t["model"]
+        from .translate import KNOWN_MODELS, usable_model
+        self.in_use = usable_model(self.in_use, models or {})
+        picked = self.selected_model()
         review = self.tr_review.currentData() if self.tr_review.count() else self.cfg_t["reviewer"]
         self.models = models
         installed = models or {}
-        rows = [(n, size, what) for n, size, what in KNOWN_MODELS]
+        rows = [(n, size, what) for i, (n, size, what) in enumerate(KNOWN_MODELS)
+                if i == 0 or n in installed or n == self.in_use or self.more_models.isChecked()]
         known = {r[0] for r in rows}
         rows += [(n, size, "Outro modelo do seu Ollama (não testado aqui)") for n, size in sorted(installed.items())
                  if n not in known]
+        if self.in_use not in {r[0] for r in rows}:
+            rows.append((self.in_use, 0, "Escolhido antes; não está instalado"))
         if picked not in {r[0] for r in rows}:
-            rows.append((picked, 0, "Escolhido antes; não está instalado"))
+            picked = self.in_use
         blocked = self.model_table.blockSignals(True)
         self.model_table.setRowCount(len(rows))
         for r, (name, size, what) in enumerate(rows):
             has = name in installed
-            state = "não sei" if models is None else "✔ sim" if has else "não"
+            yes = "em uso" if name == self.in_use else "sim"
+            state = "não sei" if models is None else f"✔ {yes}" if has else "não"
             for c, text in enumerate((name + ("  ★ recomendado" if r == 0 else ""),
                                       size_text(installed.get(name) or size) if installed.get(name) or size else "?",
                                       state, what)):
@@ -787,7 +955,7 @@ class SettingsDialog(QDialog):
                 self.model_table.setItem(r, c, item)
             if has:                                  # etiqueta por cima: continua verde na linha escolhida
                 self.model_table.item(r, 2).setForeground(Qt.transparent)
-                self.model_table.setCellWidget(r, 2, QLabel(f"<span style='color:{GREEN}'>&nbsp;<b>✔</b> sim</span>"))
+                self.model_table.setCellWidget(r, 2, QLabel(f"<span style='color:{GREEN}'>&nbsp;<b>✔</b> {yes}</span>"))
             else:
                 self.model_table.removeCellWidget(r, 2)
             if name == picked:
@@ -796,18 +964,29 @@ class SettingsDialog(QDialog):
         self.model_table.resizeRowsToContents()
         self.tr_review.clear()
         self.tr_review.addItem("Não revisar", "")
-        for name in dict.fromkeys([*installed, *([review] if review else [])]):
+        # a revisão precisa de um modelo que converse; os translategemma só traduzem
+        for name in dict.fromkeys([n for n in installed if not n.startswith("translategemma")]
+                                  + ([review] if review and (models is None or review in installed) else [])):
             self.tr_review.addItem(f"Revisar com {name} (mais lento)", name)
         self.tr_review.setCurrentIndex(max(self.tr_review.findData(review or ""), 0))
+        for w in (self.review_label, self.tr_review):
+            w.setVisible(self.tr_review.count() > 1)
         self._model_hint()
 
-    def picked_model(self) -> str:
+    def selected_model(self) -> str:
+        """A linha clicada na tabela (não é o modelo em uso)."""
         item = self.model_table.item(self.model_table.currentRow(), 0)
-        return item.data(Qt.UserRole) if item is not None else self.cfg_t["model"]
+        return item.data(Qt.UserRole) if item is not None else self.in_use
+
+    def _use_model(self):
+        self.in_use = self.selected_model()
+        self._show_models(self.models)
+        self.check(online=False)
 
     def _model_hint(self):
-        name, job = self.picked_model(), installer().job
+        name, job = self.selected_model(), installer().job
         missing = self.models is not None and name not in self.models
+        self.use_btn.setVisible(self.models is not None and not missing and job is None and name != self.in_use)
         self.install_btn.setVisible(missing and job is None)
         self.remove_btn.setVisible(self.models is not None and not missing and job is None)
         self.stop_install.setVisible(job is not None and not job.remove)
@@ -818,17 +997,17 @@ class SettingsDialog(QDialog):
             self.model_hint.setText(f"Removendo {job.name}…" if job.remove else
                                     f"Instalando <b>{job.name}</b>. Pode fechar esta janela: continua em segundo plano.")
             return
-        self.model_hint.setText(f"Em uso: <b>{name}</b>. " + (
+        self.model_hint.setText(f"Em uso: <b>{self.in_use}</b>. " + (
             "O Ollama não respondeu: não dá para saber o que está instalado." if self.models is None else
-            "Falta instalar." if missing else ""))
+            "Falta instalar." if self.in_use not in self.models else ""))
 
     def _install(self):
         self.model_error.hide()
-        installer().start(self.picked_model())
+        installer().start(self.selected_model())
         self._model_hint()
 
     def _remove_model(self):
-        name = self.picked_model()
+        name = self.selected_model()
         if getattr(self.parent(), "ai_busy", lambda: False)():
             QMessageBox.information(self, self.windowTitle(), "Espere a tradução terminar para remover um modelo.")
             return
@@ -910,6 +1089,7 @@ class SettingsDialog(QDialog):
         s.setValue("avisos/fim", self.notify.currentData())
         s.setValue("avisos/ocupado", self.busy_check.isChecked())
         s.setValue("idiomas/metadados", self.meta.currentData())
+        config.save_libraries(s, self.shelves.shelves())
         for key, w in self.folders.items():
             s.setValue(f"pastas/{key}", w.text())
         s.setValue("padrao/usar", self.always.isChecked())
@@ -928,7 +1108,7 @@ class SettingsDialog(QDialog):
         s.setValue("opensubtitles/usuario", self.user.text().strip())
         SESSION["password"] = self.password.text()
         s.setValue("opensubtitles/senha", self.password.text() if self.remember.isChecked() else "")
-        s.setValue("traducao/modelo", self.picked_model())
+        s.setValue("traducao/modelo", self.in_use)
         s.setValue("traducao/revisao", self.tr_review.currentData() or "")
         for name, _, _, default in config.SHORTCUTS:
             text = self.keys[name].keySequence().toString()

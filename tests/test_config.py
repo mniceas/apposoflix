@@ -9,6 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from apposoflix import config, naming  # noqa: E402
 from apposoflix.plan import Track, prefer_audio  # noqa: E402
+from apposoflix.shelves import Shelf  # noqa: E402
 
 
 class ConfigTest(unittest.TestCase):
@@ -89,44 +90,70 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("principal", d.langs.list.item(0).text())
         d.meta.setCurrentIndex(d.meta.findData("en-US"))
         d.audio.setCurrentIndex(d.audio.findData("jpn"))
-        d.folders["series"].edit.setText("/j/Séries")
+        d.shelves.add_all([Shelf(Path("/j/Séries"), "serie")])
         d.folders["legendas"].edit.setText("/j/leg")
-        d.model_table.selectRow(1)
         d.keys["traduzir"].setKeySequence("Ctrl+Alt+T")
         d.keys["buscar_legendas"].clear()
         d.save()
         self.assertEqual(config.subtitle_languages(self.s), ["spa", "pt-br", "eng"])
         self.assertEqual(config.metadata_language(self.s), "en-US")
         self.assertEqual(config.audio_language(self.s), "jpn")
-        self.assertEqual(config.library_dir(self.s, "serie"), Path("/j/Séries"))
-        self.assertIsNone(config.library_dir(self.s, "filme"))
+        self.assertEqual(config.libraries(self.s), [Shelf(Path("/j/Séries"), "serie")])
         self.assertEqual(config.subtitles_dir(self.s, "baixadas"), Path("/j/leg/baixadas"))
-        self.assertEqual(config.translate_config(self.s)["model"], "translategemma:12b")
         self.assertEqual(config.shortcut(self.s, "traduzir"), "Ctrl+Alt+T")
         self.assertEqual(config.shortcut(self.s, "buscar_legendas"), "")     # sem atalho de propósito
         self.assertEqual(config.shortcut(self.s, "nova_aba"), "Ctrl+T")
         self.assertEqual(os.stat(self.s.fileName()).st_mode & 0o777, 0o600)
         again = self.dialog()
         self.assertEqual(again.langs.languages(), ["spa", "pt-br", "eng"])
-        self.assertEqual(again.picked_model(), "translategemma:12b")
+        self.assertEqual([s.folder for s in again.shelves.shelves()], [Path("/j/Séries")])
 
     def test_modelos_recomendado_tamanho_e_instalado(self):
         d = self.dialog("traducao")
         t = d.model_table
-        rows = {t.item(r, 0).text(): (t.item(r, 1).text(), t.item(r, 2).text()) for r in range(t.rowCount())}
-        self.assertEqual(rows["translategemma:4b  ★ recomendado"], ("3,3 GB", "✔ sim"))
-        self.assertEqual(rows["translategemma:12b"], ("8,1 GB", "não"))
-        self.assertEqual(rows["outro:7b"], ("4,0 GB", "✔ sim"))
-        self.assertEqual(d.marks["modelo"].text(), "✔")
+
+        def rows():
+            return {t.item(r, 0).text(): (t.item(r, 1).text(), t.item(r, 2).text()) for r in range(t.rowCount())}
+        self.assertEqual(rows(), {"translategemma:4b  ★ recomendado": ("3,3 GB", "✔ em uso"), "outro:7b": ("4,0 GB", "✔ sim")})
+        d.more_models.setChecked(True)                                       # os pesados só aparecem se pedir
+        self.assertEqual(rows()["translategemma:12b"], ("8,1 GB", "não"))
         t.selectRow(1)
         self.assertFalse(d.install_btn.isHidden())
+        self.assertTrue(d.use_btn.isHidden())
         self.assertTrue(d.remove_btn.isHidden())
-        self.assertIn("Falta instalar", d.model_hint.text())
-        self.models = None                                                   # Ollama parado
+
+    def test_clicar_num_modelo_nao_o_escolhe(self):
+        """Olhar ou remover o qwen fazia o app cobrar o qwen no Status."""
+        self.models["qwen3:8b"] = 5
+        d = self.dialog("traducao")
+        row = next(r for r in range(d.model_table.rowCount()) if "qwen" in d.model_table.item(r, 0).text())
+        d.model_table.selectRow(row)
+        del self.models["qwen3:8b"]                                          # removido
         d.check(online=False)
         self.wait(d.check_btn.isEnabled)
-        self.assertEqual(d.marks["ollama"].text(), "✘")
-        self.assertEqual(d.picked_model(), "translategemma:12b")             # não perde a escolha
+        self.assertEqual((d.in_use, d.marks["modelo"].text()), ("translategemma:4b", "✔"))
+        self.assertIn("translategemma:4b", d.texts["modelo"].text())
+        d.model_table.selectRow(1)
+        d.use_btn.click()
+        self.wait(d.check_btn.isEnabled)
+        d.save()
+        self.assertEqual(config.translate_config(self.s)["model"], "outro:7b")
+
+    def test_modelo_escolhido_sumiu_usa_o_leve(self):
+        self.s.setValue("traducao/modelo", "qwen3:8b")
+        self.s.setValue("traducao/revisao", "qwen3:8b")
+        d = self.dialog("traducao")
+        self.assertEqual((d.in_use, d.marks["modelo"].text()), ("translategemma:4b", "✔"))
+        ws = self.A.Workspace(self.s)
+        self.addCleanup(ws.deleteLater)
+        self.assertTrue(ws._translation_ready())
+        self.assertEqual(config.translate_config(self.s), {"model": "translategemma:4b", "reviewer": ""})
+
+    def test_ollama_parado_nao_perde_a_escolha(self):
+        self.s.setValue("traducao/modelo", "outro:7b")
+        self.models = None
+        d = self.dialog("traducao")
+        self.assertEqual((d.in_use, d.marks["ollama"].text()), ("outro:7b", "✘"))
 
     def test_status_das_contas(self):
         from apposoflix.tmdb import TMDB, TMDBError
@@ -138,14 +165,19 @@ class ConfigTest(unittest.TestCase):
             self.wait(d.check_btn.isEnabled)
         self.assertEqual(d.marks["tmdb"].text(), "✔")
         self.assertIn("chave válida", d.texts["tmdb"].text())
+        self.assertIn("Conectado", d.tmdb_status.text())                     # igual ao OpenSubtitles, na própria seção
+        self.assertTrue(d.tmdb.parentWidget().isHidden())
+        self.assertFalse(d.tmdb_change.isHidden())
 
         def refuse(self):
             raise TMDBError("O TMDB recusou a chave")
         with mock.patch.object(TMDB, "check_key", refuse):
-            d.check(online=True)
+            d.tmdb_btn.click()
             self.wait(d.check_btn.isEnabled)
         self.assertEqual(d.marks["tmdb"].text(), "✘")
         self.assertEqual(self.s.value("tmdb/conferido"), "")
+        self.assertIn("recusou", d.tmdb_status.text())
+        self.assertFalse(d.tmdb.parentWidget().isHidden())
 
     def test_atalho_repetido_nao_grava(self):
         d = self.dialog("atalhos")

@@ -63,11 +63,12 @@ prontos para o Jellyfin, sem recomprimir o áudio.
   fim do registro. Nomes de vídeos e pastas, chaves e senhas são trocados antes de gravar; nada é enviado sem você.
 - **Sincronia sozinha**: as legendas que entram nos vídeos são conferidas em segundo plano e acertadas só quando há
   certeza (1 a 3 segundos por vídeo). Dá para desligar.
+- **As suas bibliotecas do Jellyfin** (Séries, Filmes, Animes, Doramas…): o app acha as pastas, sugere o tipo de cada uma e
+  manda cada vídeo para onde a obra já está ou para a biblioteca do tipo dela.
 - **Respeita o seu jogo**: antes de traduzir, transcrever ou comprimir, o app vê se a placa de vídeo (AMD) ou o
   processador já está ocupado e pergunta se continua; se você esperar, começa sozinho quando liberar.
 - **Avisa quando termina**, com uma notificação do sistema.
-- **Configurações** com idioma principal das legendas, SDH opcional, áudio padrão, idioma dos metadados, bibliotecas do
-  Jellyfin separadas para séries e filmes, opções das abas novas, modelos de tradução (instalar e remover por botão), espaço usado e
+- **Configurações** com idioma principal das legendas, SDH opcional, áudio padrão, idioma dos metadados, opções das abas novas, modelos de tradução (instalar e remover por botão), espaço usado e
   **atalhos de teclado** personalizáveis. Dá para exportar e importar tudo, sem as chaves.
 - Nada é apagado: o original só vai para a **lixeira** se você marcar essa opção.
 

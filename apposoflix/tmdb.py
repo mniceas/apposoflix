@@ -48,6 +48,8 @@ class Work:
     runtime: int = 0             # minutos (filmes)
     imdb_id: str = ""
     tvdb_id: int | None = None
+    countries: list[str] = field(default_factory=list)      # "JP", "KR"… (com animation, diz se é anime ou dorama)
+    animation: bool = False
 
     @property
     def url(self) -> str:
@@ -211,7 +213,9 @@ class TMDB:
             rating=float(d.get("vote_average") or 0), votes=int(d.get("vote_count") or 0),
             genres=[g.get("name", "") for g in d.get("genres") or [] if g.get("name")],
             seasons=int(d.get("number_of_seasons") or 0), runtime=int(d.get("runtime") or 0),
-            imdb_id=ext.get("imdb_id") or d.get("imdb_id") or "", tvdb_id=ext.get("tvdb_id"))
+            imdb_id=ext.get("imdb_id") or d.get("imdb_id") or "", tvdb_id=ext.get("tvdb_id"),
+            countries=list(d.get("origin_country") or [c.get("iso_3166_1") for c in d.get("production_countries") or []]),
+            animation=any(g.get("id") == 16 for g in d.get("genres") or []) or 16 in (d.get("genre_ids") or []))
 
 
 def best_match(results: list[Work], title: str, year: int | None) -> Work | None:

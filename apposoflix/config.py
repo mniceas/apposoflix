@@ -1,11 +1,13 @@
 """Preferências guardadas (QSettings): idiomas, pastas, padrões das abas, contas, modelos e atalhos. Sem janelas."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QStandardPaths
 
 from . import logbook, naming
+from .shelves import TYPES, Shelf
 
 # ------------------------------------------------------------------ idiomas
 
@@ -115,10 +117,24 @@ def subtitles_dir(settings: QSettings, kind: str) -> Path:
     return Path(chosen) / kind if chosen else cache_dir() / f"legendas-{kind}"
 
 
-def library_dir(settings: QSettings, kind: str) -> Path | None:
-    """Biblioteca do Jellyfin para "serie" ou "filme"."""
-    chosen = str(settings.value("pastas/series" if kind == "serie" else "pastas/filmes", "") or "").strip()
-    return Path(chosen) if chosen else None
+def libraries(settings: QSettings) -> list[Shelf]:
+    """Bibliotecas do Jellyfin, na ordem em que a pessoa pôs."""
+    raw = str(settings.value("pastas/bibliotecas", "") or "")
+    if not raw:                                        # primeiras montagens da 0.6: só séries e filmes
+        old = ((k, str(settings.value(f"pastas/{name}", "") or "").strip()) for k, name in (("serie", "series"), ("filme", "filmes")))
+        return [Shelf(Path(d), k) for k, d in old if d]
+    try:
+        known = {k for k, _ in TYPES}
+        return [Shelf(Path(x["pasta"]), x["tipo"]) for x in json.loads(raw) if x["pasta"] and x["tipo"] in known]
+    except (ValueError, TypeError, KeyError):
+        return []
+
+
+def save_libraries(settings: QSettings, shelves: list[Shelf]) -> None:
+    settings.setValue("pastas/bibliotecas", json.dumps([{"pasta": str(s.folder), "tipo": s.kind} for s in shelves],
+                                                       ensure_ascii=False))
+    settings.remove("pastas/series")
+    settings.remove("pastas/filmes")
 
 
 def start_dir(settings: QSettings) -> str:

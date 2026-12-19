@@ -356,8 +356,7 @@ class BackupTest(Base):
         self.assertEqual(config.subtitle_languages(other), ["spa", "eng"])
         self.assertTrue(config.prefer_sdh(other))
         self.assertEqual(config.shortcut(other, "traduzir"), "")
-        self.assertEqual(config.library_dir(other, "serie"), Path("/j/S"))
-        self.assertIsNone(config.library_dir(other, "filme"))        # fica igual ao arquivo
+        self.assertEqual([s.folder for s in config.libraries(other)], [Path("/j/S")])    # fica igual ao arquivo
         self.assertEqual(config.tmdb_key(other), "minha")
 
     def test_arquivo_errado_nao_estraga_nada(self):
@@ -445,6 +444,7 @@ class ModelosTest(Base):
     def test_instala_pelo_botao(self):
         self.hold.clear()
         _, d = self.dialog()
+        self.assertEqual(d.model_table.currentRow(), 0)              # o recomendado
         d.install_btn.click()
         self.wait(lambda: d.install_bar.value() == 50)
         self.assertFalse(d.stop_install.isHidden())

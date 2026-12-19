@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__, config, logbook, naming, notify, priority
 from .config import (
-    OUTPUT_CHOICES, library_dir, online_config, output_key, quota_text, remember_quota, start_dir,
+    OUTPUT_CHOICES, libraries, online_config, output_key, quota_text, remember_quota, start_dir,
     subtitles_dir, tmdb_client, tmdb_key, translate_config,
 )
 from .library import Identity, identify, jellyfin_stem, library_path, library_root_here
@@ -47,6 +47,7 @@ from .probe import MediaInfo, ProbeError, probe
 from .report import ErrorWatcher, ReportDialog, watch_qt
 from .runner import Cancelled, run
 from .settings_ui import SettingsDialog, checks_running
+from .shelves import route
 
 APP = "ApposoFlix"
 TAGLINE = "facilite sua vida e assista suas coisas na paz"
@@ -1616,6 +1617,12 @@ class Workspace(QWidget):
         self.out_dir_row = QWidget()
         self.out_dir_row.setLayout(out_row)
         out_row.setContentsMargins(0, 0, 0, 0)
+        self.shelf = QComboBox()            # "" = automática · pasta · None = outra, escolhida na linha de baixo
+        self.shelf.setToolTip("Automática: a biblioteca onde a obra já está; se é nova, a do tipo dela.\n"
+                              "As bibliotecas ficam em Configurações → Pastas.")
+        self.shelf.activated.connect(self._shelf_picked)
+        self.shelf_label = QLabel("Biblioteca:")
+        f.addRow(self.shelf_label, self.shelf)
         f.addRow(self.out_dir_label, self.out_dir_row)
         self.tree = Note()
         self.tree.setWordWrap(True)
@@ -1668,8 +1675,6 @@ class Workspace(QWidget):
         mode = self.out_mode.currentData()
         for w in (self.sub_tpl_label, self.sub_tpl):
             w.setVisible(mode == "subfolder")
-        for w in (self.out_dir_label, self.out_dir_row):
-            w.setVisible(mode in ("custom", "library"))
         if mode in LIBRARY_MODES and self.name_mode.currentData() == "{name}":
             self.name_mode.set_tab(1)          # biblioteca do Jellyfin pede o nome do Jellyfin
         custom = self.name_mode.currentData() is None
@@ -1682,11 +1687,38 @@ class Workspace(QWidget):
         if mode != self.dir_mode:
             self.dir_mode = mode
             self.out_dir.setText(self.mode_dirs.get(mode, ""))
-        ready = mode == "library" and any(library_dir(self.settings, k) for k in ("serie", "filme"))
-        self.out_dir.setPlaceholderText("as bibliotecas das Configurações" if ready else "escolha a pasta")
+        shelves = libraries(self.settings) if mode == "library" else []
+        ready = bool(shelves)
+        self._fill_shelves(shelves)
+        for w in (self.shelf_label, self.shelf):
+            w.setVisible(ready)
+        for w in (self.out_dir_label, self.out_dir_row):
+            w.setVisible(mode == "custom" or (mode == "library" and self.shelf.currentData() is None))
         if mode in ("custom", "library") and not self.out_dir.text() and not ready and self.isVisible():
             self._pick_out()
         self._show_target()
+
+    def _fill_shelves(self, shelves):
+        now = self.out_dir.text().strip()
+        self.shelf.clear()
+        if shelves:
+            self.shelf.addItem("Automática", "")
+            for s in shelves:
+                self.shelf.addItem(s.name, str(s.folder))
+        self.shelf.addItem("Outra pasta…", None)
+        at = next((i for i in range(self.shelf.count()) if self.shelf.itemData(i) == now), -1)
+        self.shelf.setCurrentIndex(at if at >= 0 else self.shelf.count() - 1)
+
+    def _shelf_picked(self, _index: int):
+        picked = self.shelf.currentData()
+        if picked is None:
+            self._pick_out()
+        else:
+            self.out_dir.setText(picked)
+        self._refresh_output_rows()            # desistiu de escolher outra pasta: volta ao que era
+
+    def _library_root(self, ep: Episode, ident: Identity) -> Path | None:
+        return route(libraries(self.settings), ident, ep.work)
 
     def _pick_out(self):
         d = QFileDialog.getExistingDirectory(self, "Pasta de saída", self.out_dir.text() or str(Path.home()))
@@ -2081,7 +2113,7 @@ class Workspace(QWidget):
         opt = opt or self.options()
         ext = opt.container
         ident = ep.ident or identify(ep.pair.video, ep.pair.key)
-        root = opt.output_dir or library_dir(self.settings, ident.kind) if opt.output_mode == "library" else None
+        root = opt.output_dir or self._library_root(ep, ident) if opt.output_mode == "library" else None
         if opt.output_mode == "library_here":
             root = library_root_here(ep.pair.video, ident)
         if root:
@@ -2150,7 +2182,7 @@ class Workspace(QWidget):
     def _auto_target(self, attr: str) -> str:
         """A pasta ou o nome que o vídeo teria sem nada editado à mão."""
         ep = self.current
-        auto = self.planned_output(Episode(ep.pair, ep.info, ident=ep.ident))
+        auto = self.planned_output(Episode(ep.pair, ep.info, ident=ep.ident, work=ep.work))
         return str(auto.parent) if attr == "custom_dir" else auto.stem
 
     def _typing_target(self, attr: str, text: str):
@@ -3087,9 +3119,14 @@ class Workspace(QWidget):
     # ---------------------------------------------------------------- tradução (Ollama)
 
     def _translation_ready(self) -> bool:
-        from .translate import installed_models
+        from .translate import installed_models, usable_model
         models = installed_models()
-        want = translate_config(self.settings)["model"]
+        cfg = translate_config(self.settings)
+        want = usable_model(cfg["model"], models)
+        if want != cfg["model"]:                # o escolhido foi removido: o leve basta
+            self.settings.setValue("traducao/modelo", want)
+        if models and cfg["reviewer"] and cfg["reviewer"] not in models:
+            self.settings.setValue("traducao/revisao", "")
         if not models:
             QMessageBox.warning(self, APP, "A tradução usa o Ollama, que não está respondendo.\n\n"
                                            "No Konsole: sudo systemctl enable --now ollama")
@@ -3160,17 +3197,14 @@ class Workspace(QWidget):
             text += f"\n\n{missing} vídeo(s) sem legenda para traduzir ficam de fora."
         box = QMessageBox(QMessageBox.Question, APP, text, parent=self)
         choices = {}
-        for model, label in ((FAST, "Rápida (~2 min por episódio)"), (BEST, "Melhor qualidade (~12 min por episódio)")):
+        for model, label in ((FAST, "Rápida (~2 min por episódio)" if BEST in models else "Traduzir (~2 min por episódio)"), (BEST, "Melhor qualidade (~12 min por episódio)")):
             if model in models:
                 choices[box.addButton(label, QMessageBox.AcceptRole)] = model
         if current not in choices.values():
             choices[box.addButton(f"Traduzir com {current}", QMessageBox.AcceptRole)] = current
         box.addButton(QMessageBox.Cancel)
         box.setDefaultButton(next((b for b, m in choices.items() if m == current), next(iter(choices))))
-        if BEST not in models:
-            box.setInformativeText("Para uma tradução melhor (e mais lenta), instale o modelo maior, de 8 GB, em "
-                                   "Configurações → Tradução e transcrição.")
-        else:
+        if BEST in models:
             box.setInformativeText("A melhor acerta mais o sentido e o gênero. Tempos medidos numa RX 7600.")
         box.exec()
         picked = choices.get(box.clickedButton())
@@ -3343,12 +3377,12 @@ class Workspace(QWidget):
             QMessageBox.warning(self, APP, "Nos nomes só valem {name}, {serie}, {ep} e {pasta}.")
             return
         if opt.output_mode == "library" and not opt.output_dir:
-            kinds = {(ep.ident or identify(ep.pair.video, ep.pair.key)).kind for ep in self.episodes if ep.info and ep.checked}
-            missing = [n for k, n in (("serie", "séries"), ("filme", "filmes")) if k in kinds
-                       and library_dir(self.settings, k) is None]
+            idents = [(ep, ep.ident or identify(ep.pair.video, ep.pair.key)) for ep in self.episodes if ep.info and ep.checked]
+            kinds = {i.kind for ep, i in idents if self._library_root(ep, i) is None}
+            missing = [n for k, n in (("serie", "séries"), ("filme", "filmes")) if k in kinds]
             if missing:
                 QMessageBox.warning(self, APP, f"Falta a pasta da biblioteca de {' e de '.join(missing)} do Jellyfin.\n\n"
-                                               "Escolha em “Pasta”, ao lado de “Salvar”, ou em Configurações → Pastas.")
+                                               "Escolha em “Biblioteca”, embaixo de “Salvar”, ou cadastre em Configurações → Pastas.")
                 return
         marked = [ep for ep in self.episodes if ep.info and ep.checked]
         pending = self.ai_pending()

@@ -60,7 +60,7 @@ def _post(path: str, body: dict, base: str = OLLAMA, timeout: float = TIMEOUT) -
 # Modelos testados (medidas no CLAUDE.md): nome, tamanho em bytes, para que serve. O primeiro é o recomendado.
 KNOWN_MODELS = ((FAST, 3_298_875_707, "Rápido: ~2 min/episódio"),
                 (BEST, 8_109_827_612, "Melhor: ~12 min/episódio"),
-                ("qwen3:8b", 5_225_388_164, "Serve mais para a revisão"))
+                ("qwen3:8b", 5_225_388_164, "Opcional, só para revisar"))
 
 
 def model_sizes(base: str = OLLAMA) -> dict[str, int] | None:
@@ -109,6 +109,11 @@ def delete_model(name: str, base: str = OLLAMA) -> None:
         raise TranslateError(f"o Ollama respondeu com erro {e.code}") from e
     except OSError as e:
         raise TranslateError("o Ollama não está respondendo") from e
+
+
+def usable_model(want: str, installed) -> str:
+    """O modelo escolhido; se ele não está instalado e o leve está, o leve (que basta para traduzir)."""
+    return FAST if want not in installed and FAST in installed else want
 
 
 def installed_models(base: str = OLLAMA) -> list[str]:
