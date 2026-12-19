@@ -124,6 +124,40 @@ LANGUAGES = {
     "rus": Language("rus", "Русский"),
     "und": Language("und", ""),
 }
+# Idiomas de legenda preferidos (Configurações → Idiomas); o primeiro é o principal
+PREFERRED = ["pt-br", "eng"]
+_PREFER_SDH = False
+_SAME = {"pt-br": ("pt-br", "por"), "pt-pt": ("pt-pt", "por"), "es-419": ("es-419", "spa")}     # variante não escrita
+_IN_TEXT = {"pt-br": "português", "pt-pt": "português de Portugal", "eng": "inglês", "spa": "espanhol",
+            "es-419": "espanhol", "jpn": "japonês", "fre": "francês", "ger": "alemão", "ita": "italiano",
+            "kor": "coreano", "chi": "chinês", "rus": "russo"}
+
+
+def set_preferred(languages: list[str], sdh: bool = False) -> None:
+    global _PREFER_SDH
+    PREFERRED[:] = languages or ["pt-br", "eng"]
+    _PREFER_SDH = sdh
+
+
+def prefers_sdh() -> bool:
+    """Entre duas legendas do mesmo idioma, fica a SDH (para surdos: descreve sons e diz quem fala)?"""
+    return _PREFER_SDH
+
+
+def same_language(key: str, wanted: str) -> bool:
+    return key in _SAME.get(wanted, (wanted,))
+
+
+def is_main(key: str) -> bool:
+    """É o idioma principal de legenda? ("por" sem variante vale como português do Brasil.)"""
+    return same_language(key, PREFERRED[0])
+
+
+def in_text(key: str) -> str:
+    """Nome do idioma no meio de uma frase em português."""
+    return _IN_TEXT.get(key) or (LANGUAGES[key].name if key in LANGUAGES else key)
+
+
 # Palavras no nome do arquivo → chave em LANGUAGES
 _LANG_TOKENS = {
     "brazilian": "pt-br", "brasil": "pt-br", "brazil": "pt-br",

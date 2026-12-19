@@ -17,7 +17,8 @@ prontos para o Jellyfin, sem recomprimir o áudio.
 - pt-BR × Portugal, espanhol latino, forçada e SDH são reconhecidos pelo nome do arquivo e pelo nome
   da faixa (“Portuguese (Brazil) [Forced]”, “Brazilian”, “English [CC]”…). Sem idioma no nome, o app
   lê o texto da legenda.
-- **Manter só alguns idiomas**: um release com 33 legendas vira pt-BR + inglês na temporada inteira.
+- **Manter só alguns idiomas**: um release com 33 legendas vira pt-BR + inglês na temporada inteira, ou já abre assim,
+  se você ligar a opção.
 - **Sincronia automática**: compara as falas com o áudio (no 5.1, só o canal dos diálogos) ou com outra
   legenda do vídeo; corrige atraso e legenda feita para outra taxa de quadros (25 × 23,976 fps). Em
   desenhos e vídeos com música o tempo todo, onde o áudio não basta, compara com a transcrição das falas.
@@ -60,6 +61,14 @@ prontos para o Jellyfin, sem recomprimir o áudio.
   deixa o vídeo com ~10–15% do tamanho.
 - **Relatar problema**: se algo der errado, o app avisa e abre uma issue no GitHub já preenchida com o erro e o
   fim do registro. Nomes de vídeos e pastas, chaves e senhas são trocados antes de gravar; nada é enviado sem você.
+- **Sincronia sozinha**: as legendas que entram nos vídeos são conferidas em segundo plano e acertadas só quando há
+  certeza (1 a 3 segundos por vídeo). Dá para desligar.
+- **Respeita o seu jogo**: antes de traduzir, transcrever ou comprimir, o app vê se a placa de vídeo (AMD) ou o
+  processador já está ocupado e pergunta se continua; se você esperar, começa sozinho quando liberar.
+- **Avisa quando termina**, com uma notificação do sistema.
+- **Configurações** com idioma principal das legendas, SDH opcional, áudio padrão, idioma dos metadados, bibliotecas do
+  Jellyfin separadas para séries e filmes, opções das abas novas, modelos de tradução (instalar e remover por botão), espaço usado e
+  **atalhos de teclado** personalizáveis. Dá para exportar e importar tudo, sem as chaves.
 - Nada é apagado: o original só vai para a **lixeira** se você marcar essa opção.
 
 ## Telas
@@ -76,9 +85,9 @@ Legendas encontradas, agrupadas por idioma: o seu primeiro, com uma recomendada,
 
 ![Resultados da busca de legendas por episódio e idioma](docs/screenshots/busca.png)
 
-Configurações: OpenSubtitles, TMDB e modelo de tradução do Ollama.
+Configurações: o que está pronto para usar, idiomas, pastas, contas, modelos de tradução e atalhos.
 
-<img src="docs/screenshots/config.png" alt="Janela de configurações" width="560">
+<img src="docs/screenshots/config.png" alt="Configurações com a lista de recursos prontos, cada um com um visto verde" width="720">
 
 *(As telas usam títulos fictícios, vídeos de teste e um pôster desenhado.)*
 

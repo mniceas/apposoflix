@@ -1,0 +1,242 @@
+"""Configurações: idiomas, pastas, padrões, contas, modelos e atalhos."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from apposoflix import config, naming  # noqa: E402
+from apposoflix.plan import Track, prefer_audio  # noqa: E402
+
+
+class ConfigTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from PySide6.QtCore import QSettings
+        from apposoflix import app as A, settings_ui as U
+        self.A, self.U = A, U
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.s = QSettings(str(self.tmp / "t.conf"), QSettings.IniFormat)
+        self.addCleanup(naming.set_preferred, ["pt-br", "eng"])
+        self.models = {"translategemma:4b": 3_300_000_000, "outro:7b": 4_000_000_000}
+        p = mock.patch("apposoflix.translate.model_sizes", lambda *_: self.models)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def wait(self, ok, ms=8000):
+        from PySide6.QtTest import QTest
+        for _ in range(ms // 10):
+            if ok():
+                return
+            QTest.qWait(10)
+        self.fail("demorou demais")
+
+    def dialog(self, page="status"):
+        d = self.U.SettingsDialog(None, self.s, page)
+        self.addCleanup(d.deleteLater)
+        self.wait(d.check_btn.isEnabled)
+        return d
+
+    def window(self):
+        with mock.patch.object(self.A, "QSettings", lambda *_: self.s):
+            w = self.A.MainWindow()
+        self.addCleanup(w.deleteLater)
+        return w
+
+    # ------------------------------------------------ idiomas
+
+    def test_idiomas_de_fabrica_e_da_versao_antiga(self):
+        self.assertEqual(config.subtitle_languages(self.s), ["pt-br", "eng"])
+        self.assertEqual(config.metadata_language(self.s), "pt-BR")          # o do app
+        self.s.setValue("opensubtitles/idiomas", "pt-br, eng, spa")          # até a 0.5 ficava aqui
+        self.assertEqual(config.subtitle_languages(self.s), ["pt-br", "eng", "spa"])
+
+    def test_principal_em_espanhol_vale_no_app(self):
+        naming.set_preferred(["spa", "eng"])
+        subs = [Track("subtitle", stream=1, language="por"), Track("subtitle", stream=2, language="spa")]
+        ep = mock.Mock(tracks=subs)
+        self.assertEqual(self.A.Workspace._what_is_missing(ep), "já tem legenda em espanhol")
+        ep.tracks = subs[:1]
+        self.assertEqual(self.A.Workspace._what_is_missing(ep), "sem legenda em espanhol")
+        naming.set_preferred(["pt-br"])
+        self.assertEqual(self.A.Workspace._what_is_missing(ep), "já tem legenda em português")
+
+    def test_audio_preferido(self):
+        tracks = [Track("audio", stream=0, language="eng", default=True), Track("audio", stream=1, language="por")]
+        self.assertFalse(prefer_audio(tracks, ""))
+        self.assertFalse(prefer_audio(tracks, "jpn"))                        # não tem: fica como estava
+        self.assertTrue(tracks[0].default)
+        self.assertTrue(prefer_audio(tracks, "pt-br"))
+        self.assertEqual([t.default for t in tracks], [False, True])
+
+    # ------------------------------------------------ janela
+
+    def test_grava_e_reabre(self):
+        d = self.dialog("idiomas")
+        d.langs.add.setCurrentIndex(d.langs.add.findData("spa"))
+        d.langs._added(d.langs.add.currentIndex())
+        d.langs._move(-1)
+        d.langs._move(-1)
+        self.assertEqual(d.langs.languages(), ["spa", "pt-br", "eng"])
+        self.assertIn("principal", d.langs.list.item(0).text())
+        d.meta.setCurrentIndex(d.meta.findData("en-US"))
+        d.audio.setCurrentIndex(d.audio.findData("jpn"))
+        d.folders["series"].edit.setText("/j/Séries")
+        d.folders["legendas"].edit.setText("/j/leg")
+        d.model_table.selectRow(1)
+        d.keys["traduzir"].setKeySequence("Ctrl+Alt+T")
+        d.keys["buscar_legendas"].clear()
+        d.save()
+        self.assertEqual(config.subtitle_languages(self.s), ["spa", "pt-br", "eng"])
+        self.assertEqual(config.metadata_language(self.s), "en-US")
+        self.assertEqual(config.audio_language(self.s), "jpn")
+        self.assertEqual(config.library_dir(self.s, "serie"), Path("/j/Séries"))
+        self.assertIsNone(config.library_dir(self.s, "filme"))
+        self.assertEqual(config.subtitles_dir(self.s, "baixadas"), Path("/j/leg/baixadas"))
+        self.assertEqual(config.translate_config(self.s)["model"], "translategemma:12b")
+        self.assertEqual(config.shortcut(self.s, "traduzir"), "Ctrl+Alt+T")
+        self.assertEqual(config.shortcut(self.s, "buscar_legendas"), "")     # sem atalho de propósito
+        self.assertEqual(config.shortcut(self.s, "nova_aba"), "Ctrl+T")
+        self.assertEqual(os.stat(self.s.fileName()).st_mode & 0o777, 0o600)
+        again = self.dialog()
+        self.assertEqual(again.langs.languages(), ["spa", "pt-br", "eng"])
+        self.assertEqual(again.picked_model(), "translategemma:12b")
+
+    def test_modelos_recomendado_tamanho_e_instalado(self):
+        d = self.dialog("traducao")
+        t = d.model_table
+        rows = {t.item(r, 0).text(): (t.item(r, 1).text(), t.item(r, 2).text()) for r in range(t.rowCount())}
+        self.assertEqual(rows["translategemma:4b  ★ recomendado"], ("3,3 GB", "✔ sim"))
+        self.assertEqual(rows["translategemma:12b"], ("8,1 GB", "não"))
+        self.assertEqual(rows["outro:7b"], ("4,0 GB", "✔ sim"))
+        self.assertEqual(d.marks["modelo"].text(), "✔")
+        t.selectRow(1)
+        self.assertFalse(d.install_btn.isHidden())
+        self.assertTrue(d.remove_btn.isHidden())
+        self.assertIn("Falta instalar", d.model_hint.text())
+        self.models = None                                                   # Ollama parado
+        d.check(online=False)
+        self.wait(d.check_btn.isEnabled)
+        self.assertEqual(d.marks["ollama"].text(), "✘")
+        self.assertEqual(d.picked_model(), "translategemma:12b")             # não perde a escolha
+
+    def test_status_das_contas(self):
+        from apposoflix.tmdb import TMDB, TMDBError
+        d = self.dialog()
+        self.assertEqual((d.marks["tmdb"].text(), d.texts["tmdb"].text()), ("○", "sem chave"))
+        d.tmdb.setText("k" * 32)
+        with mock.patch.object(TMDB, "check_key", lambda self: None):
+            d.check(online=True)
+            self.wait(d.check_btn.isEnabled)
+        self.assertEqual(d.marks["tmdb"].text(), "✔")
+        self.assertIn("chave válida", d.texts["tmdb"].text())
+
+        def refuse(self):
+            raise TMDBError("O TMDB recusou a chave")
+        with mock.patch.object(TMDB, "check_key", refuse):
+            d.check(online=True)
+            self.wait(d.check_btn.isEnabled)
+        self.assertEqual(d.marks["tmdb"].text(), "✘")
+        self.assertEqual(self.s.value("tmdb/conferido"), "")
+
+    def test_atalho_repetido_nao_grava(self):
+        d = self.dialog("atalhos")
+        d.keys["processar"].setKeySequence("Ctrl+O")
+        self.assertIn("“Abrir pasta” e “Processar", d.key_warning.text())
+        d.save()
+        self.assertEqual(d.result(), 0)
+        self.assertFalse(self.s.contains("atalhos/processar"))
+
+    def test_atalhos_de_fabrica_nao_se_repetem_e_todos_funcionam(self):
+        keys = [x[3] for x in config.SHORTCUTS if x[3]]
+        self.assertEqual(len(keys), len(set(keys)))
+        w = self.window()
+        self.assertEqual(set(w.actions_by_name), {x[0] for x in config.SHORTCUTS})
+        self.s.setValue("atalhos/nova_aba", "Ctrl+Alt+N")
+        w.apply_shortcuts()
+        self.assertEqual(w.actions_by_name["nova_aba"].shortcut().toString(), "Ctrl+Alt+N")
+        w.actions_by_name["nova_aba"].trigger()
+        self.assertEqual(w.tabs.count(), 2)
+        w.actions_by_name["proxima_aba"].trigger()
+        self.assertEqual(w.tabs.currentIndex(), 0)
+        for name in ("marcar_arquivos", "marcar_legendas", "marcar_audios", "manter_idiomas", "adicionar_legenda",
+                     "subir_faixa", "descer_faixa", "aplicar_todos", "sincronizar", "traduzir", "transcrever",
+                     "processar", "parar", "testar", "pasta_gerado"):        # sem vídeo: não fazem nada, sem erro
+            w.actions_by_name[name].trigger()
+
+    # ------------------------------------------------ saída
+
+    def test_biblioteca_separada_para_series_e_filmes(self):
+        from apposoflix.match import Pair
+        from apposoflix.naming import episode_key
+        from apposoflix.probe import MediaInfo
+        self.s.setValue("pastas/series", str(self.tmp / "Séries"))
+        self.s.setValue("pastas/filmes", str(self.tmp / "Filmes"))
+        ws = self.A.Workspace(self.s)
+        self.addCleanup(ws.deleteLater)
+        ws.out_mode.setCurrentIndex(ws.out_mode.findData("library"))
+        out = []
+        for name in ("Minha.Serie.S02E03.mkv", "O Farol (1998).mkv"):
+            v = self.tmp / name
+            ep = self.A.Episode(Pair(v, episode_key(name)), MediaInfo(v), ident=self.A.identify(v, episode_key(name)))
+            out.append(ws.planned_output(ep).relative_to(self.tmp).parts[0])
+            self.assertEqual(ws.options().output_mode, "library")
+        self.assertEqual(out, ["Séries", "Filmes"])
+        ws.out_dir.setText(str(self.tmp / "Outra"))                          # pasta da aba vence
+        self.assertEqual(ws.planned_output(ep).relative_to(self.tmp).parts[0], "Outra")
+        ws.out_mode.setCurrentIndex(ws.out_mode.findData("custom"))
+        self.assertEqual(ws.out_dir.text(), "")                              # cada modo lembra a sua
+        ws.out_mode.setCurrentIndex(ws.out_mode.findData("library"))
+        self.assertEqual(ws.out_dir.text(), str(self.tmp / "Outra"))
+
+    def test_pasta_do_jellyfin_da_versao_antiga_continua(self):
+        self.s.setValue("saida/out_mode", "library")
+        self.s.setValue("saida/out_dir", "/j/Séries")
+        ws = self.A.Workspace(self.s)
+        self.addCleanup(ws.deleteLater)
+        self.assertEqual(ws.out_dir.text(), "/j/Séries")
+        ws.save_settings()
+        self.assertEqual(self.s.value("saida/out_dir_jellyfin"), "/j/Séries")
+
+    def test_padroes_das_abas_novas(self):
+        self.s.setValue("saida/container", "mkv")
+        d = self.dialog("abas")
+        d.always.setChecked(True)
+        d.defaults["container"].setCurrentIndex(d.defaults["container"].findData("mp4"))
+        d.default_checks["trash_subs"].setChecked(True)
+        d.save()
+        ws = self.A.Workspace(self.s)
+        self.addCleanup(ws.deleteLater)
+        self.assertEqual(ws.container.currentData(), "mp4")
+        self.assertTrue(ws.trash_subs.isChecked())
+        ws.container.setCurrentIndex(ws.container.findData("mkv"))
+        ws.save_settings()                                                   # usar outra coisa não muda o padrão
+        again = self.A.Workspace(self.s)
+        self.addCleanup(again.deleteLater)
+        self.assertEqual(again.container.currentData(), "mp4")
+
+    # ------------------------------------------------ manter idiomas
+
+    def test_manter_idiomas_meus(self):
+        from apposoflix.match import Pair
+        v = self.tmp / "a.mkv"
+        ep = self.A.Episode(Pair(v, None), tracks=[Track("audio", stream=0, language="eng")] + [
+            Track("subtitle", stream=i, language=k) for i, k in enumerate(("ara", "eng", "por", "jpn"), 1)])
+        d = self.A.KeepDialog(None, [ep], ep)
+        self.addCleanup(d.deleteLater)
+        self.assertEqual(list(d.boxes["subtitle"])[:2], ["por", "eng"])      # os meus primeiro
+        from PySide6.QtWidgets import QToolButton
+        next(b for b in d.findChildren(QToolButton) if b.text() == "Meus idiomas").click()
+        self.assertEqual(d.chosen("subtitle"), {"por", "eng"})
+
+
+if __name__ == "__main__":
+    unittest.main()

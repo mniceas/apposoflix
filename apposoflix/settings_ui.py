@@ -1,0 +1,944 @@
+"""Janela de Configurações: seções à esquerda, opções à direita. Nada é gravado antes do OK
+(menos a conta do OpenSubtitles, gravada quando "Conectar" dá certo)."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, QSize, Qt, QThread, Signal
+from PySide6.QtGui import QIcon, QKeySequence
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+    QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QPushButton, QRadioButton, QScrollArea, QStackedWidget, QTableWidget,
+    QMessageBox, QProgressBar, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
+)
+
+from . import config, logbook, storage
+from .config import CONSUMERS_URL, SESSION, online_config, quota_text, remember_quota, tmdb_key, translate_config
+from .models import installer
+from .naming import flag
+from .plan import language_name
+
+GREEN, RED, GREY = "#27ae60", "#da4453", "#8a8f94"
+MARKS = {"ok": ("✔", GREEN), "erro": ("✘", RED), "falta": ("○", GREY), "conferindo": ("…", GREY)}
+
+
+def size_text(n: int) -> str:
+    return f"{n / 1e9:.1f} GB".replace(".", ",")
+
+
+def small_size(n: int) -> str:
+    return size_text(n) if n >= 1e9 else f"{n / 1e6:.1f} MB".replace(".", ",") if n >= 1e5 else f"{max(1, round(n / 1e3))} KB"
+
+
+def lang_text(key: str) -> str:
+    name = language_name(key) or key
+    return f"{flag(key)}  {name}" if flag(key) not in ("?", key) else name
+
+
+def note(text: str, links: bool = False) -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setOpenExternalLinks(links)
+    if not links:
+        label.setStyleSheet("color: palette(placeholder-text);")
+    return label
+
+
+# ------------------------------------------------------------------ conferências (fora da janela)
+
+def check_local(settings_values: dict) -> dict[str, tuple[str, str]]:
+    """O que dá para conferir sem internet. {linha: (estado, texto)}"""
+    from .ocr import available
+    from .transcribe import MODEL_SIZE, find_model, find_whisper
+    from .translate import model_sizes
+    out = {}
+    models = model_sizes()
+    want = settings_values["model"]
+    out["_models"] = models
+    if models is None:
+        out["ollama"] = ("erro", "não está respondendo. No Konsole: sudo systemctl enable --now ollama")
+        out["modelo"] = ("falta", f"{want}: não dá para conferir com o Ollama parado")
+    else:
+        out["ollama"] = ("ok", "funcionando")
+        out["modelo"] = ("ok", f"{want} instalado ({size_text(models[want])})") if want in models else \
+            ("erro", f"{want} não está instalado: clique em Abrir e em Instalar")
+    if find_whisper() is None:
+        out["whisper"] = ("falta", "falta o whisper.cpp (vem junto no Flatpak)")
+    elif find_model() is None:
+        out["whisper"] = ("falta", f"o modelo ({size_text(MODEL_SIZE)}) é baixado na primeira transcrição")
+    else:
+        out["whisper"] = ("ok", f"whisper.cpp e modelo large-v3-turbo instalados ({size_text(MODEL_SIZE)})")
+    out["ocr"] = ("ok", "Tesseract pronto para o inglês") if available("eng") else \
+        ("falta", "falta o Tesseract com o idioma inglês")
+    found = [p for p in ("ffmpeg", "ffprobe") if shutil.which(p)]
+    out["ffmpeg"] = ("ok", "instalado") if len(found) == 2 else ("erro", "falta o ffmpeg: o app não funciona sem ele")
+    return out
+
+
+_CHECKS: list[QThread] = []
+
+
+def checks_running() -> bool:
+    _CHECKS[:] = [t for t in _CHECKS if not t.isFinished()]
+    return bool(_CHECKS)
+
+
+class Check(QThread):
+    """Roda uma conferência sem prender a janela."""
+    result = Signal(object)
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+        checks_running()
+        _CHECKS.append(self)
+
+    def run(self):
+        try:
+            self.result.emit(self.fn())
+        except Exception as e:  # noqa: BLE001
+            logbook.problem("conferir configurações", e)
+            self.result.emit(e)
+
+
+# ------------------------------------------------------------------ peças
+
+class LanguageList(QWidget):
+    """Idiomas em ordem de preferência."""
+
+    def __init__(self, languages: list[str]):
+        super().__init__()
+        lay = QGridLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.list = QListWidget()
+        self.list.setMaximumHeight(130)
+        lay.addWidget(self.list, 0, 0, 4, 1)
+        for row, (icon, tip, fn) in enumerate((("go-up", "Subir (mais preferido)", lambda: self._move(-1)),
+                                               ("go-down", "Descer", lambda: self._move(1)),
+                                               ("list-remove", "Tirar da lista", self._remove))):
+            b = QToolButton()
+            b.setIcon(QIcon.fromTheme(icon))
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            lay.addWidget(b, row, 1)
+        self.add = QComboBox()
+        self.add.addItem("Adicionar idioma…", "")
+        for k in config.SUBTITLE_CHOICES:
+            self.add.addItem(lang_text(k), k)
+        self.add.activated.connect(self._added)
+        lay.addWidget(self.add, 4, 0)
+        for k in languages:
+            self._append(k)
+        self.list.setCurrentRow(0)
+
+    def languages(self) -> list[str]:
+        return [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())]
+
+    def _append(self, key: str):
+        item = QListWidgetItem()
+        item.setData(Qt.UserRole, key)
+        self.list.addItem(item)
+        self._number()
+
+    def _number(self):
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            item.setText(f"{i + 1}.  {lang_text(item.data(Qt.UserRole))}" + ("   (principal)" if i == 0 else ""))
+
+    def _added(self, index: int):
+        key = self.add.itemData(index)
+        if key and key not in self.languages():
+            self._append(key)
+            self.list.setCurrentRow(self.list.count() - 1)
+        self.add.setCurrentIndex(0)
+
+    def _move(self, step: int):
+        r = self.list.currentRow()
+        if 0 <= r and 0 <= r + step < self.list.count():
+            self.list.insertItem(r + step, self.list.takeItem(r))
+            self.list.setCurrentRow(r + step)
+            self._number()
+
+    def _remove(self):
+        if self.list.count() > 1 and self.list.currentRow() >= 0:      # sempre sobra o principal
+            self.list.takeItem(self.list.currentRow())
+            self._number()
+
+
+class FolderField(QWidget):
+    def __init__(self, value: str, placeholder: str, title: str):
+        super().__init__()
+        self.title = title
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.edit = QLineEdit(value)
+        self.edit.setPlaceholderText(placeholder)
+        self.edit.setClearButtonEnabled(True)
+        pick = QPushButton(QIcon.fromTheme("folder"), "")
+        pick.setToolTip("Escolher a pasta")
+        pick.clicked.connect(self._pick)
+        lay.addWidget(self.edit)
+        lay.addWidget(pick)
+
+    def _pick(self):
+        d = QFileDialog.getExistingDirectory(self, self.title, self.edit.text() or str(Path.home()))
+        if d:
+            self.edit.setText(d)
+
+    def text(self) -> str:
+        return self.edit.text().strip()
+
+
+# ------------------------------------------------------------------ a janela
+
+class SettingsDialog(QDialog):
+    PAGES = (("status", "Status", "dialog-ok-apply"), ("geral", "Geral", "configure"),
+             ("idiomas", "Idiomas e legendas", "preferences-desktop-locale"),
+             ("pastas", "Pastas", "folder"), ("abas", "Novas abas", "tab-new"),
+             ("contas", "Contas e chaves (API)", "dialog-password"),
+             ("traducao", "Tradução e transcrição", "translate"), ("atalhos", "Atalhos de teclado", "input-keyboard"))
+
+    def __init__(self, parent, settings: QSettings, page: str = "status"):
+        super().__init__(parent)
+        self.settings = settings
+        self.setWindowTitle("ApposoFlix — Configurações")
+        self.nav = QListWidget()
+        self.nav.setIconSize(QSize(22, 22))
+        self.nav.setFixedWidth(230)
+        self.nav.setSpacing(2)
+        self.stack = QStackedWidget()
+        for name, title, icon in self.PAGES:
+            item = QListWidgetItem(QIcon.fromTheme(icon, QIcon.fromTheme("configure")), title)
+            item.setSizeHint(QSize(0, 36))
+            self.nav.addItem(item)
+            body = QWidget()
+            lay = QVBoxLayout(body)
+            lay.setContentsMargins(16, 8, 16, 8)
+            lay.setSpacing(12)
+            head = QLabel(f"<h3>{title}</h3>")
+            lay.addWidget(head)
+            getattr(self, f"_page_{name}")(lay)
+            lay.addStretch(1)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            scroll.setWidget(body)
+            self.stack.addWidget(scroll)
+        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.save)
+        bb.rejected.connect(self.reject)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.nav)
+        row.addWidget(self.stack, 1)
+        lay = QVBoxLayout(self)
+        lay.addLayout(row, 1)
+        lay.addWidget(bb)
+        self.resize(900, 620)
+        self.go(page)
+        self.check(online=False)
+
+    def go(self, page: str):
+        self.nav.setCurrentRow([p[0] for p in self.PAGES].index(page))
+
+    # ---------------------------------------------------------------- status
+
+    ROWS = (("opensubtitles", "OpenSubtitles (legendas na internet)", "contas"),
+            ("tmdb", "TMDB (pôster e informações)", "contas"),
+            ("ollama", "Ollama (tradução no computador)", "traducao"),
+            ("modelo", "Modelo de tradução", "traducao"),
+            ("whisper", "Transcrição do áudio", "traducao"),
+            ("ocr", "Leitura de legenda de imagem", None),
+            ("ffmpeg", "ffmpeg (gera os vídeos)", None))
+
+    def _page_status(self, lay):
+        lay.addWidget(note("O que está pronto para usar. Só o ffmpeg é obrigatório; o resto liga recursos extras."))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(10)
+        grid.setColumnStretch(2, 1)
+        self.marks: dict[str, QLabel] = {}
+        self.texts: dict[str, QLabel] = {}
+        for r, (key, title, page) in enumerate(self.ROWS):
+            mark = QLabel()
+            mark.setFixedWidth(22)
+            mark.setAlignment(Qt.AlignCenter)
+            text = QLabel()
+            text.setWordWrap(True)
+            text.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            name = QLabel(f"<b>{title}</b>")
+            grid.addWidget(mark, r, 0)
+            grid.addWidget(name, r, 1)
+            grid.addWidget(text, r, 2)
+            if page:
+                b = QToolButton()
+                b.setText("Abrir")
+                b.setToolTip("Ir para a seção que ajusta isto")
+                b.clicked.connect(lambda _=False, page=page: self.go(page))
+                grid.addWidget(b, r, 3)
+            self.marks[key], self.texts[key] = mark, text
+            self.set_status(key, "conferindo", "conferindo…")
+        lay.addLayout(grid)
+        self.check_btn = QPushButton(QIcon.fromTheme("view-refresh"), "Conferir tudo agora")
+        self.check_btn.setToolTip("Testa também as contas pela internet (não gasta downloads)")
+        self.check_btn.clicked.connect(lambda: self.check(online=True))
+        lay.addWidget(self.check_btn, 0, Qt.AlignLeft)
+
+    def set_status(self, key: str, state: str, text: str):
+        mark, color = MARKS[state]
+        self.marks[key].setText(mark)
+        self.marks[key].setStyleSheet(f"color: {color}; font-size: 16pt; font-weight: bold;")
+        self.marks[key].setAccessibleName({"ok": "pronto", "erro": "com problema", "falta": "não configurado"}.get(state, state))
+        self.texts[key].setText(text)
+
+    def _stored_accounts(self):
+        """Última conferência das contas, sem usar a internet."""
+        s = self.settings
+        who, key = str(s.value("opensubtitles/conectado", "") or ""), self.key.text().strip()
+        if not key:
+            self.set_status("opensubtitles", "falta", "sem chave")
+        elif who:
+            quota = quota_text(s)
+            self.set_status("opensubtitles", "ok", ("conectado" + (f" como {who}" if who != "-" else ", sem login"))
+                            + (f"\n{quota}" if quota else ""))
+        else:
+            self.set_status("opensubtitles", "falta", "chave ainda não conferida")
+        tmdb, when = self.tmdb.text().strip(), str(s.value("tmdb/conferido", "") or "")
+        if not tmdb:
+            self.set_status("tmdb", "falta", "sem chave")
+        elif when and tmdb == tmdb_key(s):
+            self.set_status("tmdb", "ok", f"chave válida · conferida {when}")
+        else:
+            self.set_status("tmdb", "falta", "chave ainda não conferida")
+
+    def check(self, online: bool):
+        values = {"model": self.picked_model()}
+        key, user, password, tmdb = (self.key.text().strip(), self.user.text().strip(), self.password.text(),
+                                     self.tmdb.text().strip())
+        logbook.hide_secret(key, user, password, tmdb)
+        self._stored_accounts()
+        self.check_btn.setEnabled(False)
+
+        def work():
+            out = check_local(values)
+            if online and key:
+                from .opensubs import OpenSubtitles
+                try:
+                    client = OpenSubtitles(key)
+                    if user and password:
+                        client.login(user, password)
+                        client.user_info()
+                    else:
+                        client.check_key()
+                    out["_opensubtitles"] = (client, user if client.token else "-")
+                except Exception as e:  # noqa: BLE001
+                    logbook.problem("conectar ao OpenSubtitles", e)
+                    out["_opensubtitles"] = e
+            if online and tmdb:
+                from .tmdb import TMDB
+                try:
+                    TMDB(tmdb).check_key()
+                    out["_tmdb"] = tmdb
+                except Exception as e:  # noqa: BLE001
+                    logbook.problem("conferir a chave do TMDB", e)
+                    out["_tmdb"] = e
+            return out
+        if online:
+            for k, filled in (("opensubtitles", key), ("tmdb", tmdb)):
+                if filled:
+                    self.set_status(k, "conferindo", "conferindo…")
+        self.checking = Check(work)
+        self.checking.result.connect(self._checked)
+        self.checking.start()
+
+    def _checked(self, out):
+        self.check_btn.setEnabled(True)
+        if isinstance(out, Exception):
+            return
+        self._stored_accounts()
+        for name, (state, text) in ((k, v) for k, v in out.items() if not k.startswith("_")):
+            self.set_status(name, state, text)
+        self._show_models(out["_models"])
+        r = out.get("_opensubtitles")
+        if isinstance(r, Exception):
+            self.set_status("opensubtitles", "erro", str(r))
+        elif r is not None:
+            self._connected(*r)
+            self._stored_accounts()
+        r = out.get("_tmdb")
+        if isinstance(r, Exception):
+            self.settings.setValue("tmdb/conferido", "")
+            self.set_status("tmdb", "erro", str(r))
+        elif r is not None:
+            self.settings.setValue("tmdb/chave", r)
+            self.settings.setValue("tmdb/conferido", datetime.now().strftime("%d/%m %H:%M"))
+            self._stored_accounts()
+
+    # ---------------------------------------------------------------- geral
+
+    def _page_geral(self, lay):
+        s = self.settings
+        box = QGroupBox("Avisos")
+        f = QFormLayout(box)
+        self.notify = QComboBox()
+        for text, data in config.NOTIFY_CHOICES:
+            self.notify.addItem(text, data)
+        self.notify.setCurrentIndex(max(self.notify.findData(config.notify_when(s)), 0))
+        self.notify.setToolTip("Notificação do sistema quando terminam os vídeos, a tradução, a transcrição\n"
+                               "ou a instalação de um modelo.")
+        f.addRow("Avisar quando terminar:", self.notify)
+        self.busy_check = QCheckBox("Perguntar antes de continuar se um jogo ou outro programa pesado estiver aberto")
+        self.busy_check.setChecked(config.warn_crowded(s))
+        self.busy_check.setToolTip("Antes de cada vídeo, o app mede o uso da placa de vídeo (tradução, transcrição e compressão\n"
+                                   "pela placa) ou do processador (compressão pelo processador) e espera a sua resposta.\n"
+                                   "Funciona com placas AMD; nas outras, só o processador é medido.")
+        f.addRow(self.busy_check)
+        lay.addWidget(box)
+        box = QGroupBox("Levar as configurações para outro computador")
+        v = QVBoxLayout(box)
+        v.addWidget(note("O arquivo leva idiomas, pastas, opções de saída, modelo, avisos e atalhos. Contas, senhas e chaves "
+                         "não entram. Exporta o que está gravado: clique em OK antes, se mudou algo agora."))
+        row = QHBoxLayout()
+        for icon, text, fn in (("document-export", "Exportar…", self.export_file), ("document-import", "Importar…", self.import_file)):
+            b = QPushButton(QIcon.fromTheme(icon), text)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(1)
+        v.addLayout(row)
+        lay.addWidget(box)
+
+    def export_file(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Exportar configurações", str(Path.home() / "apposoflix-configuracoes.json"),
+                                              "Configurações do ApposoFlix (*.json)")
+        if not path:
+            return
+        try:
+            Path(path).write_text(json.dumps(config.export_settings(self.settings), ensure_ascii=False, indent=2) + "\n",
+                                  encoding="utf-8")
+        except OSError as e:
+            QMessageBox.warning(self, self.windowTitle(), f"Não deu para gravar o arquivo:\n{e}")
+            return
+        QMessageBox.information(self, self.windowTitle(), "Configurações exportadas, sem contas nem chaves.")
+
+    def import_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Importar configurações", str(Path.home()),
+                                              "Configurações do ApposoFlix (*.json)")
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            if QMessageBox.question(self, self.windowTitle(), "Trocar as suas configurações pelas do arquivo?\n\n"
+                                    "Contas e chaves continuam como estão. O que você mudou nesta janela e ainda não "
+                                    "gravou se perde.") != QMessageBox.Yes:
+                return
+            config.import_settings(self.settings, data)
+        except (OSError, ValueError) as e:
+            reason = "o arquivo está danificado" if isinstance(e, json.JSONDecodeError) else e
+            QMessageBox.warning(self, self.windowTitle(), f"Não deu para importar: {reason}.")
+            return
+        self.accept()                       # já está gravado: a janela principal aplica
+
+    # ---------------------------------------------------------------- idiomas
+
+    def _page_idiomas(self, lay):
+        s = self.settings
+        box = QGroupBox("Legendas")
+        v = QVBoxLayout(box)
+        v.addWidget(note("O primeiro é o principal: a legenda nele vira a padrão do vídeo, e a busca na internet e a coluna "
+                         "Status se guiam por ele. A busca segue a ordem da lista."))
+        self.langs = LanguageList(config.subtitle_languages(s))
+        v.addWidget(self.langs)
+        self.sdh = QCheckBox("Preferir legendas SDH (para surdos: descrevem os sons e dizem quem fala)")
+        self.sdh.setChecked(config.prefer_sdh(s))
+        self.sdh.setToolTip("Vale para a legenda padrão dos vídeos abertos a partir de agora e para a recomendada na busca.\n"
+                            "Desmarcado: a SDH só é usada quando não há a comum no idioma.")
+        v.addWidget(self.sdh)
+        self.sync_new = QCheckBox("Sincronizar sozinho as legendas que entram nos vídeos")
+        self.sync_new.setChecked(config.auto_sync(s))
+        self.sync_new.setToolTip("Compara cada legenda de arquivo com o vídeo, em segundo plano, e acerta o tempo só quando tem\n"
+                                 "certeza. Na dúvida não mexe e avisa na coluna Status.")
+        v.addWidget(self.sync_new)
+        self.only_mine = QCheckBox("Abrir os vídeos só com as legendas dos meus idiomas marcadas")
+        self.only_mine.setChecked(config.only_my_languages(s))
+        self.only_mine.setToolTip("As legendas de dentro do vídeo em outros idiomas abrem desmarcadas (nada é apagado do original;\n"
+                                  "dá para marcar de novo). Áudios e legendas de arquivo não mudam. Se o vídeo não tem legenda\n"
+                                  "nos seus idiomas, ficam todas. Vale para os vídeos abertos a partir de agora.")
+        v.addWidget(self.only_mine)
+        lay.addWidget(box)
+        box = QGroupBox("Áudio e metadados")
+        f = QFormLayout(box)
+        self.audio = QComboBox()
+        self.audio.addItem("O que já é padrão em cada vídeo", "")
+        for k in config.SUBTITLE_CHOICES:
+            self.audio.addItem(lang_text(k), k)
+        self.audio.setCurrentIndex(max(self.audio.findData(config.audio_language(s)), 0))
+        self.audio.setToolTip("Nos vídeos com mais de um áudio, qual começa tocando. Vale para os vídeos abertos a partir "
+                              "de agora;\nsem áudio nesse idioma, fica o que já era padrão.")
+        f.addRow("Áudio padrão:", self.audio)
+        self.meta = QComboBox()
+        self.meta.addItem("O mesmo do aplicativo (Português do Brasil)", "")
+        for code, name in config.METADATA_CHOICES:
+            self.meta.addItem(name, code)
+        self.meta.setCurrentIndex(max(self.meta.findData(str(s.value("idiomas/metadados", "") or "")), 0))
+        self.meta.setToolTip("Títulos, sinopses e nomes de episódio do TMDB.\nTambém muda o nome das pastas e arquivos do Jellyfin.")
+        f.addRow("Metadados (TMDB):", self.meta)
+        lay.addWidget(box)
+        lay.addWidget(note("A tradução automática é sempre para português (Brasil), o único idioma em que ela foi testada."))
+
+    # ---------------------------------------------------------------- pastas
+
+    def _page_pastas(self, lay):
+        s = self.settings
+        self.folders: dict[str, FolderField] = {}
+
+        def field(form, key, label, placeholder):
+            w = FolderField(str(s.value(f"pastas/{key}", "") or ""), placeholder, label.rstrip(":"))
+            self.folders[key] = w
+            form.addRow(label, w)
+        box = QGroupBox("Biblioteca do Jellyfin")
+        v = QVBoxLayout(box)
+        v.addWidget(note("Com “Jellyfin, em outra pasta…”, cada vídeo vai sozinho para a biblioteca certa."))
+        f = QFormLayout()
+        field(f, "series", "Séries:", "ex.: /mnt/JELLY/Séries")
+        field(f, "filmes", "Filmes:", "ex.: /mnt/JELLY/Filmes")
+        v.addLayout(f)
+        lay.addWidget(box)
+        box = QGroupBox("Outras pastas")
+        f = QFormLayout(box)
+        field(f, "abrir", "Começar a abrir em:", "a última pasta usada")
+        field(f, "legendas", "Legendas do app:", "pasta interna do app")
+        self.folders["legendas"].edit.setToolTip("Legendas baixadas, traduzidas e geradas pelo áudio, separadas em subpastas.\n"
+                                                 "Mudar aqui não move as que já existem.")
+        lay.addWidget(box)
+        box = QGroupBox("Espaço usado pelo app")
+        grid = QGridLayout(box)
+        grid.setColumnStretch(0, 1)
+        grid.setHorizontalSpacing(16)
+        self.space: dict[str, tuple[QLabel, QPushButton]] = {}
+        for r, (kind, label) in enumerate(storage.KINDS):
+            size, clean = QLabel(), QPushButton(QIcon.fromTheme("edit-clear-all"), "Limpar")
+            clean.clicked.connect(lambda _=False, kind=kind: self._clear_space(kind))
+            for c, w in enumerate((QLabel(label), size, clean)):
+                grid.addWidget(w, r, c)
+            self.space[kind] = size, clean
+        lay.addWidget(box)
+        self._show_space()
+
+    def _show_space(self):
+        for kind, (label, button) in self.space.items():
+            n, size = storage.usage(self.settings, kind)
+            label.setText(f"{small_size(size)} · {n} arquivo{'' if n == 1 else 's'}" if n else "vazio")
+            button.setEnabled(n > 0)
+
+    def _clear_space(self, kind: str):
+        in_use = set()
+        if kind == "legendas":
+            if getattr(self.parent(), "ai_busy", lambda: False)():
+                QMessageBox.information(self, self.windowTitle(), "Espere a tradução ou a transcrição terminar.")
+                return
+            if QMessageBox.question(self, self.windowTitle(), "Apagar as legendas guardadas pelo app?\n\nAs que já estão dentro "
+                                    "dos vídeos prontos continuam lá, e as dos vídeos abertos agora não são apagadas. Para usar "
+                                    "as outras de novo, é preciso baixar (gasta a cota do dia), traduzir ou transcrever "
+                                    "outra vez.") != QMessageBox.Yes:
+                return
+            in_use = getattr(self.parent(), "subtitles_in_use", set)()
+        storage.clear(self.settings, kind, in_use)
+        self._show_space()
+
+    # ---------------------------------------------------------------- novas abas
+
+    def _page_abas(self, lay):
+        s = self.settings
+        lay.addWidget(note("Com que opções de saída uma aba nova começa. As abas com vídeos abertos não mudam."))
+        self.last_used = QRadioButton("As últimas opções que usei")
+        self.always = QRadioButton("Sempre estas:")
+        group = QButtonGroup(self)
+        for b in (self.last_used, self.always):
+            group.addButton(b)
+            lay.addWidget(b)
+        box = QGroupBox()
+        f = QFormLayout(box)
+        self.defaults: dict[str, QComboBox] = {}
+        for key, label in (("container", "Formato:"), ("compress", "Comprimir vídeo:"), ("out_mode", "Salvar:"),
+                           ("name_mode", "Nome do arquivo:"), ("title_mode", "Título interno:")):
+            combo = QComboBox()
+            for text, data in config.OUTPUT_CHOICES[key]:
+                if key != "name_mode" or data is not None:         # "Personalizado" precisa de um modelo: só na aba
+                    combo.addItem(text, data)
+            now = s.value(f"padrao/{key}", s.value(f"saida/{key}"))
+            combo.setCurrentIndex(max(next((i for i in range(combo.count()) if str(combo.itemData(i)) == now), 0), 0))
+            self.defaults[key] = combo
+            f.addRow(label, combo)
+        self.default_checks: dict[str, QCheckBox] = {}
+        for key, label in (("replace", "Mandar o original para a lixeira"),
+                           ("trash_subs", "Mandar as legendas usadas para a lixeira")):
+            cb = QCheckBox(label)
+            cb.setChecked(s.value(f"padrao/{key}", False, type=bool))
+            self.default_checks[key] = cb
+            f.addRow(cb)
+        lay.addWidget(box)
+        fixed = s.value("padrao/usar", False, type=bool)
+        (self.always if fixed else self.last_used).setChecked(True)
+        box.setEnabled(fixed)
+        self.always.toggled.connect(box.setEnabled)
+
+    # ---------------------------------------------------------------- contas
+
+    def _page_contas(self, lay):
+        s, cfg = self.settings, online_config(self.settings)
+        box = QGroupBox("OpenSubtitles.com (legendas na internet)")
+        outer = QVBoxLayout(box)
+        self._intro = note("Acha legendas prontas, de preferência as feitas para o seu arquivo exato. Precisa de uma "
+                           f"<b>chave da API</b>, grátis em <a href='{CONSUMERS_URL}'>opensubtitles.com/consumers</a>. "
+                           "Usuário e senha são opcionais: com login a cota diária de downloads é maior.", links=True)
+        outer.addWidget(self._intro)
+        self._fields = QWidget()
+        f = QFormLayout(self._fields)
+        f.setContentsMargins(0, 0, 0, 0)
+        self.key = QLineEdit(cfg["api_key"])
+        self.key.setPlaceholderText("cole aqui a chave da API")
+        self.key.setEchoMode(QLineEdit.PasswordEchoOnEdit)
+        f.addRow("Chave da API:", self.key)
+        self.user = QLineEdit(cfg["user"])
+        self.user.setPlaceholderText("nome de usuário do site (não o e-mail)")
+        f.addRow("Usuário:", self.user)
+        self.password = QLineEdit(cfg["password"])
+        self.password.setEchoMode(QLineEdit.Password)
+        f.addRow("Senha:", self.password)
+        self.remember = QCheckBox("Lembrar a senha neste computador")
+        self.remember.setChecked(bool(s.value("opensubtitles/senha", "")))
+        self.remember.setToolTip("Fica no arquivo de configurações do ApposoFlix, legível só pela sua conta\n"
+                                 "(não é criptografada). Desmarcado: o app pede de novo quando abrir.")
+        f.addRow(self.remember)
+        outer.addWidget(self._fields)
+        self.os_status = QLabel()
+        self.os_status.setWordWrap(True)
+        outer.addWidget(self.os_status)
+        row = QHBoxLayout()
+        self.test_btn = QPushButton(QIcon.fromTheme("network-connect"), "Conectar")
+        self.test_btn.setToolTip("Confere a chave e o login agora e mostra a cota de downloads de hoje")
+        self.test_btn.clicked.connect(self.test_login)
+        self.change_btn = QPushButton("Trocar chave ou conta…")
+        self.change_btn.clicked.connect(lambda: self._show_fields(True))
+        row.addWidget(self.test_btn)
+        row.addWidget(self.change_btn)
+        row.addStretch()
+        outer.addLayout(row)
+        lay.addWidget(box)
+        self._show_account()
+
+        from .tmdb import NOTICE
+        box = QGroupBox("TMDB (pôster e informações, o mesmo que o Jellyfin usa)")
+        v = QVBoxLayout(box)
+        v.addWidget(note("Mostra pôster, sinopse e nome dos episódios, e acerta os nomes das pastas para o Jellyfin. Chave "
+                         "grátis em <a href='https://www.themoviedb.org/settings/api'>themoviedb.org/settings/api</a> "
+                         "(serve a “Chave da API” ou o “Token de leitura”).", links=True))
+        row = QHBoxLayout()
+        self.tmdb = QLineEdit(tmdb_key(s))
+        self.tmdb.setPlaceholderText("cole aqui a chave ou o token do TMDB")
+        self.tmdb.setEchoMode(QLineEdit.PasswordEchoOnEdit)
+        test = QPushButton(QIcon.fromTheme("network-connect"), "Conferir")
+        test.setToolTip("Confere as contas e mostra o resultado em Status")
+        test.clicked.connect(lambda: (self.go("status"), self.check(online=True)))
+        row.addWidget(self.tmdb, 1)
+        row.addWidget(test)
+        v.addLayout(row)
+        v.addWidget(note(f"<small>{NOTICE}</small>"))
+        lay.addWidget(box)
+
+    def _show_fields(self, on: bool):
+        self._fields.setVisible(on)
+        self._intro.setVisible(on)
+        self.change_btn.setVisible(not on)
+        self.test_btn.setText("Conectar" if on else "Conferir de novo")
+
+    def _show_account(self):
+        s = self.settings
+        who, quota = str(s.value("opensubtitles/conectado", "") or ""), quota_text(s)
+        if who and self.key.text().strip():
+            self.os_status.setText(f"<b><span style='color:{GREEN}'>✔</span> Conectado</b>"
+                                   + (f" como {who}" if who != "-" else " (sem login)") + (f"<br>{quota}" if quota else ""))
+            self._show_fields(False)
+        else:
+            self.os_status.setText("Não conectado. Preencha e clique em Conectar." if not self.key.text().strip()
+                                   else "Ainda não conferido. Clique em Conectar.")
+            self._show_fields(True)
+
+    def _connected(self, client, who: str):
+        s = self.settings
+        s.setValue("opensubtitles/conectado", who)
+        remember_quota(s, client)
+        SESSION["password"] = self.password.text()
+        s.setValue("opensubtitles/chave", self.key.text().strip())
+        s.setValue("opensubtitles/usuario", self.user.text().strip())
+        self._show_account()
+
+    def test_login(self):
+        from .opensubs import OpenSubtitles, OSError_
+        key, user = self.key.text().strip(), self.user.text().strip()
+        logbook.hide_secret(key, user, self.password.text())
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            client = OpenSubtitles(key)
+            if user and self.password.text():
+                client.login(user, self.password.text())
+                client.user_info()
+            else:
+                client.check_key()
+            self._connected(client, user if client.token else "-")
+            self._stored_accounts()
+        except OSError_ as e:
+            logbook.problem("conectar ao OpenSubtitles", e)
+            self.settings.setValue("opensubtitles/conectado", "")
+            self.os_status.setText(f"<b><span style='color:{RED}'>✘</span> Não conectou:</b> {e}")
+            self.set_status("opensubtitles", "erro", str(e))
+            self._show_fields(True)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    # ---------------------------------------------------------------- tradução
+
+    def _page_traducao(self, lay):
+        from .transcribe import MODEL_SIZE
+        self.cfg_t = translate_config(self.settings)
+        box = QGroupBox("Modelo de tradução (Ollama, no seu computador)")
+        v = QVBoxLayout(box)
+        self.model_table = QTableWidget(0, 4)
+        self.model_table.setHorizontalHeaderLabels(["Modelo", "Tamanho", "Instalado", "Para que serve"])
+        self.model_table.verticalHeader().hide()
+        self.model_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.model_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.model_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        h = self.model_table.horizontalHeader()
+        for c in range(3):
+            h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(3, QHeaderView.Stretch)
+        self.model_table.setWordWrap(True)
+        self.model_table.setMinimumHeight(190)
+        self.model_table.currentCellChanged.connect(lambda *_: self._model_hint())
+        v.addWidget(self.model_table)
+        row = QHBoxLayout()
+        self.model_hint = QLabel()
+        self.model_hint.setWordWrap(True)
+        self.install_btn = QPushButton(QIcon.fromTheme("download"), "Instalar")
+        self.install_btn.clicked.connect(self._install)
+        self.remove_btn = QPushButton(QIcon.fromTheme("edit-delete"), "Remover…")
+        self.remove_btn.clicked.connect(self._remove_model)
+        self.stop_install = QPushButton(QIcon.fromTheme("process-stop"), "Parar")
+        self.stop_install.setToolTip("Instalar de novo continua de onde parou")
+        self.stop_install.clicked.connect(lambda: (installer().stop(), self.stop_install.setEnabled(False)))
+        row.addWidget(self.model_hint, 1)
+        for b in (self.install_btn, self.remove_btn, self.stop_install):
+            row.addWidget(b)
+        v.addLayout(row)
+        self.install_bar = QProgressBar()
+        v.addWidget(self.install_bar)
+        self.model_error = QLabel()
+        self.model_error.setWordWrap(True)
+        self.model_error.setStyleSheet(f"color: {RED};")
+        self.model_error.hide()
+        v.addWidget(self.model_error)
+        installer().progress.connect(self._install_step)
+        installer().ended.connect(self._install_ended)
+        f = QFormLayout()
+        self.tr_review = QComboBox()
+        self.tr_review.setToolTip("Segunda passada que relê a tradução com o contexto e corrige gênero, pronomes e\n"
+                                  "nomes. No teste com modelos que cabem em 8 GB mudou pouco e demorou bem mais.")
+        f.addRow("Revisão:", self.tr_review)
+        v.addLayout(f)
+        lay.addWidget(box)
+        box = QGroupBox("Transcrição do áudio (whisper.cpp)")
+        v = QVBoxLayout(box)
+        v.addWidget(note(f"Usa o modelo large-v3-turbo ({size_text(MODEL_SIZE)}), baixado uma vez só, na primeira "
+                         "transcrição. A situação aparece em Status."))
+        lay.addWidget(box)
+        self.models: dict[str, int] | None = None
+        self._show_models(None)
+
+    def _show_models(self, models: dict[str, int] | None):
+        from .translate import KNOWN_MODELS
+        picked = self.picked_model() if self.model_table.rowCount() else self.cfg_t["model"]
+        review = self.tr_review.currentData() if self.tr_review.count() else self.cfg_t["reviewer"]
+        self.models = models
+        installed = models or {}
+        rows = [(n, size, what) for n, size, what in KNOWN_MODELS]
+        known = {r[0] for r in rows}
+        rows += [(n, size, "Outro modelo do seu Ollama (não testado aqui)") for n, size in sorted(installed.items())
+                 if n not in known]
+        if picked not in {r[0] for r in rows}:
+            rows.append((picked, 0, "Escolhido antes; não está instalado"))
+        blocked = self.model_table.blockSignals(True)
+        self.model_table.setRowCount(len(rows))
+        for r, (name, size, what) in enumerate(rows):
+            has = name in installed
+            state = "não sei" if models is None else "✔ sim" if has else "não"
+            for c, text in enumerate((name + ("  ★ recomendado" if r == 0 else ""),
+                                      size_text(installed.get(name) or size) if installed.get(name) or size else "?",
+                                      state, what)):
+                item = QTableWidgetItem(text)
+                item.setData(Qt.UserRole, name)
+                self.model_table.setItem(r, c, item)
+            if has:                                  # etiqueta por cima: continua verde na linha escolhida
+                self.model_table.item(r, 2).setForeground(Qt.transparent)
+                self.model_table.setCellWidget(r, 2, QLabel(f"<span style='color:{GREEN}'>&nbsp;<b>✔</b> sim</span>"))
+            else:
+                self.model_table.removeCellWidget(r, 2)
+            if name == picked:
+                self.model_table.selectRow(r)
+        self.model_table.blockSignals(blocked)
+        self.model_table.resizeRowsToContents()
+        self.tr_review.clear()
+        self.tr_review.addItem("Não revisar", "")
+        for name in dict.fromkeys([*installed, *([review] if review else [])]):
+            self.tr_review.addItem(f"Revisar com {name} (mais lento)", name)
+        self.tr_review.setCurrentIndex(max(self.tr_review.findData(review or ""), 0))
+        self._model_hint()
+
+    def picked_model(self) -> str:
+        item = self.model_table.item(self.model_table.currentRow(), 0)
+        return item.data(Qt.UserRole) if item is not None else self.cfg_t["model"]
+
+    def _model_hint(self):
+        name, job = self.picked_model(), installer().job
+        missing = self.models is not None and name not in self.models
+        self.install_btn.setVisible(missing and job is None)
+        self.remove_btn.setVisible(self.models is not None and not missing and job is None)
+        self.stop_install.setVisible(job is not None and not job.remove)
+        self.stop_install.setEnabled(job is not None and not job.stop)
+        self.install_bar.setVisible(job is not None and not job.remove)
+        if job is not None:
+            self.install_bar.setValue(round(installer().fraction * 100))
+            self.model_hint.setText(f"Removendo {job.name}…" if job.remove else
+                                    f"Instalando <b>{job.name}</b>. Pode fechar esta janela: continua em segundo plano.")
+            return
+        self.model_hint.setText(f"Em uso: <b>{name}</b>. " + (
+            "O Ollama não respondeu: não dá para saber o que está instalado." if self.models is None else
+            "Falta instalar." if missing else ""))
+
+    def _install(self):
+        self.model_error.hide()
+        installer().start(self.picked_model())
+        self._model_hint()
+
+    def _remove_model(self):
+        name = self.picked_model()
+        if getattr(self.parent(), "ai_busy", lambda: False)():
+            QMessageBox.information(self, self.windowTitle(), "Espere a tradução terminar para remover um modelo.")
+            return
+        size = (self.models or {}).get(name, 0)
+        if QMessageBox.question(self, self.windowTitle(), f"Remover o modelo {name} do Ollama e liberar {size_text(size)}?\n\n"
+                                "Outros programas que usam esse modelo também ficam sem ele. Para usar de novo, é preciso "
+                                "baixar outra vez.") != QMessageBox.Yes:
+            return
+        self.model_error.hide()
+        installer().start(name, remove=True)
+        self._model_hint()
+
+    def _install_step(self, _name: str, f: float):
+        self.install_bar.setValue(round(f * 100))
+
+    def _install_ended(self, name: str, removed: bool, error: str):
+        if error and error != "parado":
+            self.model_error.setText(f"{name}: {error}")
+            self.model_error.show()
+        self._model_hint()
+        self.check(online=False)            # a lista e o Status passam a mostrar o que mudou
+
+    # ---------------------------------------------------------------- atalhos
+
+    def _page_atalhos(self, lay):
+        lay.addWidget(note("Clique num atalho e aperte as teclas novas. O × deixa a ação sem atalho."))
+        self.keys: dict[str, QKeySequenceEdit] = {}
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setColumnStretch(0, 1)
+        r, last = 0, ""
+        for name, group, label, _default in config.SHORTCUTS:
+            if group != last:
+                grid.addWidget(QLabel(f"<b>{group}</b>"), r, 0)
+                r, last = r + 1, group
+            edit = QKeySequenceEdit(QKeySequence(config.shortcut(self.settings, name)))
+            edit.setMaximumSequenceLength(1)
+            edit.setClearButtonEnabled(True)
+            edit.setMinimumWidth(190)
+            edit.keySequenceChanged.connect(lambda *_: self._key_conflicts())
+            self.keys[name] = edit
+            grid.addWidget(QLabel("    " + label), r, 0)
+            grid.addWidget(edit, r, 1)
+            r += 1
+        self.key_warning = QLabel()
+        self.key_warning.setWordWrap(True)
+        self.key_warning.setStyleSheet(f"color: {RED};")
+        self.key_warning.hide()
+        reset = QPushButton(QIcon.fromTheme("edit-undo"), "Voltar aos atalhos de fábrica")
+        reset.clicked.connect(lambda: [self.keys[n].setKeySequence(QKeySequence(d)) for n, _, _, d in config.SHORTCUTS])
+        lay.addWidget(reset, 0, Qt.AlignLeft)
+        lay.addWidget(self.key_warning)
+        lay.addLayout(grid)
+
+    def _key_conflicts(self) -> list[str]:
+        used: dict[str, list[str]] = {}
+        for name, _, label, _ in config.SHORTCUTS:
+            text = self.keys[name].keySequence().toString()
+            if text:
+                used.setdefault(text, []).append(label)
+        out = [f"{k}: {' e '.join(f'“{x}”' for x in v)}" for k, v in used.items() if len(v) > 1]
+        self.key_warning.setText("Atalho repetido. " + "; ".join(out))
+        self.key_warning.setVisible(bool(out))
+        return out
+
+    # ---------------------------------------------------------------- gravar
+
+    def save(self):
+        if self._key_conflicts():
+            self.go("atalhos")
+            self.stack.currentWidget().ensureWidgetVisible(self.key_warning)
+            return
+        s = self.settings
+        s.setValue("idiomas/legendas", ", ".join(self.langs.languages()))
+        s.setValue("idiomas/audio", self.audio.currentData())
+        s.setValue("idiomas/sdh", self.sdh.isChecked())
+        s.setValue("legendas/sincronizar", self.sync_new.isChecked())
+        s.setValue("legendas/so_meus_idiomas", self.only_mine.isChecked())
+        s.setValue("avisos/fim", self.notify.currentData())
+        s.setValue("avisos/ocupado", self.busy_check.isChecked())
+        s.setValue("idiomas/metadados", self.meta.currentData())
+        for key, w in self.folders.items():
+            s.setValue(f"pastas/{key}", w.text())
+        s.setValue("padrao/usar", self.always.isChecked())
+        if self.always.isChecked():
+            for key, combo in self.defaults.items():
+                s.setValue(f"padrao/{key}", str(combo.currentData()))
+            for key, cb in self.default_checks.items():
+                s.setValue(f"padrao/{key}", cb.isChecked())
+        if self.key.text().strip() != str(s.value("opensubtitles/chave", "") or "") or \
+                self.user.text().strip() != str(s.value("opensubtitles/usuario", "") or ""):
+            s.setValue("opensubtitles/conectado", "")     # mudou a conta: conferir de novo
+        if self.tmdb.text().strip() != tmdb_key(s):
+            s.setValue("tmdb/conferido", "")
+        s.setValue("tmdb/chave", self.tmdb.text().strip())
+        s.setValue("opensubtitles/chave", self.key.text().strip())
+        s.setValue("opensubtitles/usuario", self.user.text().strip())
+        SESSION["password"] = self.password.text()
+        s.setValue("opensubtitles/senha", self.password.text() if self.remember.isChecked() else "")
+        s.setValue("traducao/modelo", self.picked_model())
+        s.setValue("traducao/revisao", self.tr_review.currentData() or "")
+        for name, _, _, default in config.SHORTCUTS:
+            text = self.keys[name].keySequence().toString()
+            if text == QKeySequence(default).toString():
+                s.remove(f"atalhos/{name}")               # igual ao de fábrica: segue o de fábrica
+            else:
+                s.setValue(f"atalhos/{name}", text)
+        s.sync()
+        try:
+            os.chmod(s.fileName(), 0o600)
+        except OSError:
+            pass
+        self.accept()

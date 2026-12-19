@@ -10,16 +10,20 @@ tem deslocamento único: find_pieces acha um para cada trecho e tira as falas da
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import tempfile
+import threading
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 from .cognates import EN_PT
+from .memo import Memo
 from .plan import TEXT_SUB_CODECS, Track
 from .probe import MediaInfo
 from .subshift import piece_offset, read_cues, retime
@@ -50,6 +54,11 @@ class SyncError(RuntimeError):
     pass
 
 
+_SIGNALS, _CUES = Memo(12), Memo(60)
+_DECODERS = threading.BoundedSemaphore(max(2, (os.cpu_count() or 4) // 2))     # ffmpeg ao mesmo tempo, no app todo
+PART = 480          # o áudio é lido em pedaços de pelo menos 8 min, ao mesmo tempo (o decodificador usa um núcleo só)
+
+
 def cue_signal(cues: list[tuple[float, float]], length: int, scale: float = 1.0) -> np.ndarray:
     sig = np.zeros(length, dtype=np.float32)
     for a, b in cues:
@@ -61,6 +70,11 @@ def cue_signal(cues: list[tuple[float, float]], length: int, scale: float = 1.0)
 
 def track_cues(info: MediaInfo, track: Track, ffmpeg: str = "ffmpeg") -> list[tuple[float, float]]:
     """Falas (início, fim) de uma legenda de texto, de arquivo ou de dentro do vídeo (sem ajuste de tempo)."""
+    return _CUES.get(track.path if track.external else info.path, track.stream,
+                     lambda: _read_track_cues(info, track, ffmpeg))
+
+
+def _read_track_cues(info: MediaInfo, track: Track, ffmpeg: str) -> list[tuple[float, float]]:
     from .ocr import is_pgs, pgs_pictures
     if track.external and not is_pgs(track):
         return read_cues(track.path)
@@ -79,18 +93,39 @@ def track_cues(info: MediaInfo, track: Track, ffmpeg: str = "ffmpeg") -> list[tu
 
 def speech_signal(info: MediaInfo, audio: Track, ffmpeg: str = "ffmpeg") -> np.ndarray:
     """Quanto de voz há a cada 10 ms no áudio (0–1), pelo canal central quando existe."""
+    return _SIGNALS.get(info.path, audio.stream, lambda: _read_speech(info, audio, ffmpeg))
+
+
+def _read_speech(info: MediaInfo, audio: Track, ffmpeg: str) -> np.ndarray:
     rate = 8000
-    center = audio.channels >= 6
-    af = ("pan=mono|c0=FC," if center else "") + "highpass=f=250,lowpass=f=3000"
-    cmd = [ffmpeg, "-v", "error", "-nostdin", "-i", str(info.path), "-map", f"0:{audio.stream}",
-           "-af", af, "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"]
-    r = subprocess.run(cmd, capture_output=True, timeout=1800)
-    if r.returncode != 0 or not r.stdout:
-        raise SyncError(r.stderr.decode(errors="replace").strip()[-200:] or "não deu para ler o áudio")
-    x = np.frombuffer(r.stdout, dtype=np.int16).astype(np.float32)
     step = rate // RATE
-    n = len(x) // step
-    energy = np.log10((x[: n * step].reshape(n, step) ** 2).mean(axis=1) + 1.0)
+    af = ("pan=mono|c0=FC," if audio.channels >= 6 else "") + "highpass=f=250,lowpass=f=3000"
+    parts = min(4, max(1, int(info.duration // PART)))
+    size = int(info.duration / parts) if parts > 1 else 0         # segundos inteiros: os pedaços emendam exatos
+
+    def read(i: int) -> np.ndarray:
+        """Energia a cada 10 ms do pedaço i (o último vai até o fim do arquivo)."""
+        last = i == parts - 1
+        cmd = [ffmpeg, "-v", "error", "-nostdin"] + (["-ss", str(i * size)] if i else []) + \
+              ([] if last else ["-t", str(size)]) + \
+              ["-i", str(info.path), "-map", f"0:{audio.stream}", "-af", af, "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"]
+        with _DECODERS:
+            r = subprocess.run(cmd, capture_output=True, timeout=1800)
+        if r.returncode != 0 or (not r.stdout and parts == 1):
+            raise SyncError(r.stderr.decode(errors="replace").strip()[-200:] or "não deu para ler o áudio")
+        x = np.frombuffer(r.stdout, dtype=np.int16).astype(np.float32)
+        n = len(x) // step
+        e = np.log10((x[: n * step].reshape(n, step) ** 2).mean(axis=1) + 1.0) if n else np.zeros(0, dtype=np.float32)
+        if not last:                       # o pedaço seguinte começa no lugar certo, mesmo faltando som neste
+            e = np.pad(e[: size * RATE], (0, max(0, size * RATE - len(e))))
+        return e
+    if parts == 1:
+        energy = read(0)
+    else:
+        with ThreadPoolExecutor(parts) as pool:
+            energy = np.concatenate(list(pool.map(read, range(parts))))
+    if not len(energy):
+        raise SyncError("não deu para ler o áudio")
     # Voz = acima de um limiar entre o "silêncio" e o "alto" deste áudio; suaviza 100 ms
     low, high = np.percentile(energy, 20), np.percentile(energy, 97)
     sig = np.clip((energy - (low + 0.35 * (high - low))) / max(high - low, 1e-6) * 4, 0, 1)
@@ -98,13 +133,20 @@ def speech_signal(info: MediaInfo, audio: Track, ffmpeg: str = "ffmpeg") -> np.n
     return np.convolve(sig, kernel, mode="same").astype(np.float32)
 
 
-def _best_lag(ref: np.ndarray, sub: np.ndarray, max_shift: int) -> tuple[int, float]:
-    """Deslocamento (em amostras; + = atrasar a legenda) com maior correlação e a sua força."""
-    a = ref - ref.mean()
-    b = sub - sub.mean()
-    n = len(a) + len(b)
-    size = 1 << (n - 1).bit_length()
-    corr = np.fft.irfft(np.fft.rfft(a, size) * np.conj(np.fft.rfft(b, size)), size)
+def _fft_size(n: int) -> int:
+    """Menor tamanho ≥ n só com fatores 2, 3 e 5 (a FFT é rápida neles)."""
+    best = 1 << (n - 1).bit_length()
+    for five in (1, 5, 25, 125):
+        for three in (1, 3, 9, 27):
+            k = five * three
+            best = min(best, k << max(0, (-(-n // k) - 1).bit_length()))
+    return best
+
+
+def _best_lag(spectrum: np.ndarray, size: int, sub: np.ndarray, max_shift: int) -> tuple[int, float]:
+    """Deslocamento (em amostras; + = atrasar a legenda) com maior correlação e a sua força.
+    spectrum: FFT da referência sem a média; size precisa de folga de max_shift para um lado não dar a volta."""
+    corr = np.fft.irfft(spectrum * np.conj(np.fft.rfft(sub - sub.mean(), size)), size)
     # corr[k] = soma a[i+k]·b[i]  → k > 0: a fala aparece depois na referência → atrasar a legenda
     lags = np.concatenate([np.arange(0, max_shift + 1), np.arange(-max_shift, 0)])
     values = np.concatenate([corr[: max_shift + 1], corr[size - max_shift:]])
@@ -118,9 +160,11 @@ def find_offset(ref: np.ndarray, cues: list[tuple[float, float]], max_shift: flo
     if len(cues) < 10:
         raise SyncError("legenda com poucas falas para sincronizar")
     best = None
+    shift = int(max_shift * RATE)
+    size = _fft_size(len(ref) + shift + 1)
+    spectrum = np.fft.rfft(ref - ref.mean(), size)
     for scale in SCALES:
-        sub = cue_signal(cues, len(ref), scale)
-        lag, score = _best_lag(ref, sub, int(max_shift * RATE))
+        lag, score = _best_lag(spectrum, size, cue_signal(cues, len(ref), scale), shift)
         if scale != 1.0:
             score *= 0.95       # só troca a taxa de quadros se ficar claramente melhor
         if best is None or score > best[2]:

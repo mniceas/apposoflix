@@ -14,7 +14,7 @@ import shutil
 import tempfile
 import uuid
 
-from .naming import LANGUAGES, OTHER_NAMES, EpisodeKey, SubTags, guess_language, series_name
+from .naming import LANGUAGES, OTHER_NAMES, EpisodeKey, SubTags, guess_language, PREFERRED, is_main, prefers_sdh, same_language, series_name
 from .probe import IMAGE_SUB_CODECS, MP4_BAD_AUDIO, MediaInfo
 
 TEMP_TAG = ".apposoflix-tmp"
@@ -141,10 +141,24 @@ def refine_from_title(key: str, title: str) -> str:
     return key
 
 
+def best_main(tracks: list[Track]) -> Track | None:
+    """A melhor legenda no idioma principal para ser a padrão: completa e, entre duas, SDH só se for a preferência."""
+    found = [t for t in tracks if t.kind == "subtitle" and t.keep and is_main(t.language) and not t.forced]
+    return min(found, key=lambda t: t.sdh != prefers_sdh(), default=None)
+
+
+def takes_over(new: Track, others: list[Track]) -> bool:
+    """A legenda que chega deve virar a padrão? Sim, no idioma principal, se não for o tipo (SDH ou não) menos desejado."""
+    if not is_main(new.language) or new.forced:
+        return False
+    old = best_main(others)
+    return old is None or new.sdh == prefers_sdh() or old.sdh != prefers_sdh()
+
+
 def tracks_from(info: MediaInfo, subtitle_files: list[tuple[Path, SubTags]] = ()) -> list[Track]:
     """Faixas de um vídeo: as que já estão nele + legendas externas pareadas.
 
-    Se chega uma legenda externa em pt-BR/português (não forçada), ela vira a padrão e as
+    Se chega uma legenda externa no idioma principal (não forçada), ela vira a padrão e as
     legendas antigas deixam de ser padrão.
     """
     tracks: list[Track] = []
@@ -169,7 +183,13 @@ def tracks_from(info: MediaInfo, subtitle_files: list[tuple[Path, SubTags]] = ()
                 t.default = not seen
                 seen = True
     new = [external_track(p, t) for p, t in subtitle_files]
-    main = next((t for t in new if t.language in ("pt-br", "por") and not t.forced and not t.sdh), None)
+    main = best_main(new)
+    if main is not None and not takes_over(main, tracks):
+        main = None
+    if main is None and prefers_sdh():             # sem arquivo novo: entre as do vídeo, a SDH
+        now, best = next((t for t in tracks if t.kind == "subtitle" and t.default), None), best_main(tracks)
+        if best is not None and best.sdh and now is not None and is_main(now.language) and not now.forced:
+            main = best
     if main:
         for t in tracks:
             if t.kind == "subtitle":
@@ -456,10 +476,27 @@ def keep_languages(tracks: list[Track], audio: set[str], subtitles: set[str]) ->
             if kind == "audio":
                 kept[0].default = True
             else:
-                main = next((t for t in kept if t.language in ("pt-br", "por") and not t.forced and not t.sdh), None)
+                main = best_main(kept)
                 if main:
                     main.default = True
     return notes
+
+
+def keep_only_mine(tracks: list[Track]) -> int:
+    """Ao abrir: desmarca as legendas do vídeo fora dos idiomas preferidos. Não mexe nos áudios, nas legendas de
+    arquivo nem nas sem idioma; se nenhuma do vídeo é dos preferidos, ficam todas. Devolve quantas saíram."""
+    inside = [t for t in tracks if t.kind == "subtitle" and not t.external]
+    mine = [t for t in inside if any(same_language(t.language, p) for p in PREFERRED)]
+    if not mine:
+        return 0
+    out = [t for t in inside if t.keep and t.language != "und" and t not in mine]
+    for t in out:
+        t.keep = t.default = False
+    if not any(t.kind == "subtitle" and t.default for t in tracks) and any(is_main(t.language) for t in out + mine):
+        best = best_main(tracks)
+        if best is not None:
+            best.default = True
+    return len(out)
 
 
 def counterpart(source: list[Track], track: Track, target: list[Track]) -> Track | None:
@@ -541,3 +578,14 @@ def apply_to(source: list[Track], target: list[Track]) -> tuple[int, int]:
             for t in defaults:
                 t.default = t is keep
     return done, missing
+
+
+def prefer_audio(tracks: list[Track], language: str) -> bool:
+    """Deixa como padrão o primeiro áudio no idioma preferido; sem áudio nesse idioma, não muda nada."""
+    audios = [t for t in tracks if t.kind == "audio" and t.keep]
+    main = next((t for t in audios if same_language(t.language, language)), None) if language else None
+    if main is None or main.default:
+        return False
+    for t in audios:
+        t.default = t is main
+    return True

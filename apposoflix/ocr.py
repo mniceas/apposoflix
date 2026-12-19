@@ -8,15 +8,20 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import functools
+import os
 import re
 import struct
 import subprocess
 import tempfile
-from dataclasses import dataclass, field
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
+from .memo import Memo
 from .plan import Track
 from .probe import MediaInfo
 from .transcribe import Cue, data_dir
@@ -38,7 +43,20 @@ def is_pgs(track: Track) -> bool:
 
 # ---------------------------------------------------------------- Tesseract
 
+@functools.cache
 def _library():
+    """A biblioteca, com um núcleo por leitor: são vários leitores ao mesmo tempo (ver ocr_track)."""
+    before = os.environ.get("OMP_THREAD_LIMIT")
+    os.environ["OMP_THREAD_LIMIT"] = "1"            # só vale na hora de abrir a biblioteca
+    try:
+        return _open_library()
+    finally:
+        os.environ.pop("OMP_THREAD_LIMIT")
+        if before is not None:
+            os.environ["OMP_THREAD_LIMIT"] = before
+
+
+def _open_library():
     for name in ("libtesseract.so.5.5", "libtesseract.so.5", "libtesseract.so", ctypes.util.find_library("tesseract")):
         if not name:
             continue
@@ -173,38 +191,34 @@ def read_sup(data: bytes) -> list[Picture]:
     return out
 
 
+# cor solta(s) | fim da linha | N transparentes (curto, longo) | N da cor (curto, longo)
+_RLE = re.compile(rb"([^\0]+)|\0(?:(\0)|([\x01-\x3f])|([\x40-\x7f].)|([\x80-\xbf].)|([\xc0-\xff]..))", re.S)
+
+
 def _decode(w: int, h: int, rle: bytes) -> np.ndarray:
-    img = np.zeros((h, w), dtype=np.uint8)
-    x = y = i = 0
-    n = len(rle)
-    while i < n and y < h:
-        c = rle[i]
-        i += 1
-        if c:
-            run = 1
-        else:
-            if i >= n:
+    out, line = bytearray(), w
+    for m in _RLE.finditer(rle):
+        kind, v = m.lastindex, m.group(m.lastindex)
+        if kind == 1:
+            out += v
+        elif kind == 2:                                   # completa (ou corta) a linha
+            if len(out) < line:
+                out += bytes(line - len(out))
+            else:
+                del out[line:]
+            line += w
+            if line > w * h:
                 break
-            f = rle[i]
-            i += 1
-            if f == 0:                                    # fim da linha
-                x, y = 0, y + 1
-                continue
-            run = f & 0x3F
-            if f & 0x40:
-                if i >= n:
-                    break
-                run = run << 8 | rle[i]
-                i += 1
-            if f & 0x80:
-                if i >= n:
-                    break
-                c = rle[i]
-                i += 1
-        if c:
-            img[y, x:x + run] = c
-        x += run
-    return img
+        elif kind == 3:
+            out += bytes(v[0])
+        elif kind == 4:
+            out += bytes((v[0] & 0x3F) << 8 | v[1])
+        elif kind == 5:
+            out += v[1:] * (v[0] & 0x3F)
+        else:
+            out += v[2:] * ((v[0] & 0x3F) << 8 | v[1])
+    del out[w * h:]
+    return np.frombuffer(bytes(out).ljust(w * h, b"\0"), dtype=np.uint8).reshape(h, w)
 
 
 def render(pic: Picture) -> np.ndarray | None:
@@ -224,7 +238,15 @@ def render(pic: Picture) -> np.ndarray | None:
     return (255 * (1 - page)).astype(np.uint8)
 
 
+_PICTURES, _TEXTS = Memo(2), Memo(30)       # as imagens ocupam dezenas de MB; os textos, quase nada
+
+
 def pgs_pictures(info: MediaInfo, track: Track, ffmpeg: str = "ffmpeg") -> list[Picture]:
+    return _PICTURES.get(track.path if track.external else info.path, track.stream,
+                         lambda: _read_pictures(info, track, ffmpeg))
+
+
+def _read_pictures(info: MediaInfo, track: Track, ffmpeg: str) -> list[Picture]:
     if not is_pgs(track):
         raise OcrError("só sei ler legenda de imagem do tipo PGS (Blu-ray)")
     if track.external:
@@ -261,26 +283,60 @@ def tidy(text: str, english: bool = True) -> str:
 
 def ocr_track(info: MediaInfo, track: Track, progress=None, should_stop=lambda: False, limit: int = 0) -> list[Cue]:
     """Falas (tempo + texto) de uma legenda de imagem."""
-    tess = Tesseract(track.language)
+    found = _TEXTS.get(track.path if track.external else info.path, (track.stream, track.language, limit),
+                       lambda: _ocr_track(info, track, progress, should_stop, limit))
+    return [replace(c) for c in found]          # quem chamou pode mexer nos tempos
+
+
+def _ocr_track(info: MediaInfo, track: Track, progress, should_stop, limit: int) -> list[Cue]:
+    pics = pgs_pictures(info, track)
+    workers = 1 if limit or len(pics) < 40 else min(6, max(1, (os.cpu_count() or 4) // 2))
+    readers = [Tesseract(track.language)]
+    todo, done, lock = iter(enumerate(pics)), 0, threading.Lock()
+    texts: list[str] = [""] * len(pics)
+    failed = threading.Event()
+
+    def read(tess, stop_at: int = 0):
+        """Cada leitor pega a próxima imagem livre, até acabar."""
+        nonlocal done
+        hits = 0
+        try:
+            while not failed.is_set() and not should_stop() and not (stop_at and hits >= stop_at):
+                with lock:
+                    i, pic = next(todo, (None, None))
+                if pic is None:
+                    return
+                page = render(pic)
+                texts[i] = tidy(tess.read(page), track.language in ("eng", "und")) if page is not None else ""
+                if texts[i] and texts[i] != texts[i - 1]:
+                    hits += 1
+                with lock:
+                    done += 1
+                    if progress and done % 10 == 0:
+                        progress(done / len(pics))
+        except BaseException:
+            failed.set()                   # os outros leitores param
+            raise
     try:
-        pics = pgs_pictures(info, track)
-        out: list[Cue] = []
-        for i, pic in enumerate(pics):
-            if limit and len(out) >= limit:
-                break
-            if should_stop():
-                raise OcrError("cancelado")
-            page = render(pic)
-            text = tidy(tess.read(page), track.language in ("eng", "und")) if page is not None else ""
-            if text:
-                if out and out[-1].text == text and pic.start - out[-1].end < 0.1:
-                    out[-1].end = pic.end
-                else:
-                    out.append(Cue(pic.start, pic.end, text))
-            if progress and i % 10 == 0:
-                progress(i / max(len(pics), 1))
+        if workers == 1:
+            read(readers[0], limit)
+        else:
+            readers += [Tesseract(track.language) for _ in range(workers - 1)]
+            with ThreadPoolExecutor(workers) as pool:
+                for f in [pool.submit(read, t) for t in readers]:
+                    f.result()
     finally:
-        tess.close()
+        for t in readers:
+            t.close()
+    if should_stop():
+        raise OcrError("cancelado")
+    out: list[Cue] = []
+    for pic, text in zip(pics, texts):
+        if text:
+            if out and out[-1].text == text and pic.start - out[-1].end < 0.1:
+                out[-1].end = pic.end
+            else:
+                out.append(Cue(pic.start, pic.end, text))
     if not out:
         raise OcrError("não reconheci texto nessa legenda de imagem")
     return out

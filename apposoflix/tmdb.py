@@ -128,6 +128,14 @@ class TMDB:
 
     # ------------------------------------------------------------ API
 
+    def check_key(self) -> None:
+        """Pergunta ao TMDB se a chave vale (sem usar o cache); TMDBError se não."""
+        kept, self.cache = self.cache, None
+        try:
+            self._get("configuration")
+        finally:
+            self.cache = kept
+
     def search(self, kind: str, query: str, year: int | None = None) -> list[Work]:
         if kind == "serie":
             data = self._get("search/tv", query=query, first_air_date_year=year)

@@ -57,13 +57,62 @@ def _post(path: str, body: dict, base: str = OLLAMA, timeout: float = TIMEOUT) -
         raise TranslateError("o Ollama não está rodando (no Konsole: sudo systemctl enable --now ollama)") from e
 
 
-def installed_models(base: str = OLLAMA) -> list[str]:
-    req = urllib.request.Request(base + "/api/tags")
+# Modelos testados (medidas no CLAUDE.md): nome, tamanho em bytes, para que serve. O primeiro é o recomendado.
+KNOWN_MODELS = ((FAST, 3_298_875_707, "Rápido: ~2 min/episódio"),
+                (BEST, 8_109_827_612, "Melhor: ~12 min/episódio"),
+                ("qwen3:8b", 5_225_388_164, "Serve mais para a revisão"))
+
+
+def model_sizes(base: str = OLLAMA) -> dict[str, int] | None:
+    """Modelos instalados e o tamanho de cada um; None = o Ollama não responde."""
     try:
-        with urllib.request.urlopen(req, timeout=5) as r:
-            return [m["name"] for m in json.loads(r.read()).get("models", [])]
+        with urllib.request.urlopen(urllib.request.Request(base + "/api/tags"), timeout=5) as r:
+            return {m["name"]: int(m.get("size") or 0) for m in json.loads(r.read()).get("models", [])}
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-        return []
+        return None
+
+
+def pull_model(name: str, progress=None, should_stop=lambda: False, base: str = OLLAMA) -> None:
+    """Baixa um modelo pelo Ollama. Parado no meio, a próxima vez continua de onde estava."""
+    req = urllib.request.Request(base + "/api/pull", data=json.dumps({"model": name, "stream": True}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    parts: dict[str, tuple[int, int]] = {}            # o modelo vem em vários arquivos
+    ok = False
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            for line in r:
+                if should_stop():
+                    raise TranslateError("parado")
+                d = json.loads(line or b"{}")
+                if d.get("error"):
+                    raise TranslateError(f"o Ollama não conseguiu baixar: {d['error']}")
+                if d.get("total") and d.get("digest"):
+                    parts[d["digest"]] = (int(d.get("completed") or 0), int(d["total"]))
+                    if progress:
+                        # o primeiro arquivo é o modelo em si; os outros são pequenos
+                        progress(sum(a for a, _ in parts.values()) / sum(b for _, b in parts.values()))
+                ok = d.get("status") == "success"
+    except urllib.error.HTTPError as e:
+        raise TranslateError(f"o Ollama respondeu com erro {e.code}: {e.read().decode(errors='replace')[:200]}") from e
+    except (OSError, ValueError) as e:
+        raise TranslateError("a conexão com o Ollama caiu; instale de novo para continuar de onde parou") from e
+    if not ok:
+        raise TranslateError("o download não terminou; instale de novo para continuar de onde parou")
+
+
+def delete_model(name: str, base: str = OLLAMA) -> None:
+    req = urllib.request.Request(base + "/api/delete", data=json.dumps({"model": name}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="DELETE")
+    try:
+        urllib.request.urlopen(req, timeout=60).close()
+    except urllib.error.HTTPError as e:
+        raise TranslateError(f"o Ollama respondeu com erro {e.code}") from e
+    except OSError as e:
+        raise TranslateError("o Ollama não está respondendo") from e
+
+
+def installed_models(base: str = OLLAMA) -> list[str]:
+    return list(model_sizes(base) or {})
 
 
 def chat(model: Model, system: str, user: str, base: str = OLLAMA, think: bool = False) -> str:

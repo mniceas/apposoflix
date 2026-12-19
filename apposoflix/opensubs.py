@@ -21,7 +21,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import __version__
+from . import __version__, naming
 
 API_URL = "https://api.opensubtitles.com/api/v1/"
 USER_AGENT = f"ApposoFlix v{__version__}"
@@ -156,7 +156,7 @@ def rank(results: list[Result], video_name: str, languages: list[str], quality: 
                    - (3000 if r.foreign_parts_only else 0) - (1000 if r.machine_translated else 0)
                    + (250 if same_fps else -250 if fps_bad else 0 if near_fps else 150)
                    + (120 if my_source and src == my_source else 0) - 110 * far + overlap * 60
-                   + (15 if r.trusted else 0) - (20 if r.hearing_impaired else 0)
+                   + (15 if r.trusted else 0) - (0 if r.hearing_impaired == naming.prefers_sdh() else 60)
                    + 6 * math.log10(1 + max(r.downloads, 0)))
     return sorted(results, key=lambda r: r.score, reverse=True)
 
