@@ -508,6 +508,52 @@ class Elided(QLabel):
         self._fit()
 
 
+class TabChoice(QComboBox):
+    """Opção da aba que um vídeo pode ignorar: se o nome ou a pasta dele foi editado à mão, mostra
+    "Personalizado neste vídeo". currentData() continua sendo a opção da aba, que vale para os outros."""
+    overridden = Signal()         # escolheu outra opção: o que foi editado à mão neste vídeo deixa de valer
+
+    def __init__(self, label: str):
+        super().__init__()
+        self.label = label
+        self.tab_index: int | None = None       # opção da aba enquanto mostra a personalizada
+        self.currentIndexChanged.connect(self._picked)
+
+    def currentData(self, role=Qt.UserRole):
+        return self.itemData(self.currentIndex() if self.tab_index is None else self.tab_index, role)
+
+    def set_tab(self, index: int):
+        """Muda a opção da aba sem mexer no que foi editado neste vídeo."""
+        if self.tab_index is None:
+            self.setCurrentIndex(index)
+        else:
+            self.tab_index = index
+
+    def show_manual(self, on: bool):
+        if on == (self.tab_index is not None):
+            return
+        blocked = self.blockSignals(True)
+        if on:
+            self.tab_index = self.currentIndex()
+            self.addItem(self.label)
+            self.setCurrentIndex(self.count() - 1)
+            self.setItemData(self.count() - 1, "Editado à mão neste vídeo. Os outros vídeos da aba seguem a opção:\n"
+                             + self.itemText(self.tab_index), Qt.ToolTipRole)
+        else:
+            self.setCurrentIndex(self.tab_index)
+            self.removeItem(self.count() - 1)
+            self.tab_index = None
+        self.blockSignals(blocked)
+
+    def _picked(self, index: int):
+        if self.tab_index is not None and index != self.count() - 1:
+            self.tab_index = None
+            blocked = self.blockSignals(True)
+            self.removeItem(self.count() - 1)
+            self.blockSignals(blocked)
+            self.overridden.emit()
+
+
 def green_arrow() -> QLabel:
     arrow = QLabel("➜")
     font = arrow.font()
@@ -523,6 +569,7 @@ def green_arrow() -> QLabel:
 # ------------------------------------------------------------------ utilidades
 
 COL_EP, COL_VIDEO, COL_FORMAT, COL_AUDIO, COL_SUBS, COL_STATUS = range(6)
+NO_AUDIO = "Nenhum áudio marcado: marque pelo menos um, senão o vídeo não é processado."
 LIBRARY_MODES = ("library", "library_here")
 EP_HEADERS = ["Ep. / Ano", "Vídeo", "Formato", "Áudios", "Legendas", "Status"]
 TRACK_HEADERS = ["Manter", "Tipo", "Formato", "Idioma", "Nome da faixa", "Padrão", "Forçada",
@@ -1440,19 +1487,21 @@ class Workspace(QWidget):
         self.info_button.setIcon(QIcon.fromTheme("sidebar-collapse-right" if on else "sidebar-expand-right",
                                                  QIcon.fromTheme("documentinfo")))
 
-    def _subs_in_focus(self) -> list[Track]:
-        return [t for ep in self._selected_episodes() for t in ep.tracks or [] if t.kind == "subtitle"]
+    def _in_focus(self, kind: str) -> list[Track]:
+        return [t for ep in self._selected_episodes() for t in ep.tracks or [] if t.kind == kind]
 
     def _refresh_marks(self):
         videos = [ep for ep in self.episodes if not ep.error]
         on = any(ep.checked for ep in videos)
         self.mark_videos.setText("Desmarcar todos os arquivos" if on else "Marcar todos os arquivos")
         self.mark_videos.setEnabled(bool(videos) and not self.busy_muxing())
-        subs = self._subs_in_focus()
-        many = len(self._selected_episodes()) > 1
-        self.mark_subs.setText(("Desmarcar" if not subs or any(t.keep for t in subs) else "Marcar") + " todas as legendas"
-                               + (f" ({len(self._selected_episodes())} vídeos)" if many else ""))
-        self.mark_subs.setEnabled(bool(subs) and not self.busy_muxing())
+        many = len(self._selected_episodes())
+        for button, kind, name in ((self.mark_subs, "subtitle", "todas as legendas"),
+                                   (self.mark_audios, "audio", "todos os áudios")):
+            tracks = self._in_focus(kind)
+            button.setText(("Desmarcar " if not tracks or any(t.keep for t in tracks) else "Marcar ") + name
+                           + (f" ({many})" if many > 1 else ""))
+            button.setEnabled(bool(tracks) and not self.busy_muxing())
         self._refresh_counts()
 
     def _toggle_videos(self):
@@ -1462,21 +1511,29 @@ class Workspace(QWidget):
             self._mark(ep, on)
         self._refresh_marks()
 
-    def _toggle_subs(self):
-        on = not any(t.keep for t in self._subs_in_focus())
+    def _toggle_kind(self, kind: str):
+        """Marca/desmarca todas as legendas (ou todos os áudios) dos vídeos selecionados."""
+        on = not any(t.keep for t in self._in_focus(kind))
         for ep in self._selected_episodes():
-            subs = [t for t in ep.tracks or [] if t.kind == "subtitle"]
-            for t in subs:
+            tracks = [t for t in ep.tracks or [] if t.kind == kind]
+            for t in tracks:
                 t.keep = on
                 if not on:
-                    t.default = False
-            main = next((t for t in subs if t.language in ("pt-br", "por") and not t.forced), None)
-            if on and main is not None and not any(t.default for t in subs):
-                main.default = True              # marcou de volta: a em português volta a ser a padrão
-            if subs:
+                    t.was_default, t.default = t.default, False
+            if on and tracks and not any(t.default for t in tracks):
+                # marcou de volta: a padrão é a que era antes; sem nenhuma, a em português
+                main = next((t for t in tracks if t.was_default), None) or next(
+                    (t for t in tracks if t.language in ("pt-br", "por") and not t.forced), None)
+                if main is not None:
+                    main.default = True
+            if tracks:
                 self._mark(ep)
         self._rebuild_tracks()
         self._refresh_marks()
+        if kind == "audio" and not on:
+            self.hint.setText(NO_AUDIO)
+        elif kind == "audio":
+            self.hint.setText("")
 
     def _episode_table(self):
         self.table = QTableWidget(0, len(EP_HEADERS))
@@ -1547,6 +1604,8 @@ class Workspace(QWidget):
         self.t_reset.setAutoRaise(True)
         self.t_reset.setToolTip("Voltar ao nome e pasta automáticos")
         self.t_reset.clicked.connect(self._reset_target)
+        self.t_dir.textEdited.connect(lambda text: self._typing_target("custom_dir", text))
+        self.t_name.textEdited.connect(lambda text: self._typing_target("custom_name", text))
         self.t_dir.editingFinished.connect(lambda: self._edit_target("custom_dir", self.t_dir))
         self.t_name.editingFinished.connect(lambda: self._edit_target("custom_name", self.t_name))
         self.t_source = Elided()
@@ -1565,9 +1624,15 @@ class Workspace(QWidget):
                                      "Desmarcar todas as legendas")
         self.mark_subs.setToolTip("Marca ou desmarca todas as legendas do vídeo selecionado\n"
                                   "(ou dos vídeos selecionados com Ctrl/Shift). Os áudios não mudam.")
-        self.mark_subs.clicked.connect(self._toggle_subs)
+        self.mark_subs.clicked.connect(lambda: self._toggle_kind("subtitle"))
         marks = QHBoxLayout()
+        self.mark_audios = QPushButton(QIcon.fromTheme("audio-volume-high"), "Desmarcar todos os áudios")
+        self.mark_audios.setToolTip("Marca ou desmarca todos os áudios do vídeo selecionado\n"
+                                    "(ou dos vídeos selecionados com Ctrl/Shift). As legendas não mudam.\n"
+                                    "Para ficar com um só: desmarque todos e marque o que quer.")
+        self.mark_audios.clicked.connect(lambda: self._toggle_kind("audio"))
         marks.addWidget(self.mark_subs)
+        marks.addWidget(self.mark_audios)
         marks.addStretch()
         v.addLayout(rename)
         v.addLayout(where)
@@ -1602,7 +1667,7 @@ class Workspace(QWidget):
                                   "Faixas do vídeo casam pelo idioma e forçada/SDH; legendas de arquivo pelo idioma.\n"
                                   "Outras abas não são afetadas.")
         self.apply_all.clicked.connect(self.apply_to_all)
-        marks.insertWidget(1, self.keep_btn)
+        marks.insertWidget(2, self.keep_btn)
         for w in (self.add_sub, self.del_sub, self.up, self.down):
             row.addWidget(w)
         row.addStretch()
@@ -1661,7 +1726,8 @@ class Workspace(QWidget):
         self.compress.currentIndexChanged.connect(lambda: self.encoder.setEnabled(self.compress.currentData() is not None))
         self.encoder.setEnabled(False)
 
-        self.out_mode = QComboBox()
+        self.out_mode = TabChoice("Personalizada neste vídeo")
+        self.out_mode.overridden.connect(lambda: self._forget_edit("custom_dir"))
         self.out_mode.addItem("Na mesma pasta do vídeo", "same")
         self.out_mode.addItem("Numa pasta nova junto do vídeo", "subfolder")
         self.out_mode.addItem("Em outra pasta…", "custom")
@@ -1700,7 +1766,8 @@ class Workspace(QWidget):
         self.tree.setToolTip("Pastas que vão ser criadas (exemplo com o vídeo selecionado)")
         f.addRow(self.tree)
 
-        self.name_mode = QComboBox()
+        self.name_mode = TabChoice("Personalizado neste vídeo")
+        self.name_mode.overridden.connect(lambda: self._forget_edit("custom_name"))
         self.name_mode.addItem("Igual ao original", "{name}")
         self.name_mode.addItem("Padrão do Jellyfin (Série S01E01 · Filme (Ano))", "{jellyfin}")
         self.name_mode.addItem("Personalizado…", None)
@@ -1750,7 +1817,7 @@ class Workspace(QWidget):
         for w in (self.out_dir_label, self.out_dir_row):
             w.setVisible(mode in ("custom", "library"))
         if mode in LIBRARY_MODES and self.name_mode.currentData() == "{name}":
-            self.name_mode.setCurrentIndex(1)          # biblioteca do Jellyfin pede o nome do Jellyfin
+            self.name_mode.set_tab(1)          # biblioteca do Jellyfin pede o nome do Jellyfin
         custom = self.name_mode.currentData() is None
         for w in (self.name_tpl_label, self.name_tpl):
             w.setVisible(custom)
@@ -2148,10 +2215,14 @@ class Workspace(QWidget):
             self.t_source.setText(ep.pair.video.name if ep is not None else "")
             self.t_dir.setText("")
             self.t_name.setText("")
+            self.out_mode.show_manual(False)
+            self.name_mode.show_manual(False)
             self._show_tree(None)
             self.t_exists.setText("")
             return
         path = self.planned_output(ep)
+        self.out_mode.show_manual(bool(ep.custom_dir))
+        self.name_mode.show_manual(bool(ep.custom_name))
         self._show_tree(path)
         self.t_source.setText(ep.pair.video.name)
         self.t_dir.setText(str(path.parent))
@@ -2176,13 +2247,26 @@ class Workspace(QWidget):
         ep = self.current
         if ep is None or ep.info is None:
             return
-        auto_ep = Episode(ep.pair, ep.info, ident=ep.ident)
-        auto = self.planned_output(auto_ep)
         text = w.text().strip()
-        default = str(auto.parent) if attr == "custom_dir" else auto.stem
-        setattr(ep, attr, "" if text in ("", default) else
+        setattr(ep, attr, "" if text in ("", self._auto_target(attr)) else
                 (text if attr == "custom_dir" else re.sub(r'[/\\:*?"<>|]+', " ", text).strip()))
         self._show_target()
+
+    def _auto_target(self, attr: str) -> str:
+        """A pasta ou o nome que o vídeo teria sem nada editado à mão."""
+        ep = self.current
+        auto = self.planned_output(Episode(ep.pair, ep.info, ident=ep.ident))
+        return str(auto.parent) if attr == "custom_dir" else auto.stem
+
+    def _typing_target(self, attr: str, text: str):
+        """Enquanto digita, a opção da saída já mostra que este vídeo ficou personalizado."""
+        if self.current is not None and self.current.info is not None:
+            box = self.out_mode if attr == "custom_dir" else self.name_mode
+            box.show_manual(text.strip() not in ("", self._auto_target(attr)))
+
+    def _forget_edit(self, attr: str):
+        if self.current is not None:
+            setattr(self.current, attr, "")
 
     def _reset_target(self):
         if self.current is not None:
@@ -2494,6 +2578,8 @@ class Workspace(QWidget):
                     o.default = False
                     rebuild = True
         if "keep" in changes:
+            if t.keep and t.kind == "audio" and self.hint.text() == NO_AUDIO:
+                self.hint.setText("")
             if not t.keep and t.default:
                 t.default = False
             rebuild = True

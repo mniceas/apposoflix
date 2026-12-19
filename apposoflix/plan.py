@@ -74,6 +74,7 @@ class Track:
     # faixas do vídeo por idioma/forçada/SDH + ordem entre as iguais; legendas de arquivo pelo nome
     origin: tuple = ()
     slot: tuple = ()               # faixas do vídeo: (tipo, posição) — reserva se o idioma não bater
+    was_default: bool = field(default=False, compare=False)    # era a padrão antes de desmarcar todas
 
     @property
     def external(self) -> bool:

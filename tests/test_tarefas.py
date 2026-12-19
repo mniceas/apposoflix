@@ -213,6 +213,58 @@ class TarefasTest(unittest.TestCase):
             th = ws.tracks.horizontalHeader()
             self.assertGreaterEqual(th.sectionSize(self.A.T_TITLE), th.sectionSizeHint(self.A.T_TITLE))
 
+    def test_nome_editado_aparece_como_personalizado_so_neste_video(self):
+        from PySide6.QtTest import QTest
+        ws, (a, b, c) = self.ws, self.ws.episodes
+        box = ws.name_mode
+        box.setCurrentIndex(box.findData("{jellyfin}"))
+        options = box.count()
+        ws.t_name.selectAll()
+        QTest.keyClicks(ws.t_name, "Outro nome")
+        self.assertIn("Personalizado neste", box.currentText())     # já enquanto digita
+        ws.t_name.editingFinished.emit()
+        self.assertEqual(a.custom_name, "Outro nome")
+        self.assertEqual(ws.options().name_template, "{jellyfin}")      # a opção da aba não mudou
+        ws.out_mode.setCurrentIndex(ws.out_mode.findData("library_here"))
+        self.assertEqual(ws.planned_output(a).name, "Outro nome.mkv")   # mudar onde salvar não perde o nome
+        ws.table.selectRow(1)                                           # outro vídeo: segue a opção da aba
+        self.assertIn("Padrão do Jellyfin", box.currentText())
+        self.assertEqual(box.count(), options)
+        self.assertTrue(ws.planned_output(b).stem.endswith("S01E02"))
+        ws.table.selectRow(0)
+        self.assertIn("Personalizado neste", box.currentText())
+        box.setCurrentIndex(box.findData("{name}"))                     # escolheu outra opção: volta ao automático
+        self.assertEqual((a.custom_name, box.count()), ("", options))
+        self.assertEqual(ws.t_name.text(), ws.planned_output(a).stem)
+
+    def test_pasta_editada_tambem(self):
+        ws, (a, b, c) = self.ws, self.ws.episodes
+        ws.t_dir.setText(str(self.tmp / "x"))
+        ws.t_dir.editingFinished.emit()
+        self.assertIn("Personalizada neste", ws.out_mode.currentText())
+        self.assertEqual(ws.options().output_mode, "same")
+        ws.save_settings()
+        self.assertEqual(ws.settings.value("saida/out_mode"), "same")
+        ws._reset_target()
+        self.assertEqual((a.custom_dir, ws.out_mode.currentIndex()), ("", 0))
+
+    def test_desmarcar_todos_os_audios_e_voltar(self):
+        from apposoflix.plan import Track
+        ws, a = self.ws, self.ws.episodes[0]
+        a.tracks.insert(1, Track("audio", stream=1, language="por"))     # o padrão é o inglês
+        ws._show_tracks()
+        self.assertEqual(ws.mark_audios.text(), "Desmarcar todos os áudios")
+        ws.mark_audios.click()
+        self.assertEqual([t.keep for t in a.tracks], [False, False, True])     # a legenda não muda
+        self.assertEqual(ws.mark_audios.text(), "Marcar todos os áudios")
+        self.assertIn("Nenhum áudio", ws.hint.text())
+        ws._edit(a.tracks[1], keep=True)
+        self.assertEqual(ws.hint.text(), "")
+        ws._edit(a.tracks[1], keep=False)
+        ws.mark_audios.click()
+        self.assertEqual([(t.keep, t.default) for t in a.tracks[:2]], [(True, True), (True, False)])
+        self.assertEqual(ws.hint.text(), "")
+
 
 if __name__ == "__main__":
     unittest.main()
