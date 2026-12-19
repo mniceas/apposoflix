@@ -101,3 +101,14 @@ def library_path(root: Path, ident: Identity, key: EpisodeKey | None, ext: str, 
     if ident.kind == "serie" and key is not None:
         return root / ident.folder(with_id) / f"Season {(key.season if key.season is not None else 1):02d}" / f"{stem}.{ext}"
     return root / ident.folder(with_id) / f"{stem}.{ext}"
+
+
+def library_root_here(video: Path, ident: Identity) -> Path:
+    """Onde criar a pasta completa "junto do vídeo": na pasta dele (ou na da série, se ele está em Season N),
+    para as temporadas abertas juntas caírem na mesma pasta principal."""
+    folder = video.parent
+    if is_season_dir(folder.name):
+        folder = folder.parent
+    if folder.name in (ident.folder(), ident.folder(False)):     # já é a pasta da obra: não cria outra dentro
+        folder = folder.parent
+    return folder

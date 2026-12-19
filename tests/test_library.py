@@ -31,3 +31,14 @@ class LibraryTest(unittest.TestCase):
     def test_ntfs(self):
         self.assertEqual(safe("Avatar: The Last Airbender?"), "Avatar - The Last Airbender")
         self.assertEqual(jellyfin_stem(Identity("filme", "Missão: Impossível", 1996), None), "Missão - Impossível (1996)")
+
+    def test_pasta_completa_junto_do_video(self):
+        from apposoflix.library import library_root_here
+        show = Identity("serie", "Percy Jackson", 2023, 7)
+        base = Path("/d")
+        # temporadas de uma série caem na mesma pasta principal
+        self.assertEqual(library_root_here(base / "Percy/S1/a.mkv", show), base / "Percy")
+        self.assertEqual(library_root_here(base / "Percy/Season 02/a.mkv", show), base / "Percy")
+        self.assertEqual(library_root_here(base / "Percy.S03.WEB/a.mkv", show), base / "Percy.S03.WEB")
+        # já é a pasta da obra: não cria outra dentro
+        self.assertEqual(library_root_here(base / "Percy Jackson (2023) [tmdbid-7]/Season 01/a.mkv", show), base)

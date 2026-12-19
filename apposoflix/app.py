@@ -15,7 +15,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSettings, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QSettings, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, logbook
-from .library import Identity, identify, jellyfin_stem, library_path
+from .library import Identity, identify, jellyfin_stem, library_path, library_root_here
 from .match import Pair, SubtitleFile, pair, scan
 from .ocr import is_pgs
 from .naming import LANGUAGES, SUB_EXTS, clean_release_name, flag, series_name, subtitle_tags
@@ -46,7 +46,7 @@ APP_ID = "io.github.mniceas.ApposoFlix"
 LANG_CHOICES = [(k, f"{v.name or 'Indefinido'} ({k})") for k, v in LANGUAGES.items()]
 
 
-@dataclass(eq=False)
+@dataclass(eq=False)      # dois vídeos só são o mesmo se forem o mesmo objeto
 class Episode:
     pair: Pair
     info: MediaInfo | None = None
@@ -88,6 +88,13 @@ def guarded(work):
 class Worker(QObject):
     """Trabalho que roda fora da janela: work() faz tudo e emite finished no fim."""
     stop = False
+
+    def __init__(self):
+        super().__init__()
+        self.dropped: set[int] = set()     # vídeos que saíram da lista: o trabalho pula
+
+    def halted(self, ep) -> bool:
+        return self.stop or id(ep) in self.dropped
 
     def size(self) -> str:
         items = next((getattr(self, n) for n in ("jobs", "episodes", "groups") if hasattr(self, n)), None)
@@ -168,7 +175,7 @@ class SyncWorker(Worker):
                 break
             self.started_ep.emit(ep)
             try:
-                result = sync(ep.info, ep.tracks, t)
+                result = sync(ep.info, list(ep.tracks), t)
                 # sem certeza, ou legenda mais comprida que o vídeo (versão estendida): confere pela transcrição
                 if result.reference.startswith("áudio") and (not result.reliable or longer_than_video(ep.info, t)):
                     better = self._by_transcript(ep, t)
@@ -187,11 +194,11 @@ class SyncWorker(Worker):
         from .autosync import SyncError, sync_with_transcript
         from .naming import SubTags
         from .transcribe import WHISPER_LANG, find_model, find_whisper, pick_audio, transcribe
-        ready = next((x for x in ep.tracks if x.external and "[transcrição]" in x.path.name and x.path.exists()), None)
+        ready = next((x for x in list(ep.tracks) if x.external and "[transcrição]" in x.path.name and x.path.exists()), None)
         if ready is not None:
             path = ready.path
         else:
-            audio = pick_audio(ep.tracks)
+            audio = pick_audio(list(ep.tracks))
             if audio is None or find_whisper() is None or find_model() is None:
                 return None
             folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "legendas-geradas"
@@ -298,17 +305,21 @@ class TranscribeWorker(Worker):
         for ep, audio in self.jobs:
             if self.stop:
                 break
+            if self.halted(ep):
+                continue
             self.started_ep.emit(ep)
             code = WHISPER_LANG.get(audio.language, "und")
             dest = self.folder / f"{ep.pair.video.stem} [transcrição].{code}.srt"
             try:
-                path = transcribe(ep.info, audio, dest, lambda f, e=ep: self.progress.emit(e, f), lambda: self.stop)
+                path = transcribe(ep.info, audio, dest, lambda f, e=ep: self.progress.emit(e, f), lambda e=ep: self.halted(e))
                 self.done.emit(ep, audio, path, "")
             except TranscribeError as e:
-                self.problem(e)
+                if not self.halted(ep):
+                    self.problem(e)
                 self.done.emit(ep, audio, None, str(e))
             except Exception as e:  # noqa: BLE001
-                self.problem(e)
+                if not self.halted(ep):
+                    self.problem(e)
                 self.done.emit(ep, audio, None, str(e))
         self.finished.emit()
 
@@ -346,12 +357,14 @@ class TranslateWorker(Worker):
         for ep, track in self.jobs:
             if self.stop:
                 break
+            if self.halted(ep):
+                continue
             self.started_ep.emit(ep)
             try:
-                cues = subtitle_cues(ep.info, track, lambda f, e=ep: self.reading.emit(e, f), lambda: self.stop)
+                cues = subtitle_cues(ep.info, track, lambda f, e=ep: self.reading.emit(e, f), lambda e=ep: self.halted(e))
                 out = translate_cues(cues, track.language, model_for(self.model), scene=self.scene(ep),
                                      reviewer=model_for(self.reviewer) if self.reviewer else None,
-                                     progress=lambda f, e=ep: self.progress.emit(e, f), should_stop=lambda: self.stop)
+                                     progress=lambda f, e=ep: self.progress.emit(e, f), should_stop=lambda e=ep: self.halted(e))
                 if track.retimed:                         # a tradução já sai com a sincronia da original
                     kept = []
                     for c in out:
@@ -365,7 +378,8 @@ class TranslateWorker(Worker):
                 dest.write_text(write_srt(out), encoding="utf-8")
                 self.done.emit(ep, track, dest, "")
             except Exception as e:  # noqa: BLE001
-                self.problem(e)
+                if not self.halted(ep):
+                    self.problem(e)
                 self.done.emit(ep, track, None, str(e))
         self.finished.emit()
 
@@ -429,13 +443,91 @@ class ModelDownloadWorker(Worker):
         self.finished.emit()
 
 
+class Relay(QObject):
+    """Leva o sinal de um trabalho para a thread da janela.
+
+    Função solta (lambda) ligada direto ao sinal rodaria na thread do trabalho, e mexer na janela de lá
+    congela ou derruba o app."""
+
+    def __init__(self, fn, parent):
+        super().__init__(parent)
+        self.fn = fn
+
+    def call(self, *args):
+        self.fn(*args)
+
+
+class Lane:
+    """Uma fila de trabalho da aba: um trabalho por vez em cada uma."""
+
+    def __init__(self):
+        self.thread: QThread | None = None
+        self.worker: Worker | None = None
+        self.relays: list[Relay] = []
+        self.active = False            # até a janela tratar o fim (não só até a thread parar)
+
+    def running(self) -> bool:
+        return self.active
+
+
+AI_WORKERS = (TranscribeWorker, TranslateWorker, ModelDownloadWorker)     # demorados: têm a fila deles
+_THREADS: list[tuple] = []     # (thread, trabalho) vivos: a aba pode fechar antes de o trabalho perceber
+
+
+def running_threads() -> bool:
+    _THREADS[:] = [x for x in _THREADS if not x[0].isFinished()]
+    return bool(_THREADS)
+
+
+class Note(QLabel):
+    """Recado de texto que não ocupa lugar quando está vazio."""
+
+    def setText(self, text: str):
+        super().setText(text)
+        self.setVisible(bool(text))
+
+
+class Elided(QLabel):
+    """Texto de uma linha que encurta no meio em vez de alargar a janela."""
+
+    def __init__(self):
+        super().__init__()
+        self.full = ""
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def setText(self, text: str):
+        self.full = text
+        self.setToolTip(text)
+        self._fit()
+
+    def _fit(self):
+        super().setText(self.fontMetrics().elidedText(self.full, Qt.ElideMiddle, max(self.width() - 4, 20)))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
+
+
+def green_arrow() -> QLabel:
+    arrow = QLabel("➜")
+    font = arrow.font()
+    font.setBold(True)
+    font.setPointSizeF(font.pointSizeF() * 1.5)
+    arrow.setFont(font)
+    arrow.setStyleSheet("color: #27ae60;")
+    arrow.setToolTip("O arquivo da esquerda vai sair com o nome da direita")
+    arrow.setAccessibleName("vira")
+    return arrow
+
+
 # ------------------------------------------------------------------ utilidades
 
 COL_EP, COL_VIDEO, COL_FORMAT, COL_AUDIO, COL_SUBS, COL_STATUS = range(6)
-EP_HEADERS = ["Ep. / Ano", "Vídeo", "Formato", "Áudios", "Legendas", "Situação"]
-TRACK_HEADERS = ["Manter", "Tipo", "De onde", "Formato", "Idioma", "Nome da faixa", "Padrão", "Forçada",
+LIBRARY_MODES = ("library", "library_here")
+EP_HEADERS = ["Ep. / Ano", "Vídeo", "Formato", "Áudios", "Legendas", "Status"]
+TRACK_HEADERS = ["Manter", "Tipo", "Formato", "Idioma", "Nome da faixa", "Padrão", "Forçada",
                  "Sincronia", ""]
-T_KEEP, T_KIND, T_FROM, T_FMT, T_LANG, T_TITLE, T_DEFAULT, T_FORCED, T_SYNC, T_PREVIEW = range(len(TRACK_HEADERS))
+T_KEEP, T_KIND, T_FMT, T_LANG, T_TITLE, T_DEFAULT, T_FORCED, T_SYNC, T_PREVIEW = range(len(TRACK_HEADERS))
 VIDEO_CODECS = {"h264": "H.264", "hevc": "HEVC", "av1": "AV1", "mpeg4": "MPEG-4", "vp9": "VP9",
                 "mpeg2video": "MPEG-2", "vc1": "VC-1"}
 
@@ -1197,8 +1289,10 @@ class Workspace(QWidget):
         self.episodes: list[Episode] = []
         self.leftover: list[SubtitleFile] = []
         self.current: Episode | None = None
-        self.thread: QThread | None = None
-        self.worker = None
+        self.main = Lane()                # ler, processar, sincronizar, buscar, baixar
+        self.ai = Lane()                  # transcrever e traduzir: demora, não pode segurar o resto
+        self.ai_queue: list[tuple] = []   # pedidos esperando a vez: ([(Episode, Track)], função que começa)
+        self.ai_finished: set[int] = set()
         self.sources: list[str] = []
         self.sort_col, self.sort_desc = COL_EP, False
         self.jobs_total = self.jobs_done = 0
@@ -1208,11 +1302,13 @@ class Workspace(QWidget):
         self.translate_downloads: list[tuple] = []
 
         lay = QVBoxLayout(self)
-        self.hint = QLabel()
-        self.hint.setAlignment(Qt.AlignCenter)
-        self.hint.setWordWrap(True)
-        self.hint.setStyleSheet("color: palette(placeholder-text); padding: 6px;")
-        lay.addWidget(self.hint)
+        self.counts = Note()                   # quantos vídeos e legendas (embaixo da lista)
+        self.hint = Note()                     # recados: o que fazer, o que terminou
+        for label in (self.counts, self.hint):
+            label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            label.setWordWrap(True)
+        self.counts.setStyleSheet("padding: 2px 4px;")
+        self.hint.setStyleSheet("color: palette(placeholder-text); padding: 2px 4px;")
 
         # | lista de vídeos          | informações |
         # | faixas        | saída    | (coluna)    |   todas as divisões podem ser arrastadas
@@ -1221,7 +1317,9 @@ class Workspace(QWidget):
         tl = QVBoxLayout(top)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.addLayout(self._marks_row())
-        tl.addWidget(self._episode_table())
+        tl.addWidget(self._episode_table(), 1)
+        tl.addWidget(self.counts)
+        tl.addWidget(self.hint)
         left.addWidget(top)
         bottom = QSplitter(Qt.Horizontal)
         bottom.addWidget(self._tracks_box())
@@ -1256,6 +1354,7 @@ class Workspace(QWidget):
         self.total.setFormat("%v de %m vídeos")
         self.total.hide()
         lay.addWidget(self.total)
+        lay.addWidget(self._ai_bar())
         run_row = QHBoxLayout()
         self.go = QPushButton(QIcon.fromTheme("media-playback-start"), "Processar vídeos marcados")
         self.go.setEnabled(False)
@@ -1304,19 +1403,28 @@ class Workspace(QWidget):
 
     # ---------------------------------------------------------------- montagem
 
+    def _ai_bar(self):
+        """Andamento da tradução/transcrição, com o seu próprio Parar: o resto da aba continua livre."""
+        self.ai_box = QWidget()
+        row = QHBoxLayout(self.ai_box)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.ai_label = QLabel()
+        self.ai_progress = QProgressBar()
+        self.ai_progress.setRange(0, 100)
+        self.ai_stop = QPushButton(QIcon.fromTheme("process-stop"), "Parar")
+        self.ai_stop.clicked.connect(self.stop_ai)
+        row.addWidget(self.ai_label)
+        row.addWidget(self.ai_progress, 1)
+        row.addWidget(self.ai_stop)
+        self.ai_box.hide()
+        return self.ai_box
+
     def _marks_row(self):
-        """Marcar/desmarcar de uma vez: vídeos da lista e legendas dos vídeos selecionados."""
         row = QHBoxLayout()
-        self.mark_videos = QPushButton(QIcon.fromTheme("video-x-generic"), "Desmarcar todos os vídeos")
-        self.mark_videos.setToolTip("Marca ou desmarca todos os vídeos da lista (os marcados entram no processamento)")
+        self.mark_videos = QPushButton(QIcon.fromTheme("video-x-generic"), "Desmarcar todos os arquivos")
+        self.mark_videos.setToolTip("Marca ou desmarca todos os arquivos da lista (os marcados entram no processamento)")
         self.mark_videos.clicked.connect(self._toggle_videos)
-        self.mark_subs = QPushButton(QIcon.fromTheme("media-view-subtitles-symbolic", QIcon.fromTheme("add-subtitle")),
-                                     "Desmarcar todas as legendas")
-        self.mark_subs.setToolTip("Marca ou desmarca todas as legendas do vídeo selecionado\n"
-                                  "(ou dos vídeos selecionados com Ctrl/Shift). Os áudios não mudam.")
-        self.mark_subs.clicked.connect(self._toggle_subs)
         row.addWidget(self.mark_videos)
-        row.addWidget(self.mark_subs)
         row.addStretch()
         self.info_button = QToolButton()
         self.info_button.setAutoRaise(True)
@@ -1338,13 +1446,14 @@ class Workspace(QWidget):
     def _refresh_marks(self):
         videos = [ep for ep in self.episodes if not ep.error]
         on = any(ep.checked for ep in videos)
-        self.mark_videos.setText("Desmarcar todos os vídeos" if on else "Marcar todos os vídeos")
+        self.mark_videos.setText("Desmarcar todos os arquivos" if on else "Marcar todos os arquivos")
         self.mark_videos.setEnabled(bool(videos) and not self.busy_muxing())
         subs = self._subs_in_focus()
         many = len(self._selected_episodes()) > 1
         self.mark_subs.setText(("Desmarcar" if not subs or any(t.keep for t in subs) else "Marcar") + " todas as legendas"
                                + (f" ({len(self._selected_episodes())} vídeos)" if many else ""))
         self.mark_subs.setEnabled(bool(subs) and not self.busy_muxing())
+        self._refresh_counts()
 
     def _toggle_videos(self):
         videos = [ep for ep in self.episodes if not ep.error]
@@ -1408,7 +1517,10 @@ class Workspace(QWidget):
         th = self.tracks.horizontalHeader()
         for c in range(len(TRACK_HEADERS)):
             th.setSectionResizeMode(c, QHeaderView.ResizeToContents)
-        th.setSectionResizeMode(T_TITLE, QHeaderView.Stretch)
+        self.fit_timer = QTimer(self.tracks, singleShot=True, interval=0)     # some junto com a tabela
+        self.fit_timer.timeout.connect(self._fit_title)
+        th.setSectionResizeMode(T_TITLE, QHeaderView.Fixed)      # ocupa o que sobra: _fit_title
+        self.tracks.viewport().installEventFilter(self)
         th.setMinimumSectionSize(40)
         th.setSectionsClickable(True)
         th.sectionClicked.connect(lambda c: c == T_KEEP and self._keep_menu().exec(
@@ -1425,8 +1537,6 @@ class Workspace(QWidget):
         self.tracks.verticalHeader().setDefaultSectionSize(34)
         self.tracks.horizontalHeader().setDefaultAlignment(Qt.AlignCenter)
 
-        target = QHBoxLayout()
-        target.addWidget(QLabel("Vai virar:"))
         self.t_dir = QLineEdit()
         self.t_dir.setToolTip("Pasta onde o vídeo novo será salvo (pode editar; vale só para este vídeo)")
         self.t_name = QLineEdit()
@@ -1439,15 +1549,30 @@ class Workspace(QWidget):
         self.t_reset.clicked.connect(self._reset_target)
         self.t_dir.editingFinished.connect(lambda: self._edit_target("custom_dir", self.t_dir))
         self.t_name.editingFinished.connect(lambda: self._edit_target("custom_name", self.t_name))
-        target.addWidget(self.t_dir, 3)
-        target.addWidget(QLabel("/"))
-        target.addWidget(self.t_name, 2)
-        target.addWidget(self.t_ext)
-        target.addWidget(self.t_reset)
+        self.t_source = Elided()
+        rename = QHBoxLayout()                 # nome de hoje ➜ nome que vai sair
+        rename.addWidget(self.t_source, 1)
+        rename.addWidget(green_arrow())
+        rename.addWidget(self.t_name, 1)
+        rename.addWidget(self.t_ext)
+        rename.addWidget(self.t_reset)
+        where = QHBoxLayout()
+        where.addWidget(QLabel("Pasta de saída:"))
+        where.addWidget(self.t_dir, 1)
         self.t_exists = QLabel()
         self.t_exists.setStyleSheet("color: palette(link);")
-        v.addLayout(target)
+        self.mark_subs = QPushButton(QIcon.fromTheme("media-view-subtitles-symbolic", QIcon.fromTheme("add-subtitle")),
+                                     "Desmarcar todas as legendas")
+        self.mark_subs.setToolTip("Marca ou desmarca todas as legendas do vídeo selecionado\n"
+                                  "(ou dos vídeos selecionados com Ctrl/Shift). Os áudios não mudam.")
+        self.mark_subs.clicked.connect(self._toggle_subs)
+        marks = QHBoxLayout()
+        marks.addWidget(self.mark_subs)
+        marks.addStretch()
+        v.addLayout(rename)
+        v.addLayout(where)
         v.addWidget(self.t_exists)
+        v.addLayout(marks)
         v.addWidget(self.tracks)
 
         row = QHBoxLayout()
@@ -1477,7 +1602,8 @@ class Workspace(QWidget):
                                   "Faixas do vídeo casam pelo idioma e forçada/SDH; legendas de arquivo pelo idioma.\n"
                                   "Outras abas não são afetadas.")
         self.apply_all.clicked.connect(self.apply_to_all)
-        for w in (self.add_sub, self.del_sub, self.keep_btn, self.up, self.down):
+        marks.insertWidget(1, self.keep_btn)
+        for w in (self.add_sub, self.del_sub, self.up, self.down):
             row.addWidget(w)
         row.addStretch()
         row.addWidget(self.apply_all)
@@ -1487,6 +1613,18 @@ class Workspace(QWidget):
         self.tracks.horizontalHeaderItem(T_DEFAULT).setToolTip("Liga a faixa sozinha no Jellyfin e nos players")
         self.tracks.horizontalHeaderItem(T_FORCED).setToolTip("Legenda só de placas e falas em outra língua")
         return self.tracks_box
+
+    def _fit_title(self):
+        """O nome da faixa ocupa o que sobra, mas nunca fica menor que o próprio cabeçalho (aí a tabela rola)."""
+        th = self.tracks.horizontalHeader()
+        others = sum(th.sectionSize(c) for c in range(th.count()) if c != T_TITLE)
+        need = th.sectionSizeHint(T_TITLE) + 8
+        th.resizeSection(T_TITLE, max(need, self.tracks.viewport().width() - others))
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Resize and obj is self.tracks.viewport():
+            self.fit_timer.start()
+        return super().eventFilter(obj, event)
 
     def _keep_menu(self) -> QMenu:
         m = QMenu(self)
@@ -1527,10 +1665,14 @@ class Workspace(QWidget):
         self.out_mode.addItem("Na mesma pasta do vídeo", "same")
         self.out_mode.addItem("Numa pasta nova junto do vídeo", "subfolder")
         self.out_mode.addItem("Em outra pasta…", "custom")
-        self.out_mode.addItem("Organizar para o Jellyfin em…", "library")
-        self.out_mode.setItemData(3, "Escolha a pasta da biblioteca (ex.: Séries ou Filmes no SSD do Jellyfin).\n"
-                                     "Séries: Série (Ano)/Season 03/Série S03E05 · Filmes: Filme (Ano)/Filme (Ano).\n"
-                                     "Os originais ficam onde estão.", Qt.ToolTipRole)
+        self.out_mode.addItem("Jellyfin, junto do vídeo", "library_here")
+        self.out_mode.addItem("Jellyfin, em outra pasta…", "library")
+        layout = ("Séries: Série (Ano)/Season 03/Série S03E05 · Filmes: Filme (Ano)/Filme (Ano).\n"
+                  "Os originais ficam onde estão.")
+        self.out_mode.setItemData(3, "Cria a pasta da série ou do filme já pronta para o Jellyfin dentro da pasta onde "
+                                     "o vídeo está;\ndepois é só copiar para a biblioteca.\n" + layout, Qt.ToolTipRole)
+        self.out_mode.setItemData(4, "Escolha a pasta da biblioteca (ex.: Séries ou Filmes no SSD do Jellyfin).\n"
+                                     + layout, Qt.ToolTipRole)
         self.out_mode.currentIndexChanged.connect(self._refresh_output_rows)
         f.addRow("Salvar:", self.out_mode)
         self.sub_tpl = QLineEdit("{pasta}-apposoflix")
@@ -1542,7 +1684,7 @@ class Workspace(QWidget):
         self.out_dir = QLineEdit()
         self.out_dir.setPlaceholderText("escolha a pasta")
         self.out_dir.setToolTip("“Em outra pasta”: as subpastas (temporadas, filmes) são recriadas lá dentro.\n"
-                                "“Organizar para o Jellyfin”: pasta da biblioteca; as pastas são criadas no padrão.")
+                                "“Jellyfin”: pasta da biblioteca; as pastas são criadas no padrão.")
         pick = QPushButton(QIcon.fromTheme("folder"), "")
         pick.setToolTip("Escolher pasta de saída")
         pick.clicked.connect(self._pick_out)
@@ -1553,6 +1695,10 @@ class Workspace(QWidget):
         self.out_dir_row.setLayout(out_row)
         out_row.setContentsMargins(0, 0, 0, 0)
         f.addRow(self.out_dir_label, self.out_dir_row)
+        self.tree = Note()
+        self.tree.setWordWrap(True)
+        self.tree.setToolTip("Pastas que vão ser criadas (exemplo com o vídeo selecionado)")
+        f.addRow(self.tree)
 
         self.name_mode = QComboBox()
         self.name_mode.addItem("Igual ao original", "{name}")
@@ -1603,7 +1749,7 @@ class Workspace(QWidget):
             w.setVisible(mode == "subfolder")
         for w in (self.out_dir_label, self.out_dir_row):
             w.setVisible(mode in ("custom", "library"))
-        if mode == "library" and self.name_mode.currentData() == "{name}":
+        if mode in LIBRARY_MODES and self.name_mode.currentData() == "{name}":
             self.name_mode.setCurrentIndex(1)          # biblioteca do Jellyfin pede o nome do Jellyfin
         custom = self.name_mode.currentData() is None
         for w in (self.name_tpl_label, self.name_tpl):
@@ -1770,7 +1916,8 @@ class Workspace(QWidget):
             self.hint.setText("Espere terminar o processamento desta aba (ou abra uma aba nova).")
             return
         self._stop_worker()
-        old = {ep.pair.video: ep for ep in self.episodes} if keep_edits else {}
+        before = self.episodes
+        old = {ep.pair.video: ep for ep in before} if keep_edits else {}
         self.sources = list(dict.fromkeys(paths))
         videos, subs = scan(self.sources)
         pairs, self.leftover = pair(videos, subs)
@@ -1789,6 +1936,7 @@ class Workspace(QWidget):
                 self.episodes.append(prev)
             else:
                 self.episodes.append(Episode(p, checked=bool(p.subtitles), ident=identify(p.video, p.key)))
+        self._drop_ai([ep for ep in before if ep not in self.episodes])
         self.current = None
         self._sort_episodes()
         self._render_all()
@@ -1800,11 +1948,10 @@ class Workspace(QWidget):
         self.name_changed.emit()
         todo = [ep for ep in self.episodes if ep.tracks is None]
         if todo:
-            self._spawn(ProbeWorker(todo))
-            self.worker.done.connect(self._probed)
+            self._spawn(ProbeWorker(todo), self._probe_finished, done=self._probed)
         if self.episodes:
             self.table.selectRow(0)
-        self.go.setEnabled(any(ep.info for ep in self.episodes))
+        self._refresh_busy()
 
     def clear(self):
         self.load([])
@@ -1815,12 +1962,23 @@ class Workspace(QWidget):
                               "Arraste uma pasta de temporada ou de filme (ou vídeos e legendas) para cá, use "
                               "“Abrir pasta” ou clique com o botão direito. Cada aba é um trabalho separado.")
             return
-        n_new = sum(1 for ep in self.episodes for t in (ep.tracks or []) if t.external) if \
-            all(ep.tracks is not None for ep in self.episodes) else sum(len(ep.pair.subtitles) for ep in self.episodes)
-        hint = f"{len(self.episodes)} vídeos · {n_new} legendas de arquivo encontradas · clique num vídeo para ver as faixas dele"
-        if self.leftover:
-            hint += f" · {len(self.leftover)} legenda(s) sem vídeo: " + ", ".join(s.path.name for s in self.leftover[:3])
-        self.hint.setText(hint)
+        self.hint.setText(f"{len(self.leftover)} legenda(s) sem vídeo: " + ", ".join(
+            x.path.name for x in self.leftover[:3]) + ("…" if len(self.leftover) > 3 else "") if self.leftover else "")
+
+    def _refresh_counts(self):
+        def many(n, one, more):
+            return f"{n} {one if n == 1 else more}"
+        if not self.episodes:
+            self.counts.setText("")
+            return
+        marked = sum(1 for ep in self.episodes if ep.checked and not ep.error)
+        found = sum(sum(1 for t in ep.tracks if t.external) if ep.tracks is not None else len(ep.pair.subtitles)
+                    for ep in self.episodes)
+        kept = sum(1 for ep in self.episodes for t in ep.tracks or [] if t.kind == "subtitle" and t.keep)
+        self.counts.setText(" · ".join((
+            many(len(self.episodes), "vídeo", "vídeos") + f" ({many(marked, 'selecionado', 'selecionados')})",
+            many(kept, "legenda marcada", "legendas marcadas"),
+            many(found, "legenda de arquivo", "legendas de arquivo"))))
 
     def _probed(self, ep, info, error):
         if ep not in self.episodes:
@@ -1877,7 +2035,7 @@ class Workspace(QWidget):
     IDLE = ("pronto", "")
 
     def _info_cell(self, ep: Episode) -> tuple[str, str]:
-        """Coluna Situação: a tarefa em andamento; parado, o que falta neste vídeo."""
+        """Coluna Status: a tarefa em andamento; parado, o que falta neste vídeo."""
         tip = []
         if ep.ep_info is not None and ep.ep_info.name:
             tip.append(f"{ep.pair.key.label()} — {ep.ep_info.name}")
@@ -1961,8 +2119,11 @@ class Workspace(QWidget):
         opt = opt or self.options()
         ext = opt.container
         ident = ep.ident or identify(ep.pair.video, ep.pair.key)
-        if opt.output_mode == "library" and opt.output_dir:
-            path = library_path(opt.output_dir, ident, ep.pair.key, ext)
+        root = opt.output_dir if opt.output_mode == "library" else None
+        if opt.output_mode == "library_here":
+            root = library_root_here(ep.pair.video, ident)
+        if root:
+            path = library_path(root, ident, ep.pair.key, ext)
         else:
             from .plan import output_path
             tpl = opt.name_template
@@ -1984,11 +2145,15 @@ class Workspace(QWidget):
         for w in (self.t_dir, self.t_name, self.t_reset):
             w.setEnabled(on)
         if not on:
+            self.t_source.setText(ep.pair.video.name if ep is not None else "")
             self.t_dir.setText("")
             self.t_name.setText("")
+            self._show_tree(None)
             self.t_exists.setText("")
             return
         path = self.planned_output(ep)
+        self._show_tree(path)
+        self.t_source.setText(ep.pair.video.name)
         self.t_dir.setText(str(path.parent))
         self.t_name.setText(path.stem)
         self.t_ext.setText(path.suffix)
@@ -1996,6 +2161,16 @@ class Workspace(QWidget):
         self.t_exists.setText("⚠ Já existe um arquivo com esse nome nessa pasta (ApposoFlix já processou este vídeo?). "
                               "Ao processar você escolhe substituir ou pular." if path.exists() else "")
         self.t_exists.setVisible(path.exists())
+
+    def _show_tree(self, path: Path | None):
+        """As pastas do Jellyfin que vão ser criadas, com o vídeo selecionado de exemplo."""
+        on = path is not None and self.out_mode.currentData() in LIBRARY_MODES and not self.current.custom_dir
+        if on:
+            names = path.parts[-3 if self.current.pair.key else -2:]
+            self.tree.setText("\n".join("\u2003" * i + ("🎬 " if i == len(names) - 1 else "📁 ") + n
+                                        for i, n in enumerate(names)))
+        else:
+            self.tree.setText("")
 
     def _edit_target(self, attr: str, w: QLineEdit):
         ep = self.current
@@ -2032,8 +2207,7 @@ class Workspace(QWidget):
             return
         self.meta_state = "Buscando no TMDB…"
         worker = MetadataWorker(client, list(groups.values()), forced)
-        self._spawn(worker, self._metadata_finished)
-        worker.done.connect(self._metadata_done)
+        self._spawn(worker, self._metadata_finished, done=self._metadata_done)
 
     def _metadata_done(self, eps, work, episodes, poster, error):
         for ep in eps:
@@ -2123,10 +2297,12 @@ class Workspace(QWidget):
 
     def remove_episodes(self, eps):
         if self.busy():
+            self.hint.setText("Espere a tarefa atual desta aba terminar.")
             return
         for ep in eps:
             if ep in self.episodes:
                 self.episodes.remove(ep)
+        self._drop_ai(eps)
         row = min((ep.row for ep in eps), default=0)
         gone = self.current in eps
         self._render_all()
@@ -2140,10 +2316,25 @@ class Workspace(QWidget):
             self._select(row)
         self.sources = [x for x in self.sources if any(str(e.pair.video).startswith(x) for e in self.episodes)]
         self._hint()
-        self.go.setEnabled(any(ep.info for ep in self.episodes))
+        self._refresh_busy()
         self.name_changed.emit()
 
+    def _drop_ai(self, eps):
+        """Vídeos que saíram da lista: a tradução/transcrição deles não continua."""
+        if self.ai.running():
+            self.ai.worker.dropped |= {id(ep) for ep in eps}
+        self.ai_queue = [(left, start) for jobs, start in self.ai_queue if (left := [j for j in jobs if j[0] in self.episodes])]
+
     # ---------------------------------------------------------------- faixas do episódio
+
+    def _refresh_tracks(self, ep: Episode):
+        """Uma tarefa mudou as faixas: redesenha sem perder a linha escolhida nem o nome que está sendo digitado."""
+        if ep is not self.current:
+            return
+        typing = QApplication.focusWidget()
+        if isinstance(typing, QLineEdit) and self.tracks.isAncestorOf(typing):
+            typing.editingFinished.emit()
+        self._rebuild_tracks()
 
     def _show_tracks(self):
         ep = self.current
@@ -2153,11 +2344,11 @@ class Workspace(QWidget):
         elif ep.tracks is None:
             self.tracks_box.setTitle(f"Faixas de {ep.pair.video.name} — lendo o arquivo…")
         else:
-            label = ep.pair.key.label() + " — " if ep.pair.key else ""
-            self.tracks_box.setTitle(f"Faixas de {label}{ep.pair.video.name}")
+            self.tracks_box.setTitle(f"Faixas de {ep.pair.key.label() if ep.pair.key else ep.pair.video.stem}")
             self.tracks.setRowCount(len(ep.tracks))
             for r, t in enumerate(ep.tracks):
                 self._track_row(r, t)
+            self.fit_timer.start()      # depois que as outras colunas se ajustam
         self._update_buttons()
 
     def _track_row(self, r: int, t: Track):
@@ -2166,10 +2357,8 @@ class Workspace(QWidget):
         keep.toggled.connect(lambda on, t=t: self._edit(t, keep=on))
         kind = QTableWidgetItem(QIcon.fromTheme("audio-volume-high") if t.kind == "audio" else QIcon.fromTheme(
             "media-view-subtitles-symbolic", QIcon.fromTheme("add-subtitle")),
-                                "Áudio" if t.kind == "audio" else "Legenda")
-        origin = QTableWidgetItem(QIcon.fromTheme("document-new") if t.external else QIcon(),
-                                  "arquivo" if t.external else "no vídeo")
-        origin.setToolTip(str(t.path) if t.external else "faixa que já está dentro do vídeo")
+                                "Áudio" if t.kind == "audio" else "Legenda +" if t.external else "Legenda")
+        kind.setToolTip(f"de arquivo: {t.path}" if t.external else "faixa que já está dentro do vídeo")
         fmt = QTableWidgetItem(t.describe_format())
         lang = QComboBox()
         lang.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -2193,7 +2382,7 @@ class Workspace(QWidget):
         frc = QCheckBox()
         frc.setChecked(t.forced)
         frc.toggled.connect(lambda on, t=t: self._edit(t, forced=on))
-        for c, it in ((T_KIND, kind), (T_FROM, origin), (T_FMT, fmt)):
+        for c, it in ((T_KIND, kind), (T_FMT, fmt)):
             it.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             if not t.keep:
                 it.setForeground(self.palette().placeholderText())
@@ -2566,10 +2755,8 @@ class Workspace(QWidget):
         self.sync_results = []
         for ep, _ in jobs:
             self._set_status(ep, "na fila da sincronia…")
-        self._spawn(SyncWorker(jobs), self._sync_finished)
-        self.worker.started_ep.connect(lambda ep: self._set_status(ep, "sincronizando…"))
-        self.worker.done.connect(self._synced)
-        self.tracks_box.setEnabled(False)
+        self._spawn(SyncWorker(jobs), self._sync_finished, done=self._synced,
+                    started_ep=lambda ep: self._set_status(ep, "sincronizando…"))
         self.hint.setText(f"Sincronizando {len(jobs)} legenda(s)… (alguns segundos cada)")
 
     def _synced(self, ep, t, result, error):
@@ -2589,11 +2776,11 @@ class Workspace(QWidget):
             self._set_status(ep, f"sincronia incerta ({text}): não aplicada",
                              tip=f"Pela {result.reference}; confiança {result.confidence:.0f} (baixa). "
                                  "A legenda pode ser de outra versão do vídeo (cenas cortadas) ou de outro episódio.")
-        self._render(ep)
+        if ep in self.episodes:
+            self._render(ep)
+            self._refresh_tracks(ep)
 
     def _sync_finished(self):
-        self.tracks_box.setEnabled(True)
-        self._show_tracks()
         results = self.sync_results
         ok = [r for r in results if r[2] is not None and r[2].reliable]
         doubtful = [r for r in results if r[2] is not None and not r[2].reliable]
@@ -2623,7 +2810,7 @@ class Workspace(QWidget):
         else:
             msg = f"Sincronia automática: {len(ok)} ajustada(s)"
             if doubtful:
-                msg += f", {len(doubtful)} incerta(s) não aplicada(s) (confira na coluna Situação)"
+                msg += f", {len(doubtful)} incerta(s) não aplicada(s) (confira na coluna Status)"
             if failed:
                 msg += f", {len(failed)} com erro"
             self.hint.setText(msg + ".")
@@ -2672,9 +2859,8 @@ class Workspace(QWidget):
         for ep in todo:
             self._set_status(ep, "buscando legenda…")
         worker = OnlineSearchWorker(self.online, cfg["user"], cfg["password"], todo, cfg["languages"])
-        self._spawn(worker, self._online_searched)
-        worker.done.connect(self._online_result)
-        worker.failed.connect(lambda err: QMessageBox.warning(self, APP, err))
+        self._spawn(worker, self._online_searched, done=self._online_result,
+                    failed=lambda err: QMessageBox.warning(self, APP, err))
         self.hint.setText(f"Buscando legendas para {len(todo)} vídeo(s) no OpenSubtitles…"
                           + (f" ({len(eps) - len(todo)} já buscados antes)" if len(eps) > len(todo) else ""))
 
@@ -2734,11 +2920,12 @@ class Workspace(QWidget):
             QTimer.singleShot(100, lambda: self._start_downloads(jobs, folder))
             return
         worker = DownloadWorker(self.online, jobs, folder)
-        self._spawn(worker, self._downloads_finished)
-        worker.done.connect(self._downloaded)
+        self._spawn(worker, self._downloads_finished, done=self._downloaded)
         self.hint.setText(f"Baixando {len(jobs)} legenda(s)…")
 
     def _downloaded(self, ep, res, path, error):
+        if ep not in self.episodes:
+            return
         if path is None:
             self._set_status(ep, f"download: {error}")
             return
@@ -2750,8 +2937,7 @@ class Workspace(QWidget):
             self.downloaded.append((ep, ep.tracks[-1], res))
         self._set_status(ep, "legenda baixada" + (" (feita para este arquivo)" if res.hash_match else ""))
         self._mark(ep)
-        if ep is self.current:
-            self._show_tracks()
+        self._refresh_tracks(ep)
 
     def _downloads_finished(self):
         remember_quota(self.settings, self.online)
@@ -2778,7 +2964,7 @@ class Workspace(QWidget):
         """Traduções pedidas na janela de busca, depois de baixar e sincronizar."""
         jobs, self.translate_after = self.translate_after, []
         if jobs:
-            self._when_idle(lambda: self._start_translation(jobs))
+            self._start_translation(jobs)
 
     def _sync_when_idle(self, jobs):
         if self.busy():
@@ -2790,8 +2976,8 @@ class Workspace(QWidget):
 
     def transcribe(self, eps, audio: Track | None = None, then_translate: bool = False):
         from .transcribe import MODEL_SIZE, find_model, find_whisper, pick_audio
-        if self.busy():
-            self.hint.setText("Espere a tarefa atual desta aba terminar.")
+        eps = self._not_pending(eps)
+        if not eps:
             return
         if find_whisper() is None:
             QMessageBox.warning(self, APP, "Para gerar legenda pelo áudio falta o whisper.cpp (programa “whisper-cli”).\n\n"
@@ -2843,21 +3029,21 @@ class Workspace(QWidget):
         if QMessageBox.question(self, APP, q) != QMessageBox.Yes:
             return
         folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "legendas-geradas"
-        self.transcribed = []
-        self.then_translate = then_translate
-        for ep, _ in jobs:
-            self._set_status(ep, "na fila da transcrição…")
-        worker = TranscribeWorker(jobs, folder)
-        self._spawn(worker, self._transcribe_finished)
-        worker.started_ep.connect(lambda ep: self._set_status(ep, "transcrevendo… 0%"))
-        worker.progress.connect(lambda ep, f: self._set_status(ep, f"transcrevendo… {f * 100:.0f}%"))
-        worker.done.connect(self._transcribed)
-        self.cancel.show()
-        self.cancel.setEnabled(True)
-        self.tracks_box.setEnabled(False)
-        self.hint.setText(f"Transcrevendo {len(jobs)} vídeo(s)… (dá para usar as outras abas enquanto isso)")
+
+        def start(jobs):
+            self.transcribed, self.ai_finished = [], set()
+            worker = TranscribeWorker(jobs, folder)
+            worker.then_translate = then_translate
+            self._spawn(worker, self._transcribe_finished, done=self._transcribed,
+                        started_ep=lambda ep: self._ai_step(ep, "transcrevendo"),
+                        progress=lambda ep, f: self._ai_step(ep, "transcrevendo", f))
+            self.hint.setText(f"Transcrevendo {len(jobs)} vídeo(s)… Pode continuar usando esta aba enquanto isso.")
+        self._queue_ai(jobs, start, "na fila da transcrição…")
 
     def _transcribed(self, ep, audio, path, error):
+        if ep not in self.episodes or (path is None and self.ai.worker.stop):
+            return
+        self.ai_finished.add(id(ep))
         if path is None:
             self._set_status(ep, f"transcrição: {error}")
             return
@@ -2871,18 +3057,17 @@ class Workspace(QWidget):
             self.transcribed.append((ep, t))
         self._set_status(ep, "legenda gerada pelo áudio")
         self._mark(ep)
-        if ep is self.current:
-            self._show_tracks()
+        self._refresh_tracks(ep)
 
     def _transcribe_finished(self):
-        self.cancel.hide()
-        self.tracks_box.setEnabled(True)
-        self._show_tracks()
+        self._ai_ended()
         self.hint.setText(f"Transcrição: {len(self.transcribed)} legenda(s) gerada(s). Use 📄 para conferir as falas.")
-        if self.then_translate:
-            jobs = [(ep, t) for ep, t in self.transcribed if t.language not in ("pt-br", "por")]
+        worker = self.ai.worker
+        if worker.then_translate and not worker.stop:
+            jobs = [(ep, t) for ep, t in self.transcribed if t.language not in ("pt-br", "por") and ep in self.episodes]
             if jobs:
-                QTimer.singleShot(0, lambda: self._when_idle(lambda: self._start_translation(jobs)))
+                self._start_translation(jobs)        # antes dos outros que esperam na fila
+        self._next_ai()
 
     # ---------------------------------------------------------------- tradução (Ollama)
 
@@ -2914,9 +3099,17 @@ class Workspace(QWidget):
                                   t.image, not t.keep))
         return cands[0] if cands else None
 
+    def _not_pending(self, eps) -> list[Episode]:
+        """Tira os que já estão sendo traduzidos/transcritos ou já esperam na fila."""
+        pending = self.ai_pending()
+        left = [ep for ep in eps if ep not in pending]
+        if eps and not left:
+            self.hint.setText("Já está na fila da tradução ou da transcrição.")
+        return left
+
     def translate(self, eps, source: Track | None = None):
-        if self.busy():
-            self.hint.setText("Espere a tarefa atual desta aba terminar.")
+        eps = self._not_pending(eps)
+        if not eps:
             return
         jobs, missing = [], []
         for ep in eps:
@@ -2970,21 +3163,21 @@ class Workspace(QWidget):
     def _start_translation(self, jobs):
         cfg = translate_config(self.settings)
         folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "legendas-traduzidas"
-        self.translated = []
-        for ep, _ in jobs:
-            self._set_status(ep, "na fila da tradução…")
-        worker = TranslateWorker(jobs, folder, cfg["model"], cfg["reviewer"] or None, tmdb_client(self.settings))
-        self._spawn(worker, self._translate_finished)
-        worker.started_ep.connect(lambda ep: self._set_status(ep, "traduzindo… 0%"))
-        worker.progress.connect(lambda ep, f: self._set_status(ep, f"traduzindo… {f * 100:.0f}%"))
-        worker.reading.connect(lambda ep, f: self._set_status(ep, f"lendo a legenda de imagem… {f * 100:.0f}%"))
-        worker.done.connect(self._translated)
-        self.cancel.show()
-        self.cancel.setEnabled(True)
-        self.tracks_box.setEnabled(False)
-        self.hint.setText(f"Traduzindo {len(jobs)} legenda(s)… (dá para usar as outras abas enquanto isso)")
+
+        def start(jobs):
+            self.translated, self.ai_finished = [], set()
+            worker = TranslateWorker(jobs, folder, cfg["model"], cfg["reviewer"] or None, tmdb_client(self.settings))
+            self._spawn(worker, self._translate_finished, done=self._translated,
+                        started_ep=lambda ep: self._ai_step(ep, "traduzindo"),
+                        progress=lambda ep, f: self._ai_step(ep, "traduzindo", f),
+                        reading=lambda ep, f: self._ai_step(ep, "lendo a legenda de imagem", f))
+            self.hint.setText(f"Traduzindo {len(jobs)} legenda(s)… Pode continuar usando esta aba enquanto isso.")
+        self._queue_ai(jobs, start, "na fila da tradução…")
 
     def _translated(self, ep, source, path, error):
+        if ep not in self.episodes or (path is None and self.ai.worker.stop):
+            return
+        self.ai_finished.add(id(ep))
         if path is None:
             self._set_status(ep, f"tradução: {error}")
             return
@@ -3000,41 +3193,35 @@ class Workspace(QWidget):
                 source.keep = False     # a transcrição em inglês era só um passo: não vai para o vídeo
         self._set_status(ep, "legenda traduzida")
         self._mark(ep)
-        if ep is self.current:
-            self._show_tracks()
+        self._refresh_tracks(ep)
 
     def _translate_finished(self):
-        self.cancel.hide()
-        self.tracks_box.setEnabled(True)
-        self._show_tracks()
+        self._ai_ended()
         self.hint.setText(f"Tradução: {len(self.translated)} legenda(s) em português. Confira as falas (📄) antes de "
                           "processar: tradução automática pode errar gênero e nomes.")
-
-    def _when_idle(self, fn):
-        if self.busy():
-            QTimer.singleShot(100, lambda: self._when_idle(fn))
-            return
-        fn()
+        self._next_ai()
 
     def _download_model_then(self, after):
-        worker = ModelDownloadWorker()
+        if self.ai.running():
+            self.hint.setText("Espere a tradução terminar para baixar o modelo de transcrição.")
+            return
         self.model_error = ""
-        self._spawn(worker, lambda: QTimer.singleShot(0, lambda: self._model_downloaded(after)))
-        worker.progress.connect(lambda f: self.hint.setText(f"Baixando o modelo de transcrição… {f * 100:.0f}%"))
-        worker.done.connect(lambda err: setattr(self, "model_error", err))
-        self.cancel.show()
-        self.cancel.setEnabled(True)
 
-    def _model_downloaded(self, after):
-        if self.busy():
-            QTimer.singleShot(100, lambda: self._model_downloaded(after))
-            return
-        self.cancel.hide()
-        if self.model_error:
-            QMessageBox.warning(self, APP, f"Não deu para baixar o modelo:\n{self.model_error}")
-            return
-        self.hint.setText("Modelo baixado.")
-        after()
+        def step(f):
+            self.ai_label.setText("Baixando o modelo de transcrição")
+            self.ai_progress.setValue(round(f * 100))
+
+        def finished():
+            if self.ai.worker.stop:
+                self.hint.setText("Download do modelo parado.")
+            elif self.model_error:
+                QMessageBox.warning(self, APP, f"Não deu para baixar o modelo:\n{self.model_error}")
+            else:
+                self.hint.setText("Modelo baixado.")
+                after()
+            self._next_ai()
+        step(0)
+        self._spawn(ModelDownloadWorker(), finished, progress=step, done=lambda err: setattr(self, "model_error", err))
 
     # ---------------------------------------------------------------- aplicar a vários
 
@@ -3130,6 +3317,18 @@ class Workspace(QWidget):
             QMessageBox.warning(self, APP, "Escolha a pasta da biblioteca do Jellyfin (Séries ou Filmes).")
             return
         marked = [ep for ep in self.episodes if ep.info and ep.checked]
+        pending = self.ai_pending()
+        waiting = [ep for ep in marked if ep in pending]
+        if waiting:                        # sairiam sem a legenda que ainda está sendo feita
+            marked = [ep for ep in marked if ep not in waiting]
+            text = f"{len(waiting)} vídeo(s) marcado(s) ainda esperam a tradução ou a transcrição da legenda."
+            if not marked:
+                QMessageBox.information(self, APP, text + "\n\nEspere terminar (ou clique em Parar ao lado do andamento) "
+                                                          "e processe depois.")
+                return
+            if QMessageBox.question(self, APP, text + f"\n\nProcessar agora só os outros {len(marked)}? Os que esperam "
+                                                      "continuam marcados para depois.") != QMessageBox.Yes:
+                return
         existing = [ep for ep in marked if self.planned_output(ep, opt).exists()]
         skip = set()
         if existing:
@@ -3198,15 +3397,8 @@ class Workspace(QWidget):
         self.total.setRange(0, len(jobs))
         self.total.setValue(0)
         self.total.show()
-        self.cancel.show()
-        self.cancel.setEnabled(True)
-        self.go.setEnabled(False)
-        self._spawn(MuxWorker(jobs), self._all_done)
-        self.worker.started_ep.connect(self._mux_started)
-        self.worker.progress.connect(self._mux_progress)
-        self.worker.ep_done.connect(self._ep_done)
-        self.tracks_box.setEnabled(False)
-        self.output_box.setEnabled(False)
+        self._spawn(MuxWorker(jobs), self._all_done, started_ep=self._mux_started, progress=self._mux_progress,
+                    ep_done=self._ep_done)
         self.progress_changed.emit()
 
     def _mux_started(self, ep):
@@ -3234,51 +3426,141 @@ class Workspace(QWidget):
         self.progress_changed.emit()
 
     def _all_done(self):
-        self.cancel.hide()
-        self.go.setEnabled(True)
-        self.tracks_box.setEnabled(True)
-        self.output_box.setEnabled(True)
         ok = sum(1 for ep in self.episodes if ep.status.startswith("✔"))
         self.finished_note = f"{ok}/{self.jobs_total}"
         self.hint.setText(f"Concluído: {ok} de {self.jobs_total} vídeos.")
         self.progress_changed.emit()
 
     def stop(self):
-        if isinstance(self.worker, (MuxWorker, SyncWorker, OnlineSearchWorker, DownloadWorker, TranscribeWorker,
-                                    ModelDownloadWorker, TranslateWorker)):
-            self.worker.stop = True
+        if self.busy():
+            self.main.worker.stop = True
             self.cancel.setEnabled(False)
 
     # ---------------------------------------------------------------- utilidades
 
-    def busy(self):
-        return self.thread is not None and self.thread.isRunning()
+    def busy(self) -> bool:
+        """Ocupada com uma tarefa curta ou processando. Tradução e transcrição não contam (ver busy_ai)."""
+        return self.main.running()
 
-    def busy_muxing(self):
-        return self.busy() and isinstance(self.worker, MuxWorker)
+    def busy_muxing(self) -> bool:
+        return self.busy() and isinstance(self.main.worker, MuxWorker)
+
+    def busy_ai(self) -> bool:
+        return self.ai.running() or bool(self.ai_queue)
 
     def _stop_worker(self):
         if self.busy():
-            self.worker.stop = True
-            self.thread.wait(30000)
+            self.main.worker.stop = True
+            self.main.thread.wait(30000)
+            self.main.worker, self.main.active = None, False       # o que ele ainda ia avisar já não interessa
+            for ep in self.episodes:
+                if ep.status.endswith("…") and ep not in self.ai_pending():
+                    ep.status, ep.status_tip = "pronto" if ep.info else ep.status, ""
 
-    def _spawn(self, worker, on_finished=None):
-        self.thread = QThread(self)
-        self.worker = worker
-        worker.moveToThread(self.thread)
-        self.thread.started.connect(worker.work)
-        worker.finished.connect(self.thread.quit)
-        if isinstance(worker, ProbeWorker):
-            worker.finished.connect(self._probe_finished)
-        if on_finished:
-            worker.finished.connect(on_finished)
-        self.thread.finished.connect(self._update_buttons)
-        self.thread.start()
+    def _spawn(self, worker, on_finished=None, **handlers):
+        """Começa um trabalho na fila dele. handlers: sinal=função; todas rodam na thread da janela."""
+        lane = self.ai if isinstance(worker, AI_WORKERS) else self.main
+        for old in lane.relays:
+            old.deleteLater()
+        thread = QThread()
+        lane.thread, lane.worker, lane.relays, lane.active = thread, worker, [], True
+        running_threads()                         # esquece as que já terminaram
+        _THREADS.append((thread, worker))
+        worker.moveToThread(thread)
+
+        def link(signal, fn):
+            relay = Relay(fn, self)
+            lane.relays.append(relay)
+            signal.connect(relay.call, Qt.QueuedConnection)
+        for name, fn in handlers.items():
+            link(getattr(worker, name), fn)
+        thread.started.connect(worker.work)
+        worker.finished.connect(thread.quit, Qt.DirectConnection)
+
+        def ended():
+            if lane.worker is worker and lane.active:   # senão a lista foi recarregada e o trabalho não vale mais
+                lane.active = False
+                self._refresh_busy()
+                if on_finished:
+                    on_finished()
+                self._refresh_busy()
+        link(thread.finished, ended)
+        thread.start()
+        self._refresh_busy()
+
+    def _refresh_busy(self):
+        """Liga e desliga o que depende das tarefas em andamento."""
+        muxing = self.busy_muxing()
+        self.go.setEnabled(not muxing and any(ep.info for ep in self.episodes))
+        self.tracks_box.setEnabled(not muxing)
+        self.output_box.setEnabled(not muxing)
+        stoppable = self.busy() and isinstance(self.main.worker, (MuxWorker, SyncWorker, OnlineSearchWorker, DownloadWorker))
+        self.cancel.setVisible(stoppable)
+        self.cancel.setEnabled(stoppable and not self.main.worker.stop)
+        self.ai_box.setVisible(self.busy_ai())
+        self.ai_stop.setEnabled(self.ai.running() and not self.ai.worker.stop)
+        self._update_buttons()
+
+    # ---------------------------------------------------------------- fila da tradução e da transcrição
+
+    def _queue_ai(self, jobs, start, status: str):
+        """Começa agora ou espera a vez; a aba continua livre."""
+        for ep, _ in jobs:
+            self._set_status(ep, status)
+        if self.ai.running():
+            self.ai_queue.append((jobs, start))
+            self.hint.setText(f"{len(jobs)} vídeo(s) na fila: começa quando a tarefa atual terminar.")
+            self._refresh_busy()
+        else:
+            start(jobs)
+
+    def _next_ai(self):
+        while self.ai_queue and not self.ai.running():
+            jobs, start = self.ai_queue.pop(0)
+            jobs = [j for j in jobs if j[0] in self.episodes]
+            if jobs:
+                start(jobs)
+
+    def _ai_ended(self):
+        """Vídeos que ficaram pela metade (parou) não podem continuar dizendo "traduzindo…"."""
+        for ep, _ in getattr(self.ai.worker, "jobs", ()):
+            if id(ep) not in self.ai_finished and ep in self.episodes:
+                self._set_status(ep, "pronto")
+
+    def ai_pending(self) -> list[Episode]:
+        """Vídeos que ainda esperam a legenda da tradução/transcrição."""
+        jobs = []
+        if self.ai.running():
+            w = self.ai.worker
+            jobs += [j for j in getattr(w, "jobs", ())
+                     if getattr(w, "then_translate", False) or id(j[0]) not in self.ai_finished]
+        jobs += [j for queued, _ in self.ai_queue for j in queued]
+        return list(dict.fromkeys(ep for ep, _ in jobs if ep in self.episodes))
+
+    def _ai_step(self, ep, doing: str, f: float = 0.0):
+        if ep in self.episodes and not self.ai.worker.stop:
+            self._set_status(ep, f"{doing}… {f * 100:.0f}%")
+        jobs = getattr(self.ai.worker, "jobs", ())
+        at = next((i for i, j in enumerate(jobs, 1) if j[0] is ep), 0)
+        name = (ep.pair.key.label() if ep.pair.key else ep.ident.title if ep.ident else ep.pair.video.stem)[:40]
+        waiting = sum(len(q[0]) for q in self.ai_queue)
+        self.ai_label.setText(f"{doing[0].upper() + doing[1:]} {name}" + (f" ({at} de {len(jobs)})" if len(jobs) > 1 else "")
+                              + (f" · {waiting} na fila" if waiting else ""))
+        self.ai_progress.setValue(round(f * 100))
+
+    def stop_ai(self):
+        for jobs, _ in self.ai_queue:
+            for ep, _t in jobs:
+                if ep in self.episodes:
+                    self._set_status(ep, "pronto")
+        self.ai_queue = []
+        if self.ai.running():
+            self.ai.worker.stop = True
+            self.ai_label.setText("Parando…")
+        self._refresh_busy()
 
     def _probe_finished(self):
-        self.go.setEnabled(any(ep.info for ep in self.episodes))
         self._hint()
-        self._update_buttons()
         self._show_target()
         QTimer.singleShot(0, self.fetch_metadata)
 
@@ -3293,9 +3575,12 @@ class Workspace(QWidget):
         return it
 
     def shutdown(self, wait_ms=15000):
-        if self.busy():
-            self.worker.stop = True
-            self.thread.wait(wait_ms)
+        self.ai_queue = []
+        lanes = [x for x in (self.main, self.ai) if x.running()]
+        for lane in lanes:
+            lane.worker.stop = True
+        for lane in lanes:
+            lane.thread.wait(wait_ms)
 
 
 # ------------------------------------------------------------------ janela
@@ -3417,8 +3702,9 @@ class MainWindow(QMainWindow):
         ws = self.tabs.widget(i)
         if ws is None:
             return
-        if ws.busy_muxing() and QMessageBox.question(
-                self, APP, f"A aba “{ws.display_name()}” ainda está processando. Parar e fechar?") != QMessageBox.Yes:
+        if (ws.busy_muxing() or ws.busy_ai()) and QMessageBox.question(
+                self, APP, f"A aba “{ws.display_name()}” ainda está {'processando' if ws.busy_muxing() else 'fazendo legenda'}. "
+                           "Parar e fechar?") != QMessageBox.Yes:
             return
         ws.shutdown()
         self.tabs.removeTab(i)
@@ -3483,10 +3769,10 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         self.settings.setValue("janela/geometria", self.saveGeometry())
         self.ws.save_settings()
-        busy = [ws for ws in self.workspaces() if ws.busy_muxing()]
+        busy = [ws for ws in self.workspaces() if ws.busy_muxing() or ws.busy_ai()]
         if busy:
             names = ", ".join(ws.display_name() for ws in busy)
-            if QMessageBox.question(self, APP, f"Ainda processando ({names}). Parar e sair?") != QMessageBox.Yes:
+            if QMessageBox.question(self, APP, f"Ainda trabalhando ({names}). Parar e sair?") != QMessageBox.Yes:
                 e.ignore()
                 return
         for ws in self.workspaces():
@@ -3517,6 +3803,8 @@ def main():
         w.ws.add_paths(sys.argv[1:])
     code = app.exec()
     logbook.close()
+    if running_threads():        # um pedido ao Ollama ainda sem resposta: sair já (o Qt derrubaria o app)
+        os._exit(code)
     return code
 
 

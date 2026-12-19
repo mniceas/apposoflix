@@ -28,10 +28,10 @@ prontos para o Jellyfin, sem recomprimir o áudio.
   processar. Dá para escolher o trecho, inclusive logo depois de uma cena cortada.
 - **Legenda de imagem (PGS, de Blu-ray)** vira texto no próprio computador (Tesseract), para traduzir; e os
   tempos dela servem de referência para sincronizar outra legenda.
-- **Pronto para o Jellyfin**: “Organizar para o Jellyfin em…” cria `Série (Ano) [tmdbid-…]/Season 03/Série S03E05.mkv`
-  e `Filme (Ano) [tmdbid-…]/Filme (Ano).mkv` na pasta da biblioteca (os originais ficam onde estão). O caminho
-  de cada vídeo aparece em “Vai virar” e pode ser editado. Se o arquivo já existe, o app pergunta se
-  substitui ou pula.
+- **Pronto para o Jellyfin**: cria a pasta completa, `Série (Ano) [tmdbid-…]/Season 03/Série S03E05.mkv` ou
+  `Filme (Ano) [tmdbid-…]/Filme (Ano).mkv`, junto do vídeo (“Jellyfin, junto do vídeo”) ou direto na biblioteca
+  (“Jellyfin, em outra pasta…”). Os originais ficam onde estão. O nome de hoje e o novo aparecem lado a lado em
+  cada vídeo e podem ser editados. Se o arquivo já existe, o app pergunta se substitui ou pula.
 - **Pôster e informações** do [TMDB](https://www.themoviedb.org) (o mesmo que o Jellyfin usa): ano, gêneros,
   nota, sinopse e o nome de cada episódio, com chave grátis em Configurações. Errou a obra? “Corrigir…”.
 - **Várias pastas de uma vez**: marque com Ctrl ou Shift (vários filmes ou temporadas) ou arraste todas juntas.
