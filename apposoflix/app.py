@@ -6,6 +6,7 @@ nome da aba e a soma de todas vira a barra verde no ícone da barra de tarefas.
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
 from collections import Counter
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import (
     QTabWidget, QToolBar, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import __version__
+from . import __version__, logbook
 from .library import Identity, identify, jellyfin_stem, library_path
 from .match import Pair, SubtitleFile, pair, scan
 from .ocr import is_pgs
@@ -36,6 +37,7 @@ from .plan import (
 from .portal import host_path
 from .preview import audio_clip, peek_spots, subtitle_lines, video_clip
 from .probe import MediaInfo, ProbeError, probe
+from .report import ErrorWatcher, ReportDialog, watch_qt
 from .runner import Cancelled, run
 
 APP = "ApposoFlix"
@@ -69,7 +71,34 @@ class Episode:
 
 # ------------------------------------------------------------------ trabalho em segundo plano
 
-class ProbeWorker(QObject):
+def guarded(work):
+    """Erro não previsto num trabalho: registra, avisa e termina (senão a aba ficaria ocupada para sempre)."""
+    @functools.wraps(work)
+    def safe(self):
+        logbook.log.info("%s: começou (%s)", type(self).__name__, self.size())
+        try:
+            work(self)
+        except Exception:  # noqa: BLE001
+            logbook.captured(*sys.exc_info())
+            self.finished.emit()
+        logbook.log.info("%s: terminou%s", type(self).__name__, " (parado)" if self.stop else "")
+    return safe
+
+
+class Worker(QObject):
+    """Trabalho que roda fora da janela: work() faz tudo e emite finished no fim."""
+    stop = False
+
+    def size(self) -> str:
+        items = next((getattr(self, n) for n in ("jobs", "episodes", "groups") if hasattr(self, n)), None)
+        return f"{len(items)} item(ns)" if items is not None else "1 item"
+
+    def problem(self, e: Exception) -> None:
+        if not self.stop:             # parado pelo usuário não é erro
+            logbook.problem(type(self).__name__, e)
+
+
+class ProbeWorker(Worker):
     done = Signal(object, object, str)   # Episode, MediaInfo|None, erro
     finished = Signal()
 
@@ -78,6 +107,7 @@ class ProbeWorker(QObject):
         self.episodes = episodes
         self.stop = False
 
+    @guarded
     def work(self):
         for ep in self.episodes:
             if self.stop:
@@ -85,11 +115,12 @@ class ProbeWorker(QObject):
             try:
                 self.done.emit(ep, probe(ep.pair.video), "")
             except ProbeError as e:
+                self.problem(e)
                 self.done.emit(ep, None, str(e))
         self.finished.emit()
 
 
-class MuxWorker(QObject):
+class MuxWorker(Worker):
     started_ep = Signal(object)
     progress = Signal(object, float)
     ep_done = Signal(object, str, str)  # Episode, status ("ok"/"erro"/"cancelado"), mensagem
@@ -100,6 +131,7 @@ class MuxWorker(QObject):
         self.jobs = jobs          # [(Episode, Plan)]
         self.stop = False
 
+    @guarded
     def work(self):
         for ep, plan in self.jobs:
             if self.stop:
@@ -113,11 +145,12 @@ class MuxWorker(QObject):
             except Cancelled:
                 self.ep_done.emit(ep, "cancelado", "")
             except Exception as e:  # noqa: BLE001 — mostra qualquer erro na linha e segue para a próxima
+                self.problem(e)
                 self.ep_done.emit(ep, "erro", str(e))
         self.finished.emit()
 
 
-class SyncWorker(QObject):
+class SyncWorker(Worker):
     started_ep = Signal(object)
     done = Signal(object, object, object, str)   # Episode, Track, SyncResult|None, erro
     finished = Signal()
@@ -127,6 +160,7 @@ class SyncWorker(QObject):
         self.jobs = jobs          # [(Episode, Track)]
         self.stop = False
 
+    @guarded
     def work(self):
         from .autosync import longer_than_video, sync    # numpy só carrega quando precisa
         for ep, t in self.jobs:
@@ -143,6 +177,7 @@ class SyncWorker(QObject):
                         result = better
                 self.done.emit(ep, t, result, "")
             except Exception as e:  # noqa: BLE001
+                self.problem(e)
                 self.done.emit(ep, t, None, str(e))
         self.finished.emit()
 
@@ -165,7 +200,8 @@ class SyncWorker(QObject):
                 self.started_ep.emit(ep)       # a interface mostra "sincronizando…" (agora pela transcrição)
                 try:
                     transcribe(ep.info, audio, path, should_stop=lambda: self.stop)
-                except Exception:  # noqa: BLE001
+                except Exception as e:  # noqa: BLE001
+                    self.problem(e)
                     return None
         try:
             return sync_with_transcript(ep.info, t, external_track(path, SubTags("eng", False, False)))
@@ -173,7 +209,7 @@ class SyncWorker(QObject):
             return None
 
 
-class OnlineSearchWorker(QObject):
+class OnlineSearchWorker(Worker):
     """Login (opcional) + busca no OpenSubtitles para cada vídeo."""
     done = Signal(object, object, str)     # Episode, [Result], erro
     failed = Signal(str)                   # erro geral (login, chave)
@@ -185,12 +221,14 @@ class OnlineSearchWorker(QObject):
         self.episodes, self.languages = episodes, languages
         self.stop = False
 
+    @guarded
     def work(self):
         from .opensubs import OSError_
         try:
             if self.username and self.password:
                 self.client.login(self.username, self.password)
         except OSError_ as e:
+            self.problem(e)
             self.failed.emit(str(e))
             self.finished.emit()
             return
@@ -207,11 +245,12 @@ class OnlineSearchWorker(QObject):
                                          quality=quality, fps=fps, tmdb_id=ident.tmdb_id, year=ident.year)
                 self.done.emit(ep, res, "")
             except OSError_ as e:
+                self.problem(e)
                 self.done.emit(ep, [], str(e))
         self.finished.emit()
 
 
-class DownloadWorker(QObject):
+class DownloadWorker(Worker):
     done = Signal(object, object, object, str)   # Episode, Result, Path|None, erro
     finished = Signal()
 
@@ -220,6 +259,7 @@ class DownloadWorker(QObject):
         self.client, self.jobs, self.folder = client, jobs, folder
         self.stop = False
 
+    @guarded
     def work(self):
         from .opensubs import OSError_, QuotaExceeded
         for ep, res in self.jobs:
@@ -232,14 +272,16 @@ class DownloadWorker(QObject):
             try:
                 self.done.emit(ep, res, self.client.download(res, dest), "")
             except QuotaExceeded as e:
+                self.problem(e)
                 self.done.emit(ep, res, None, str(e))
                 break
             except OSError_ as e:
+                self.problem(e)
                 self.done.emit(ep, res, None, str(e))
         self.finished.emit()
 
 
-class TranscribeWorker(QObject):
+class TranscribeWorker(Worker):
     started_ep = Signal(object)
     progress = Signal(object, float)
     done = Signal(object, object, object, str)   # Episode, Track (áudio), Path|None, erro
@@ -250,6 +292,7 @@ class TranscribeWorker(QObject):
         self.jobs, self.folder = jobs, folder
         self.stop = False
 
+    @guarded
     def work(self):
         from .transcribe import TranscribeError, WHISPER_LANG, transcribe
         for ep, audio in self.jobs:
@@ -262,13 +305,15 @@ class TranscribeWorker(QObject):
                 path = transcribe(ep.info, audio, dest, lambda f, e=ep: self.progress.emit(e, f), lambda: self.stop)
                 self.done.emit(ep, audio, path, "")
             except TranscribeError as e:
+                self.problem(e)
                 self.done.emit(ep, audio, None, str(e))
             except Exception as e:  # noqa: BLE001
+                self.problem(e)
                 self.done.emit(ep, audio, None, str(e))
         self.finished.emit()
 
 
-class TranslateWorker(QObject):
+class TranslateWorker(Worker):
     started_ep = Signal(object)
     reading = Signal(object, float)              # lendo a legenda de imagem (OCR)
     progress = Signal(object, float)
@@ -293,6 +338,7 @@ class TranslateWorker(QObject):
         return Scene(work.original_title or ident.title if work is not None else ident.title, ident.year, about,
                      [Character(n, g) for n, g in people])
 
+    @guarded
     def work(self):
         from .subshift import retime
         from .transcribe import subtitle_cues, write_srt
@@ -319,11 +365,12 @@ class TranslateWorker(QObject):
                 dest.write_text(write_srt(out), encoding="utf-8")
                 self.done.emit(ep, track, dest, "")
             except Exception as e:  # noqa: BLE001
+                self.problem(e)
                 self.done.emit(ep, track, None, str(e))
         self.finished.emit()
 
 
-class MetadataWorker(QObject):
+class MetadataWorker(Worker):
     """Busca no TMDB cada obra da aba (uma série = um grupo de episódios; cada filme sozinho)."""
     done = Signal(object, object, object, object, str)   # [Episode], Work|None, {(t,e): EpisodeInfo}, pôster, erro
     finished = Signal()
@@ -333,6 +380,7 @@ class MetadataWorker(QObject):
         self.client, self.groups, self.forced = client, groups, forced or {}
         self.stop = False
 
+    @guarded
     def work(self):
         from .tmdb import TMDBError, best_match
         for eps in self.groups:
@@ -355,11 +403,12 @@ class MetadataWorker(QObject):
                             episodes[(info.season, info.episode)] = info
                 self.done.emit(eps, work, episodes, self.client.image(work.poster), "")
             except TMDBError as e:
+                self.problem(e)
                 self.done.emit(eps, None, {}, None, str(e))
         self.finished.emit()
 
 
-class ModelDownloadWorker(QObject):
+class ModelDownloadWorker(Worker):
     progress = Signal(float)
     done = Signal(str)          # erro ("" = ok)
     finished = Signal()
@@ -368,12 +417,14 @@ class ModelDownloadWorker(QObject):
         super().__init__()
         self.stop = False
 
+    @guarded
     def work(self):
         from .transcribe import download_model
         try:
             download_model(self.progress.emit, lambda: self.stop)
             self.done.emit("")
         except Exception as e:  # noqa: BLE001
+            self.problem(e)
             self.done.emit(str(e))
         self.finished.emit()
 
@@ -526,14 +577,18 @@ CONSUMERS_URL = "https://www.opensubtitles.com/consumers"
 
 def online_config(settings: QSettings) -> dict:
     langs = [x.strip().lower() for x in str(settings.value("opensubtitles/idiomas", "pt-br, eng")).split(",") if x.strip()]
-    return {"api_key": str(settings.value("opensubtitles/chave", "") or "").strip(),
-            "user": str(settings.value("opensubtitles/usuario", "") or "").strip(),
-            "password": SESSION["password"] or str(settings.value("opensubtitles/senha", "") or ""),
-            "languages": langs or ["pt-br", "eng"]}
+    cfg = {"api_key": str(settings.value("opensubtitles/chave", "") or "").strip(),
+           "user": str(settings.value("opensubtitles/usuario", "") or "").strip(),
+           "password": SESSION["password"] or str(settings.value("opensubtitles/senha", "") or ""),
+           "languages": langs or ["pt-br", "eng"]}
+    logbook.hide_secret(cfg["api_key"], cfg["user"], cfg["password"])
+    return cfg
 
 
 def tmdb_key(settings: QSettings) -> str:
-    return str(settings.value("tmdb/chave", "") or "").strip()
+    key = str(settings.value("tmdb/chave", "") or "").strip()
+    logbook.hide_secret(key)
+    return key
 
 
 def tmdb_client(settings: QSettings):
@@ -701,6 +756,7 @@ class SettingsDialog(QDialog):
 
     def test_login(self):
         from .opensubs import OpenSubtitles, OSError_
+        logbook.hide_secret(self.key.text().strip(), self.user.text().strip(), self.password.text())
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             client = OpenSubtitles(self.key.text().strip())
@@ -717,6 +773,7 @@ class SettingsDialog(QDialog):
             self.settings.setValue("opensubtitles/usuario", user)
             self._show_status()
         except OSError_ as e:
+            logbook.problem("conectar ao OpenSubtitles", e)
             self.settings.setValue("opensubtitles/conectado", "")
             self.os_status.setText(f"<b>✘ Não conectou:</b> {e}")
             self._show_fields(True)
@@ -1261,15 +1318,17 @@ class Workspace(QWidget):
         row.addWidget(self.mark_videos)
         row.addWidget(self.mark_subs)
         row.addStretch()
-        self.info_button = QPushButton()
-        self.info_button.setToolTip("Mostrar ou esconder a coluna com pôster e informações (F9)")
+        self.info_button = QToolButton()
+        self.info_button.setAutoRaise(True)
         self.info_button.clicked.connect(lambda: self.info_toggled.emit(self.info.isHidden()))
         row.addWidget(self.info_button)
         return row
 
     def show_info(self, on: bool):
         self.info.setVisible(on)
-        self.info_button.setText("Ocultar informações" if on else "Mostrar informações")
+        name = "Ocultar informações" if on else "Mostrar informações"
+        self.info_button.setToolTip(f"{name}: coluna com pôster e sinopse (F9)")
+        self.info_button.setAccessibleName(name)
         self.info_button.setIcon(QIcon.fromTheme("sidebar-collapse-right" if on else "sidebar-expand-right",
                                                  QIcon.fromTheme("documentinfo")))
 
@@ -1715,6 +1774,8 @@ class Workspace(QWidget):
         self.sources = list(dict.fromkeys(paths))
         videos, subs = scan(self.sources)
         pairs, self.leftover = pair(videos, subs)
+        logbook.hide_files([p.video for p in pairs] + [x.path for p in pairs for x in p.subtitles]
+                           + [x.path for x in self.leftover] + self.sources)
         self.episodes = []
         for p in pairs:
             prev = old.get(p.video)
@@ -2340,6 +2401,7 @@ class Workspace(QWidget):
         if any(t.path == path for t in ep.tracks):
             return
         # só um padrão: a nova em português assume
+        logbook.hide_files([path])
         t = external_track(path, subtitle_tags(path), origin=origin)
         if t.language in ("pt-br", "por") and not t.forced and not t.sdh:
             for o in ep.tracks:
@@ -2418,6 +2480,7 @@ class Workspace(QWidget):
                 box.exec()
                 return
         except Exception as e:  # noqa: BLE001 — mostra o erro e segue
+            logbook.problem("amostra", e)
             QApplication.restoreOverrideCursor()
             QMessageBox.warning(self, APP, f"Não deu para abrir a amostra:\n{e}")
             return
@@ -2449,6 +2512,7 @@ class Workspace(QWidget):
         try:
             clip = video_clip(ep.info, ep.tracks, sub, folder, ep.info.duration * fraction)
         except Exception as e:  # noqa: BLE001 — mostra o erro e segue
+            logbook.problem("amostra", e)
             QApplication.restoreOverrideCursor()
             QMessageBox.warning(self, APP, f"Não deu para montar o trecho de teste:\n{e}")
             return
@@ -3295,17 +3359,20 @@ class MainWindow(QMainWindow):
         close.setShortcut(QKeySequence.Close)
         close.triggered.connect(lambda: self.close_tab(self.tabs.currentIndex()))
         self.addAction(close)
-        tb.addSeparator()
-        info = QAction(QIcon.fromTheme("sidebar-expand-right", QIcon.fromTheme("documentinfo")), "Informações", self)
+        info = QAction("Informações", self)          # sem botão na barra: o ícone fica acima da lista; aqui, só o F9
         info.setCheckable(True)
         info.setChecked(self.settings.value("janela/informacoes", True, type=bool))
         info.setShortcut("F9")
-        info.setToolTip("Mostrar ou esconder a coluna com pôster e informações (F9)")
         info.toggled.connect(self._toggle_info)
         self.info_action = info
-        tb.addAction(info)
+        self.addAction(info)
+        tb.addSeparator()
         a = QAction(QIcon.fromTheme("configure", QIcon.fromTheme("preferences-system")), "Configurações", self)
         a.triggered.connect(lambda: SettingsDialog(self, self.settings).exec())
+        tb.addAction(a)
+        a = QAction(QIcon.fromTheme("tools-report-bug", QIcon.fromTheme("dialog-warning")), "Relatar problema", self)
+        a.setToolTip("Abre uma issue no GitHub já preenchida com o erro e o registro do app")
+        a.triggered.connect(lambda: ReportDialog(self).exec())
         tb.addAction(a)
         a = QAction(QIcon.fromTheme("help-about"), "Sobre", self)
         a.triggered.connect(self.about)
@@ -3433,14 +3500,24 @@ def main():
     app.setApplicationName(APP)
     app.setDesktopFileName(APP_ID)
     app.setWindowIcon(app_icon())
+    try:
+        logbook.install(Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "registro")
+        watch_qt()
+    except OSError as e:                # sem registro o app funciona igual
+        print(f"registro desligado: {e}", file=sys.stderr)
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         QMessageBox.critical(None, APP, "O ApposoFlix precisa do ffmpeg. Instale com: sudo dnf install ffmpeg")
         return 1
     w = MainWindow()
+    online_config(w.settings), tmdb_key(w.settings)      # chaves e senha nunca vão para o registro
+    watcher = ErrorWatcher(w)
     w.show()
+    QTimer.singleShot(500, watcher.check_last_time)
     if len(sys.argv) > 1:
         w.ws.add_paths(sys.argv[1:])
-    return app.exec()
+    code = app.exec()
+    logbook.close()
+    return code
 
 
 if __name__ == "__main__":

@@ -58,6 +58,8 @@ prontos para o Jellyfin, sem recomprimir o áudio.
 - Por padrão só remonta o arquivo (rápido, sem perda). Opcional: comprimir o vídeo em **AV1**, pelo
   processador (SVT-AV1) ou pela placa de vídeo (VAAPI). Num Blu-ray de anime, o modo equilibrado
   deixa o vídeo com ~10–15% do tamanho.
+- **Relatar problema**: se algo der errado, o app avisa e abre uma issue no GitHub já preenchida com o erro e o
+  fim do registro. Nomes de vídeos e pastas, chaves e senhas são trocados antes de gravar; nada é enviado sem você.
 - Nada é apagado: o original só vai para a **lixeira** se você marcar essa opção.
 
 ## Telas

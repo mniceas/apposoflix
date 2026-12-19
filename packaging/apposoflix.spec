@@ -1,5 +1,5 @@
 Name:           apposoflix
-Version:        0.5.1
+Version:        0.5.2
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
 License:        MIT
