@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.mniceas.ApposoFlix</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>GPL-3.0-only</project_license>
   <name>ApposoFlix</name>
   <summary>Add subtitles and pick audio tracks for a whole season at once</summary>
   <summary xml:lang="pt-BR">Junte legendas e escolha áudios de uma temporada inteira de uma vez</summary>

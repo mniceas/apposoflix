@@ -115,3 +115,13 @@ Configurações: o que está pronto para usar, idiomas, pastas, contas, modelos 
   `packaging/apposoflix-whisper.spec` (só o `whisper-cli`, com Vulkan). Para instalar os dois:
   `sudo dnf install ./apposoflix-0.6.0-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm`
 - Flatpak: `packaging/io.github.mniceas.ApposoFlix.yml` (precisa de `flatpak-builder`).
+
+## Licença
+
+Copyright © 2026 Matheus Nicéas. O ApposoFlix é software livre, sob a [GPL-3.0](LICENSE) (somente a versão 3), sem garantia:
+você pode usar, modificar e distribuir, inclusive vendendo, desde que quem receber também receba o código-fonte sob a mesma licença.
+
+Programas de terceiros mantêm as suas licenças. O Flatpak inclui, entre outros, o [ffmpeg](https://ffmpeg.org) (GPL),
+o [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1) (BSD), o [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT), o
+[Tesseract](https://github.com/tesseract-ocr/tesseract) (Apache 2.0) e o [Qt/PySide6](https://www.qt.io) (LGPL). O endereço e a
+versão do código de cada programa compilado no pacote estão em `packaging/io.github.mniceas.ApposoFlix.yml`.

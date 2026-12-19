@@ -3927,7 +3927,8 @@ class MainWindow(QMainWindow):
             "<p>Usa o ffmpeg; whisper.cpp para transcrever; Ollama para traduzir; legendas do "
             "<a href='https://www.opensubtitles.com'>OpenSubtitles.com</a>; informações e pôsteres do "
             f"<a href='https://www.themoviedb.org'>TMDB</a>.<br><small>{NOTICE}</small></p>"
-            "<p><a href='https://github.com/mniceas/apposoflix'>github.com/mniceas/apposoflix</a> · licença MIT</p>")
+            "<p><a href='https://github.com/mniceas/apposoflix'>github.com/mniceas/apposoflix</a> · © 2026 Matheus Nicéas · software livre, sem garantia, sob a licença "
+            "<a href='https://www.gnu.org/licenses/gpl-3.0.html'>GPL-3.0</a></p>")
 
     @property
     def ws(self) -> Workspace:

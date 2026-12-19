@@ -2,7 +2,7 @@ Name:           apposoflix
 Version:        0.6.0
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
-License:        MIT
+License:        GPL-3.0-only
 URL:            https://github.com/mniceas/apposoflix
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
@@ -68,6 +68,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 - Sincronia sozinha das legendas novas; pergunta antes de disputar a placa com um jogo
 - Aviso ao fechar ou limpar com vídeos não processados; notificação ao terminar
 - Transcrição no RPM pelo pacote apposoflix-whisper
+- Licença passa de MIT para GPL-3.0
 
 * Fri Dec 18 2026 Matheus Nicéas - 0.4.0-1
 - Pôster e informações do TMDB; organizar para a biblioteca do Jellyfin (séries e filmes)
