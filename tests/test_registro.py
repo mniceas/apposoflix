@@ -60,7 +60,9 @@ class QuedaTest(unittest.TestCase):
 
     def test_queda_e_lembrada_so_uma_vez(self):
         with tempfile.TemporaryDirectory() as tmp:
-            no_core = "import resource; resource.setrlimit(resource.RLIMIT_CORE, (0, 0))\n"
+            # PR_SET_DUMPABLE=0: a queda de propósito não vai para o visualizador de falhas do sistema
+            # (RLIMIT_CORE=0 não basta: o systemd-coredump registra mesmo assim).
+            no_core = "import ctypes; assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0\n"
             r = self.run_app(tmp, no_core + "logbook.log.info('antes da queda')\nimport faulthandler; faulthandler._sigsegv()")
             self.assertLess(r.returncode, 0)
             show = "print(logbook.previous_crash); print(logbook.previous_log); logbook.close()"
