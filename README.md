@@ -69,9 +69,9 @@ Botão direito nos vídeos: buscar legenda na internet, sincronizar, gerar pelo 
 
 ![Menu do botão direito com as opções de legenda](docs/screenshots/menu.png)
 
-Legendas encontradas: as que combinam com o vídeo primeiro, uma recomendada.
+Legendas encontradas, agrupadas por idioma: o seu primeiro, com uma recomendada, e a opção de traduzir a inglesa.
 
-![Resultados da busca de legendas agrupados por episódio](docs/screenshots/busca.png)
+![Resultados da busca de legendas por episódio e idioma](docs/screenshots/busca.png)
 
 Configurações: OpenSubtitles, TMDB e modelo de tradução do Ollama.
 
