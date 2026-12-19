@@ -34,6 +34,7 @@ prontos para o Jellyfin, sem recomprimir o áudio.
   substitui ou pula.
 - **Pôster e informações** do [TMDB](https://www.themoviedb.org) (o mesmo que o Jellyfin usa): ano, gêneros,
   nota, sinopse e o nome de cada episódio, com chave grátis em Configurações. Errou a obra? “Corrigir…”.
+- **Várias pastas de uma vez**: marque com Ctrl ou Shift (vários filmes ou temporadas) ou arraste todas juntas.
 - **Abas**: uma série numa aba, um filme na outra; cada aba tem as suas opções e as abas processam
   ao mesmo tempo, com a % no nome da aba e no ícone da barra de tarefas.
 - **Buscar legendas no OpenSubtitles.com**: procura pelo “hash” do arquivo (acha a legenda feita para

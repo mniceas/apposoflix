@@ -19,7 +19,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QFont, QIcon, QKeySequence,
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-    QFileSystemModel, QFrame, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
+    QFrame, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
     QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolBar, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -1648,16 +1648,42 @@ class Workspace(QWidget):
         if d:
             self.add_paths([d])
 
+    def _folders_dialog(self) -> QFileDialog:
+        """A janela do sistema só deixa escolher uma pasta; esta, do Qt, aceita várias com Ctrl ou Shift."""
+        dlg = QFileDialog(self, "Escolha as pastas (Ctrl ou Shift para marcar várias)",
+                          self.settings.value("last_dir", str(Path.home())))
+        dlg.setOption(QFileDialog.DontUseNativeDialog, True)
+        dlg.setFileMode(QFileDialog.Directory)
+        dlg.setOption(QFileDialog.ShowDirsOnly, True)
+        dlg.setViewMode(QFileDialog.Detail)
+        for label, text in ((QFileDialog.Accept, "Abrir pastas"), (QFileDialog.Reject, "Cancelar"),
+                            (QFileDialog.LookIn, "Local:"), (QFileDialog.FileName, "Pastas:"),
+                            (QFileDialog.FileType, "Mostrar:")):
+            dlg.setLabelText(label, text)
+        for kind, name in ((QListView, "listView"), (QTreeView, "treeView")):
+            view = dlg.findChild(kind, name)
+            if view is not None:
+                view.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        # atalhos na lateral: pasta pessoal, Downloads e os discos montados
+        places = [Path.home(), Path(QStandardPaths.writableLocation(QStandardPaths.DownloadLocation))]
+        for base in (Path("/mnt"), Path("/media"), Path("/run/media")):
+            try:
+                found = sorted(d for d in base.iterdir() if d.is_dir())
+                if base.name == "media":              # /run/media/<usuário>/<disco>
+                    found = [x for d in found for x in ([d] if d.is_mount() else sorted(d.iterdir()))]
+                places += found
+            except OSError:
+                pass
+        dlg.setSidebarUrls([QUrl.fromLocalFile(str(p)) for p in dict.fromkeys(places) if p.is_dir()])
+        split = dlg.findChild(QSplitter, "splitter")
+        if split is not None:
+            split.setSizes([190, 630])
+        dlg.resize(860, 520)
+        return dlg
+
     def open_folders(self):
         """Várias pastas de uma vez (ex.: vários filmes, ou temporadas da mesma série)."""
-        dlg = QFileDialog(self, "Escolha as pastas (Ctrl ou Shift para várias)",
-                          self.settings.value("last_dir", str(Path.home())))
-        dlg.setFileMode(QFileDialog.Directory)
-        dlg.setOption(QFileDialog.DontUseNativeDialog, True)
-        dlg.setOption(QFileDialog.ShowDirsOnly, True)
-        for view in dlg.findChildren((QListView, QTreeView)):
-            if isinstance(view.model(), QFileSystemModel):
-                view.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        dlg = self._folders_dialog()
         if dlg.exec() != QDialog.Accepted:
             return
         dirs = [d for d in dlg.selectedFiles() if Path(d).is_dir()]
