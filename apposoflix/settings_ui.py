@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from . import config, logbook, storage
 from .config import CONSUMERS_URL, SESSION, online_config, quota_text, remember_quota, tmdb_key, translate_config
+from .mediaserver import PROGRAMS
 from .models import installer
 from .naming import flag
 from .shelves import TYPES, Shelf, find, suggest
@@ -173,7 +174,7 @@ class LanguageList(QWidget):
 
 
 class ShelfList(QWidget):
-    """As bibliotecas do Jellyfin: pasta + o que vai para ela. Procura e sugere; nada entra sem a pessoa pedir."""
+    """As bibliotecas do programa de mídia: pasta + o que vai para ela. Procura e sugere; nada entra sem a pessoa pedir."""
 
     def __init__(self, items: list[Shelf]):
         super().__init__()
@@ -266,7 +267,7 @@ class ShelfList(QWidget):
 
     def _scan(self):
         start = self.rows[0][0].parent if self.rows else self.suggestion[0].folder.parent if self.suggestion else Path.home()
-        d = QFileDialog.getExistingDirectory(self, "Pasta onde ficam os vídeos do Jellyfin", str(start))
+        d = QFileDialog.getExistingDirectory(self, "Pasta onde ficam os vídeos da biblioteca", str(start))
         if not d:
             return
         have = {p for p, _, _ in self.rows}
@@ -619,7 +620,7 @@ class SettingsDialog(QDialog):
         for code, name in config.METADATA_CHOICES:
             self.meta.addItem(name, code)
         self.meta.setCurrentIndex(max(self.meta.findData(str(s.value("idiomas/metadados", "") or "")), 0))
-        self.meta.setToolTip("Títulos, sinopses e nomes de episódio do TMDB.\nTambém muda o nome das pastas e arquivos do Jellyfin.")
+        self.meta.setToolTip("Títulos, sinopses e nomes de episódio do TMDB.\nTambém muda o nome das pastas e arquivos da biblioteca.")
         f.addRow("Metadados (TMDB):", self.meta)
         lay.addWidget(box)
         lay.addWidget(note("A tradução automática é sempre para português (Brasil), o único idioma em que ela foi testada."))
@@ -634,9 +635,25 @@ class SettingsDialog(QDialog):
             w = FolderField(str(s.value(f"pastas/{key}", "") or ""), placeholder, label.rstrip(":"))
             self.folders[key] = w
             form.addRow(label, w)
-        box = QGroupBox("Bibliotecas do Jellyfin")
+        box = QGroupBox("Programa de mídia")
+        f = QFormLayout(box)
+        found = PROGRAMS.get(str(s.value("janela/programa_achado", "") or ""))
+        self.media = QComboBox()
+        self.media.addItem(f"Automático ({found.name} encontrado)" if found else "Automático (nenhum encontrado: Jellyfin)", "")
+        for p in PROGRAMS.values():
+            self.media.addItem("Outro ou nenhum" if p.key == "outro" else p.name, p.key)
+        self.media.setCurrentIndex(max(self.media.findData(config.media_choice(s)), 0))
+        self.media.setToolTip("O programa que mostra os seus vídeos na TV. As pastas são iguais em todos; muda o código do TMDB,\n"
+                              "que ajuda o programa a reconhecer a obra. Pastas que já existem não são renomeadas.")
+        self.media.currentIndexChanged.connect(self._media_example)
+        f.addRow("Organizar para:", self.media)
+        self.media_note = note("")
+        f.addRow(self.media_note)
+        self._media_example()
+        lay.addWidget(box)
+        box = QGroupBox("Bibliotecas")
         v = QVBoxLayout(box)
-        v.addWidget(note("Com “Jellyfin, em outra pasta…”, cada vídeo vai para a biblioteca onde a obra já está ou, se é nova, para "
+        v.addWidget(note("Ao salvar na biblioteca, cada vídeo vai para a biblioteca onde a obra já está ou, se é nova, para "
                          "a do tipo dela. Anime e dorama são reconhecidos pelo TMDB."))
         self.shelves = ShelfList(config.libraries(s))
         v.addWidget(self.shelves)
@@ -661,6 +678,12 @@ class SettingsDialog(QDialog):
             self.space[kind] = size, clean
         lay.addWidget(box)
         self._show_space()
+
+    def _media_example(self, *_):
+        p = PROGRAMS[self.media.currentData() or config.media_program_auto(self.settings)]
+        show, movie = (" " + t % 123 if t else "" for t in (p.show_id, p.movie_id))
+        self.media_note.setText(f"Série (2023){show}/Season 01/Série S01E01.mkv<br>Filme (2011){movie}/Filme (2011).mkv"
+                                + ("<br>No Kodi, o código vale a partir da versão 21 e só nos filmes." if p.key == "kodi" else ""))
 
     def _show_space(self):
         for kind, (label, button) in self.space.items():
@@ -700,7 +723,7 @@ class SettingsDialog(QDialog):
         for key, label in (("container", "Formato:"), ("compress", "Comprimir vídeo:"), ("out_mode", "Salvar:"),
                            ("name_mode", "Nome do arquivo:"), ("title_mode", "Título interno:")):
             combo = QComboBox()
-            for text, data in config.OUTPUT_CHOICES[key]:
+            for text, data in config.output_choices(key):
                 if key != "name_mode" or data is not None:         # "Personalizado" precisa de um modelo: só na aba
                     combo.addItem(text, data)
             now = s.value(f"padrao/{key}", s.value(f"saida/{key}"))
@@ -766,12 +789,12 @@ class SettingsDialog(QDialog):
         self._show_account()
 
         from .tmdb import NOTICE
-        box = QGroupBox("TMDB (pôster e informações, o mesmo que o Jellyfin usa)")
+        box = QGroupBox("TMDB (pôster e informações, o mesmo que o Jellyfin e outros usam)")
         v = QVBoxLayout(box)
         self._tmdb_intro = QWidget()
         outer_tmdb, v = v, QVBoxLayout(self._tmdb_intro)
         v.setContentsMargins(0, 0, 0, 0)
-        v.addWidget(note("Mostra pôster, sinopse e nome dos episódios, e acerta os nomes das pastas para o Jellyfin. Chave "
+        v.addWidget(note("Mostra pôster, sinopse e nome dos episódios, e acerta os nomes das pastas da biblioteca. Chave "
                          "grátis em <a href='https://www.themoviedb.org/settings/api'>themoviedb.org/settings/api</a> "
                          "(serve a “Chave da API” ou o “Token de leitura”).", links=True))
         self.tmdb = QLineEdit(tmdb_key(s))
@@ -1117,6 +1140,7 @@ class SettingsDialog(QDialog):
         s.setValue("avisos/fim", self.notify.currentData())
         s.setValue("avisos/ocupado", self.busy_check.isChecked())
         s.setValue("idiomas/metadados", self.meta.currentData())
+        s.setValue("pastas/programa", self.media.currentData())
         config.save_libraries(s, self.shelves.shelves())
         for key, w in self.folders.items():
             s.setValue(f"pastas/{key}", w.text())

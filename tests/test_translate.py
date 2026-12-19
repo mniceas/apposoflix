@@ -14,13 +14,13 @@ class FrasesTest(unittest.TestCase):
         self.assertEqual([[p.cue for p in u] for u in units], [[0, 1, 2], [3]])
 
     def test_dois_falantes_nao_se_misturam(self):
-        cues = [Cue(1, 2, "BEST: Where, oh, where"), Cue(2.1, 4, "- might he find safe haven? - LONG SUSAN: But of course.")]
+        cues = [Cue(1, 2, "BEST: Where, oh, where"), Cue(2.1, 4, "- might he find safe haven? - TALL SARAH: But of course.")]
         units = join_sentences(pieces_of(cues), cues)
-        self.assertEqual([[(p.cue, p.speaker) for p in u] for u in units], [[(0, "Best"), (1, "")], [(1, "Long Susan")]])
+        self.assertEqual([[(p.cue, p.speaker) for p in u] for u in units], [[(0, "Best"), (1, "")], [(1, "Tall Sarah")]])
 
     def test_efeito_sonoro_sai(self):
         self.assertEqual(pieces_of([Cue(1, 2, "(CROWD CHEERS)"), Cue(2, 3, "♪ [music] ♪")]), [])
-        self.assertEqual(split_speaker("REID: Follow me."), ("Reid", "Follow me."))
+        self.assertEqual(split_speaker("REED: Follow me."), ("Reed", "Follow me."))
 
     def test_reparte_sem_perder_palavra(self):
         text = "Pois todos os nossos dias se passam na tua ira, e gastamos os nossos anos como um conto que se conta."
@@ -44,23 +44,23 @@ class DeslizesTest(unittest.TestCase):
 
 
 class ElencoTest(unittest.TestCase):
-    scene = Scene("Ripper Street", 2012, "Um jornalista morre.",
-                  [Character("Edmund Reid", "m"), Character("Long Susan Hart", "f"), Character("Mathilda Reid", "f"),
-                   Character("Dr. Amelia Frayn", "f")])
+    scene = Scene("Harbor Street", 2012, "Um jornalista morre.",
+                  [Character("Edgar Reed", "m"), Character("Tall Sarah Hart", "f"), Character("Matilda Reed", "f"),
+                   Character("Dr. Emily Crane", "f")])
 
     def test_acha_personagem(self):
-        self.assertEqual(self.scene.known("Long Susan").gender, "f")
-        self.assertEqual(self.scene.known("Reid").name, "Edmund Reid")       # empate: o mais importante
-        self.assertEqual(self.scene.known("Mathilda").name, "Mathilda Reid")
+        self.assertEqual(self.scene.known("Tall Sarah").gender, "f")
+        self.assertEqual(self.scene.known("Reed").name, "Edgar Reed")       # empate: o mais importante
+        self.assertEqual(self.scene.known("Matilda").name, "Matilda Reed")
         self.assertIsNone(self.scene.known("Inspector"))
 
     def test_prompt_leva_genero_de_quem_aparece(self):
-        _, user = build_prompt(model_for("translategemma:4b"), "eng", ["You send for me, Amelia?"], 7, [], self.scene,
-                               ["Long Susan"])
-        self.assertIn("Dr. Amelia Frayn (woman)", user)
-        self.assertIn("7 = Long Susan Hart (woman)", user)
-        self.assertNotIn("Mathilda", user)
-        self.assertTrue(user.endswith("7: You send for me, Amelia?"))
+        _, user = build_prompt(model_for("translategemma:4b"), "eng", ["You send for me, Emily?"], 7, [], self.scene,
+                               ["Tall Sarah"])
+        self.assertIn("Dr. Emily Crane (woman)", user)
+        self.assertIn("7 = Tall Sarah Hart (woman)", user)
+        self.assertNotIn("Matilda", user)
+        self.assertTrue(user.endswith("7: You send for me, Emily?"))
 
 
 if __name__ == "__main__":

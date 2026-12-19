@@ -88,6 +88,14 @@ def _mux(plan: Plan, replace_original: bool, progress, should_stop) -> Path:
     elif final.exists() and final != src:
         final.unlink()  # o usuário escolheu esse nome de saída: sobrescreve a saída antiga
     os.replace(plan.temp_output, final)
+    if replace_original and plan.tidy_root is not None:
+        for folder in (src.parent, *src.parent.parents):
+            if folder == plan.tidy_root or not folder.is_relative_to(plan.tidy_root):
+                break
+            try:
+                folder.rmdir()                # só sai se estiver vazia
+            except OSError:
+                break
     if plan.trash_subtitles:
         # Só depois do vídeo pronto. Falha aqui não desfaz nada: vira aviso.
         for sub in plan.used_subtitles:

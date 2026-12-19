@@ -23,7 +23,9 @@ API = "https://api.themoviedb.org/3/"
 IMAGES = "https://image.tmdb.org/t/p/"
 TIMEOUT = 20
 CACHE_DAYS = 7
-NOTICE = "Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB."
+KEEP_DAYS = 150                    # os termos do TMDB não deixam guardar nada por mais de 6 meses
+NOTICE = "Este produto usa o TMDB e as APIs do TMDB, mas não é endossado, certificado nem aprovado de outra forma pelo TMDB."
+LOGO = Path(__file__).with_name("tmdb.svg")       # oficial, sem alterações: themoviedb.org/about/logos-attribution
 SITE = "https://www.themoviedb.org/"
 
 
@@ -81,8 +83,18 @@ class TMDB:
         self.cache = cache_dir
         if cache_dir:
             cache_dir.mkdir(parents=True, exist_ok=True)
+            self._forget_old()
 
     # ------------------------------------------------------------ HTTP + cache
+
+    def _forget_old(self) -> None:
+        limit = time.time() - KEEP_DAYS * 86400
+        for p in self.cache.iterdir():
+            try:
+                if p.is_file() and p.stat().st_mtime < limit:
+                    p.unlink()
+            except OSError:
+                pass
 
     def _cached(self, name: str, max_age: float) -> bytes | None:
         if not self.cache:
@@ -161,28 +173,13 @@ class TMDB:
                             e.get("air_date") or "", e.get("still_path") or "", float(e.get("vote_average") or 0))
                 for e in data.get("episodes") or []]
 
-    def characters(self, work: Work, season: int | None = None, episode: int | None = None) -> list[tuple[str, str]]:
-        """Personagens [(nome, "f"/"m"/"")], os mais importantes primeiro: os do episódio, depois os da série."""
-        if work.kind == "serie":
-            paths = ([f"tv/{work.id}/season/{season}/episode/{episode}/credits"] if episode is not None else []) \
-                + [f"tv/{work.id}/aggregate_credits"]
-        else:
-            paths = [f"movie/{work.id}/credits"]
-        out: dict[str, str] = {}
-        for path in paths:
-            try:
-                data = self._get(path)
-            except TMDBError:
-                continue
-            for p in [*(data.get("cast") or []), *(data.get("guest_stars") or [])][:60]:
-                roles = [p["character"]] if p.get("character") else \
-                    [r.get("character") or "" for r in (p.get("roles") or []) if (r.get("episode_count") or 0) > 1]
-                for role in roles:
-                    for name in role.split(" / "):
-                        name = re.sub(r"\([^)]*\)", "", name).strip()
-                        if name and name.lower() not in ("self", "narrator"):
-                            out.setdefault(name, {1: "f", 2: "m"}.get(p.get("gender"), ""))
-        return list(out.items())
+    def english_names(self, show_id: int, season: int) -> dict[int, str]:
+        """Nome em inglês de cada episódio: é como os sites de legenda os conhecem."""
+        try:
+            data = self._get(f"tv/{show_id}/season/{season}", language="en-US")
+        except TMDBError:
+            return {}
+        return {int(e.get("episode_number") or 0): e.get("name") or "" for e in data.get("episodes") or []}
 
     def image(self, path: str, size: str = "w342") -> bytes | None:
         """Pôster/imagem (bytes JPEG), com cache de 30 dias."""

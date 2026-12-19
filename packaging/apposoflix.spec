@@ -1,5 +1,5 @@
 Name:           apposoflix
-Version:        0.6.0
+Version:        0.6.1
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
 License:        GPL-3.0-only
@@ -23,8 +23,8 @@ Recommends:     tesseract-langpack-eng
 Recommends:     apposoflix-whisper
 
 %description
-Drop a season folder: ApposoFlix matches each subtitle to its episode by number,
-sets language/default/forced flags for all episodes at once, lets you choose
+Drop a show, movie or anime folder: ApposoFlix matches each subtitle to its video,
+sets language/default/forced flags for all videos at once, lets you choose
 which audio tracks to keep and writes MKV or MP4 without re-encoding the audio.
 
 %prep
@@ -61,6 +61,14 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 %{_metainfodir}/io.github.mniceas.ApposoFlix.metainfo.xml
 
 %changelog
+* Sat Dec 19 2026 Matheus Nicéas - 0.6.1-1
+- Verificar biblioteca, pasta ou arquivo: acha e corrige legenda que falta, solta, fora de sincronia ou com defeito, e nomes fora do padrão
+- Organizar para Jellyfin, Plex, Emby ou Kodi, com detecção automática
+- Busca acha a obra mesmo quando o OpenSubtitles a conhece por outro nome
+- Sincronia, transcrição e tradução mostram etapa, porcentagem e tempo que falta
+- Documentação dentro do app, no menu Ajuda; botões Abrir, Abas e Verificar na barra
+- Tradução não usa mais dados do TMDB; logotipo e avisos na janela Sobre
+
 * Sat Dec 19 2026 Matheus Nicéas - 0.6.0-1
 - Aba livre durante a tradução e a transcrição, com fila e Parar próprios
 - Pasta completa do Jellyfin junto do vídeo; bibliotecas à escolha, com tipo

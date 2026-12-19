@@ -28,11 +28,11 @@ class EpisodeKeyTest(unittest.TestCase):
         self.check("Thus Spoke Kishibe Rohan S01 E01 Episode 5 Millionaire Village.mkv", 1, 1)
 
     def test_temporada_pela_pasta(self):
-        self.check("/x/JoJo/S4/JoJo - Golden Wind - 01 [BD-1080p].mkv", 4, 1)
+        self.check("/x/Lulu/S4/Lulu - Silver Rain - 01 [BD-1080p].mkv", 4, 1)
         self.check("/x/Show/Temporada 2/Show - 03.mkv", 2, 3)
 
     def test_sem_numero(self):
-        self.assertIsNone(episode_key("Parasite Dolls - OVA (2003).mkv"))
+        self.assertIsNone(episode_key("Paper Dolls - OVA (2003).mkv"))
 
 
 class SubTagsTest(unittest.TestCase):

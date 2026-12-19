@@ -1,0 +1,105 @@
+"""Corrigir o que a verificação achou: o que a aba já resolve sozinha e o que ainda depende da pessoa, vídeo a vídeo."""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from .check import FULL, Found
+from .naming import PREFERRED, in_text, is_main
+from .plan import Track
+
+# o que falta → botões do painel: (texto, ícone, ação da aba)
+SEARCH = ("Buscar legendas", "edit-find", "buscar")
+MAKE = ("Gerar pelo áudio", "audio-input-microphone", "gerar")
+BUTTONS = {"legenda": (SEARCH, MAKE), "traduzir": (("Traduzir", "translate", "traduzir"), SEARCH),
+           "duvida": (("Comparar com a transcrição", "audio-input-microphone", "comparar"),),
+           "idioma_legenda": (("Dizer o idioma…", "preferences-desktop-locale", "idioma_legenda"),),
+           "idioma_audio": (("Dizer o idioma…", "preferences-desktop-locale", "idioma_audio"),),
+           "obra": (("Identificar a obra…", "edit-find", "identificar"),)}
+
+
+def buttons(need: str) -> tuple:
+    if is_main("pt-br"):
+        return BUTTONS[need]
+    return tuple(b for b in BUTTONS[need] if b[2] not in ("traduzir", "gerar"))    # só para português (Brasil)
+
+
+def condemned(found: list[Found], t: Track) -> bool:
+    """Esta faixa é a legenda defeituosa?"""
+    return any(f.kind == "maquina" and f.fix is not None and (f.fix.path, f.fix.stream) == (t.path, t.stream) for f in found)
+
+
+@lru_cache(64)
+def _lines(path: Path, _changed: int) -> int:
+    from .transcribe import parse_srt
+    return len(parse_srt(path.read_text(encoding="utf-8", errors="replace"))) if path.suffix.lower() == ".srt" else 0
+
+
+def complete(t: Track, duration: float) -> bool:
+    """Legenda de verdade, mesmo marcada como forçada (há quem marque para o programa de mídia sempre mostrar)."""
+    if not t.forced:
+        return True
+    if not t.external or not duration:
+        return False
+    try:
+        return _lines(t.path, t.path.stat().st_mtime_ns) / (duration / 60) >= FULL
+    except OSError:
+        return False
+
+
+def state(found: list[Found], tracks: list[Track], identified: bool, confirmed: bool = False, duration: float = 0) -> tuple[list[str], list[tuple[str, str]]]:
+    """(já resolvido, [(o que falta, explicação)]) deste vídeo, com as faixas como estão agora."""
+    main = in_text(PREFERRED[0])
+    good = any(t.kind == "subtitle" and t.keep and complete(t, duration) and is_main(t.language)
+               and not condemned(found, t) for t in tracks)
+    done, todo = [], []
+    for f in found:
+        if f.kind == "sincronia":
+            done.append(f"sincronia acertada ({f.reason})")
+        elif f.kind == "solta":
+            done.append("legenda solta entra no vídeo")
+        elif f.kind == "maquina":
+            if good:
+                done.append("legenda com defeito trocada")
+            else:
+                todo.append(("legenda", f"trocar a legenda automática com defeito ({f.reason})"))
+        elif f.kind in ("outro", "sem"):
+            if good:
+                done.append(f"legenda em {main}")
+            elif f.kind == "outro":
+                todo.append(("traduzir", f"legenda em {main} (só tem em {f.reason})"))
+            else:
+                todo.append(("legenda", f"legenda em {main}"))
+        elif f.kind == "duvida":
+            if confirmed:
+                done.append("sincronia conferida")
+            else:
+                todo.append(("duvida", "confirmar a sincronia da legenda"))
+        elif f.kind == "semidioma":
+            if any(t.kind == "subtitle" and t.keep and t.language == "und" for t in tracks):
+                todo.append(("idioma_legenda", "dizer o idioma da legenda"))
+            else:
+                done.append("idioma da legenda marcado")
+        elif f.kind == "dados":
+            if any("language" in c for c in f.changes.values()):
+                done.append("idioma da legenda marcado")
+            if any(t.kind == "audio" and t.keep and t.language == "und" for t in tracks):
+                todo.append(("idioma_audio", "dizer o idioma do áudio"))
+            elif "áudio sem idioma" in f.reason:
+                done.append("idioma do áudio marcado")
+            if "título" in f.reason:
+                done.append("título interno")
+        elif f.kind == "nomes":
+            if identified:
+                done.append("nome e pasta no padrão")
+            else:
+                todo.append(("obra", "identificar a obra, para montar o nome e a pasta"))
+    return list(dict.fromkeys(done)), todo
+
+
+def status(done: list[str], todo: list[tuple[str, str]]) -> str:
+    """O texto da coluna Status: o que falta ou, se nada falta, o que já foi resolvido. Os detalhes ficam na dica."""
+    short = lambda text: text.split(" (")[0]   # noqa: E731
+    if todo:
+        return "⚠ falta " + "; ".join(short(text) for _, text in todo)
+    return "Pronto: " + ", ".join(short(x) for x in done)

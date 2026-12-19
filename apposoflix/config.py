@@ -6,7 +6,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, QStandardPaths
 
-from . import logbook, naming
+from . import library, logbook, naming
+from .mediaserver import PROGRAMS
 from .shelves import TYPES, Shelf
 
 # ------------------------------------------------------------------ idiomas
@@ -105,6 +106,34 @@ def import_settings(settings: QSettings, data) -> int:
     return len(good)
 
 
+# ------------------------------------------------------------------ programa de mídia
+
+def media_choice(settings: QSettings) -> str:
+    """O escolhido em Configurações → Pastas; "" = automático."""
+    key = str(settings.value("pastas/programa", "") or "")
+    return key if key in PROGRAMS else ""
+
+
+def media_program_auto(settings: QSettings) -> str:
+    """O achado neste computador ou, sem nenhum, o Jellyfin."""
+    found = str(settings.value("janela/programa_achado", "") or "")
+    return found if found in PROGRAMS else "jellyfin"
+
+
+def media_program(settings: QSettings) -> str:
+    return media_choice(settings) or media_program_auto(settings)
+
+
+def remember_media(settings: QSettings, found: list[str]) -> None:
+    """Guarda o que foi achado. Nada respondendo agora não desfaz o de antes; com vários, o de antes tem a preferência."""
+    if found and str(settings.value("janela/programa_achado", "") or "") not in found:
+        settings.setValue("janela/programa_achado", found[0])
+
+
+def apply_media(settings: QSettings) -> None:
+    library.set_program(media_program(settings))
+
+
 # ------------------------------------------------------------------ pastas
 
 def cache_dir() -> Path:
@@ -118,7 +147,7 @@ def subtitles_dir(settings: QSettings, kind: str) -> Path:
 
 
 def libraries(settings: QSettings) -> list[Shelf]:
-    """Bibliotecas do Jellyfin, na ordem em que a pessoa pôs."""
+    """Bibliotecas do programa de mídia, na ordem em que a pessoa pôs."""
     raw = str(settings.value("pastas/bibliotecas", "") or "")
     if not raw:                                        # primeiras montagens da 0.6: só séries e filmes
         old = ((k, str(settings.value(f"pastas/{name}", "") or "").strip()) for k, name in (("serie", "series"), ("filme", "filmes")))
@@ -152,12 +181,19 @@ OUTPUT_CHOICES = {
     "compress": (("Não (rápido, sem perda)", None), ("AV1 alta qualidade", "high"),
                  ("AV1 equilibrado (~10–15%)", "balanced"), ("AV1 compacto", "compact")),
     "out_mode": (("Na mesma pasta do vídeo", "same"), ("Numa pasta nova junto do vídeo", "subfolder"),
-                 ("Em outra pasta…", "custom"), ("Jellyfin, junto do vídeo", "library_here"),
-                 ("Jellyfin, em outra pasta…", "library")),
-    "name_mode": (("Igual ao original", "{name}"), ("Padrão do Jellyfin (Série S01E01 · Filme (Ano))", "{jellyfin}"),
+                 ("Em outra pasta…", "custom"), ("Pastas %DO%, junto do vídeo", "library_here"),
+                 ("Na biblioteca %DO%", "library")),
+    "name_mode": (("Igual ao original", "{name}"), ("Padrão %DO% (Série S01E01 · Filme (Ano))", "{jellyfin}"),
                   ("Personalizado…", None)),
     "title_mode": (("Manter o que está no arquivo", "keep"), ("Usar o nome do arquivo novo", "name"), ("Apagar", "clear")),
 }
+
+
+def output_choices(key: str) -> tuple:
+    """As opções com o nome do programa de mídia em uso ("Na biblioteca do Jellyfin")."""
+    p = library.program()
+    return tuple((text.replace("%DO%", p.of).replace("biblioteca de biblioteca", "biblioteca"), data)
+                 for text, data in OUTPUT_CHOICES[key])
 
 
 def output_key(settings: QSettings, key: str) -> str:
@@ -172,15 +208,20 @@ SHORTCUTS = (
     ("abrir_pasta", "Arquivos", "Abrir pasta", "Ctrl+O"),
     ("varias_pastas", "Arquivos", "Abrir várias pastas", "Ctrl+Shift+O"),
     ("adicionar_arquivos", "Arquivos", "Adicionar arquivos", "Ctrl+I"),
+    ("conferir", "Arquivos", "Verificar a biblioteca", "Ctrl+Shift+B"),
+    ("verificar_pasta", "Arquivos", "Verificar uma pasta", ""),
+    ("verificar_arquivos", "Arquivos", "Verificar arquivos", ""),
     ("limpar", "Arquivos", "Limpar a lista", ""),
     ("marcar_arquivos", "Arquivos", "Marcar ou desmarcar todos os arquivos", "Ctrl+M"),
     ("nova_aba", "Abas e janela", "Nova aba", "Ctrl+T"),
     ("fechar_aba", "Abas e janela", "Fechar a aba", "Ctrl+W"),
+    ("fechar_todas", "Abas e janela", "Fechar todas as abas", "Ctrl+Shift+W"),
     ("proxima_aba", "Abas e janela", "Próxima aba", "Ctrl+Tab"),
     ("aba_anterior", "Abas e janela", "Aba anterior", "Ctrl+Shift+Tab"),
     ("informacoes", "Abas e janela", "Mostrar ou ocultar as informações", "F9"),
     ("configuracoes", "Abas e janela", "Configurações", "Ctrl+,"),
-    ("relatar", "Abas e janela", "Relatar problema", ""),
+    ("ajuda", "Abas e janela", "Documentação", "F1"),
+    ("relatar", "Abas e janela", "Relatar um erro", ""),
     ("buscar_legendas", "Legendas", "Buscar legendas na internet", "Ctrl+F"),
     ("adicionar_legenda", "Legendas", "Adicionar legenda ao vídeo", "Ctrl+L"),
     ("sincronizar", "Legendas", "Sincronizar as legendas novas", "Ctrl+Shift+S"),

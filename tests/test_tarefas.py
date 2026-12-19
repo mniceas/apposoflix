@@ -178,7 +178,8 @@ class TarefasTest(unittest.TestCase):
                 mock.patch.object(self.A, "space_problems", lambda *_: []), \
                 mock.patch.object(self.A, "build", lambda info, tracks, opt, key, output: Plan(info, output, output, [])):
             ws.start()
-        self.assertIn("esperam a tradução", asked[0])
+        self.assertIn("1 vídeo marcado ainda espera a tradução", asked[0])
+        self.assertIn("só o outro?", asked[0])
         self.assertEqual([ep for ep, _ in started[0].jobs], [b])
         self.assertTrue(a.checked)
 

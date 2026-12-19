@@ -1,8 +1,9 @@
 """Tradução de legendas com um modelo local (Ollama), com contexto.
 
-O que ajuda o modelo (medido no Ripper Street S03E08, ver CLAUDE.md):
+O que ajuda o modelo (medido no Harbor Street S03E08, ver CLAUDE.md):
 - frases inteiras: a frase cortada em duas ou três legendas é traduzida de uma vez e depois repartida;
-- quem fala ("REID:" das legendas SDH), o elenco com o gênero de cada personagem e a sinopse (TMDB);
+- quem fala ("ANNA:" das legendas SDH) e, se informado, o elenco com o gênero de cada personagem (nunca do TMDB: os
+  termos dele proíbem o uso com IA);
 - as falas anteriores já traduzidas.
 
 As falas vão em lotes numerados ("12: texto"), junto com as falas anteriores já traduzidas (para
@@ -158,10 +159,10 @@ class Scene:
     characters: list[Character] = field(default_factory=list)
 
     def known(self, name: str) -> Character | None:
-        """"REID", "Long Susan", "Constable Grace" → personagem (só se não houver dúvida)."""
+        """"REID", "Tall Sarah", "Constable Grace" → personagem (só se não houver dúvida)."""
         words = _name_words(name)
         hits = [c for c in self.characters if words & _name_words(c.name)]
-        if len(hits) > 1:       # Edmund Reid × Mathilda Reid: o mais parecido; empate = o primeiro (mais importante)
+        if len(hits) > 1:       # Edgar Reed × Matilda Reed: o mais parecido; empate = o primeiro (mais importante)
             hits.sort(key=lambda c: -len(words & _name_words(c.name)) / len(words | _name_words(c.name)))
         return hits[0] if hits else None
 
@@ -352,7 +353,7 @@ def strip_for_translation(text: str) -> str:
 
 
 def split_speaker(text: str) -> tuple[str, str]:
-    """(quem fala, fala limpa): "REID: Follow me." → ("Reid", "Follow me.")."""
+    """(quem fala, fala limpa): "REID: Follow me." → ("Reed", "Follow me.")."""
     text = _SDH.sub(" ", text)
     m = _SPEAKER.match(text)
     if m:

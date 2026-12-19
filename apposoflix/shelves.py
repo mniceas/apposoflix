@@ -1,4 +1,4 @@
-"""Bibliotecas do Jellyfin: cada pessoa divide de um jeito (Séries, Filmes, Animes, Doramas…).
+"""Bibliotecas do programa de mídia (Jellyfin, Plex…): cada pessoa divide de um jeito (Séries, Filmes, Animes, Doramas…).
 
 Acha as pastas a partir da pasta dos vídeos, sugere o tipo de cada uma e escolhe para onde vai cada vídeo."""
 from __future__ import annotations

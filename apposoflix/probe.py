@@ -27,6 +27,7 @@ class Stream:
     width: int = 0
     height: int = 0
     fps: float = 0.0            # quadros por segundo (vídeo)
+    count: int = 0              # legendas: quantas falas, se o arquivo diz (0 = não diz)
 
     def describe(self) -> str:
         parts = [self.language if self.language != "und" else "?", self.codec]
@@ -44,6 +45,7 @@ class MediaInfo:
     size: int = 0
     format_name: str = ""
     streams: list[Stream] = field(default_factory=list)
+    title: str = ""                # título interno do arquivo
 
     def of(self, kind: str) -> list[Stream]:
         return [s for s in self.streams if s.kind == kind]
@@ -90,9 +92,11 @@ def probe(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
     data = json.loads(out or "{}")
     fmt = data.get("format", {})
     info = MediaInfo(path, float(fmt.get("duration") or 0), int(fmt.get("size") or 0), fmt.get("format_name", ""))
+    info.title = next((str(v) for k, v in (fmt.get("tags") or {}).items() if k.lower() == "title"), "")
     for s in data.get("streams", []):
         tags = {k.lower(): v for k, v in (s.get("tags") or {}).items()}
         disp = s.get("disposition") or {}
+        count = next((v for k, v in tags.items() if k.startswith("number_of_frames")), "")     # posto pelo mkvmerge
         info.streams.append(Stream(
             index=int(s["index"]),
             kind=s.get("codec_type", "data"),
@@ -106,6 +110,7 @@ def probe(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
             sdh=bool(disp.get("hearing_impaired")),
             width=int(s.get("width") or 0),
             height=int(s.get("height") or 0),
+            count=int(count) if s.get("codec_type") == "subtitle" and str(count).isdigit() else 0,
             fps=_rate(s.get("avg_frame_rate") or s.get("r_frame_rate") or ""),
         ))
     return info

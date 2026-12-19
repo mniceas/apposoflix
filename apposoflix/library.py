@@ -1,22 +1,41 @@
-"""Nomes e pastas no padrão do Jellyfin.
+"""Nomes e pastas no padrão do Jellyfin e dos outros programas de mídia (ver mediaserver.py).
 
 Séries:  "Série (Ano) [tmdbid-123]/Season 03/Série S03E05.mkv"
 Filmes:  "Filme (Ano) [tmdbid-456]/Filme (Ano).mkv"
 
-O "[tmdbid-…]" no nome da pasta faz o Jellyfin identificar a obra certa sem adivinhar
-(documentação do Jellyfin: "Movies" e "Shows"). Sem TMDB, o nome e o ano vêm dos arquivos/pastas.
+O "[tmdbid-…]" no nome da pasta faz o programa identificar a obra certa sem adivinhar; cada um escreve
+esse código de um jeito. Sem TMDB, o nome e o ano vêm dos arquivos/pastas.
 """
 from __future__ import annotations
 
+import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .mediaserver import PROGRAMS, Program
 from .naming import EpisodeKey, clean_release_name, is_season_dir, series_name
 
 _YEAR = re.compile(r"(?<![0-9])(19[2-9]\d|20[0-4]\d)(?![0-9])")
 _PAREN_YEAR = re.compile(r"\s*[\(\[]\s*(19[2-9]\d|20[0-4]\d)\s*[\)\]]")
 _BAD = re.compile(r'[/\\:*?"<>|]+')
+
+
+# [tmdbid-1], [tmdbid=1], {tmdb-1}, {tmdb=1}, (tmdb-1)… e os mesmos com tvdb e imdb
+_ANY_ID = re.compile(r"\s*[\[({](?:tmdb|tvdb|imdb)(?:id)?[-=](?:tt)?\d+[\])}]", re.I)
+_TMDB_ID = re.compile(r"[\[({]tmdb(?:id)?[-=](\d+)[\])}]", re.I)
+_program = PROGRAMS["jellyfin"]
+
+
+def set_program(key: str) -> None:
+    """Para qual programa de mídia as pastas são feitas (Configurações → Pastas). Vale no app todo."""
+    global _program
+    _program = PROGRAMS.get(key, PROGRAMS["jellyfin"])
+
+
+def program() -> Program:
+    return _program
 
 
 def safe(text: str) -> str:
@@ -40,7 +59,7 @@ def guess_year(*names: str) -> int | None:
 
 def strip_year(name: str) -> str:
     name = _PAREN_YEAR.sub("", name)
-    return re.sub(r"\s*\[tmdbid-\d+\]|\s*\[tvdbid-\d+\]|\s*\[imdbid-tt\d+\]", "", name).strip(" -.")
+    return _ANY_ID.sub("", name).strip(" -.")
 
 
 def movie_title(path: Path) -> str:
@@ -77,9 +96,16 @@ class Identity:
 
     def folder(self, with_id: bool = True) -> str:
         name = self.title + (f" ({self.year})" if self.year else "")
-        if with_id and self.tmdb_id:
-            name += f" [tmdbid-{self.tmdb_id}]"
+        tag = _program.show_id if self.kind == "serie" else _program.movie_id
+        if with_id and self.tmdb_id and tag:
+            name += " " + tag % self.tmdb_id
         return safe(name)
+
+    def owns(self, folder: str) -> bool:
+        """Esta pasta já é desta obra? Pelo código do TMDB, escrito no jeito de qualquer programa."""
+        m = _TMDB_ID.search(folder)
+        year = guess_year(folder)
+        return bool(m and self.tmdb_id and int(m.group(1)) == self.tmdb_id and (not year or not self.year or year == self.year))
 
 
 def identify(path: Path, key: EpisodeKey | None) -> Identity:
@@ -95,12 +121,31 @@ def jellyfin_stem(ident: Identity, key: EpisodeKey | None) -> str:
     return safe(ident.title + (f" ({ident.year})" if ident.year else ""))
 
 
+_LISTED: dict[Path, tuple[float, list[str]]] = {}
+
+
+def existing_folder(root: Path, ident: Identity) -> str | None:
+    """A pasta que a obra já tem ali, mesmo feita com o código de outro programa ou o título em outro idioma:
+    os episódios novos vão para ela em vez de criar outra. A lista vale 30 s (a janela pergunta a toda hora)."""
+    if not ident.tmdb_id:
+        return None
+    when, names = _LISTED.get(root, (0.0, []))
+    if not when or time.monotonic() - when > 30:
+        try:
+            names = sorted(e.name for e in os.scandir(root) if _TMDB_ID.search(e.name))
+        except OSError:
+            names = []
+        _LISTED[root] = (time.monotonic(), names)
+    return next((n for n in names if ident.owns(n)), None)
+
+
 def library_path(root: Path, ident: Identity, key: EpisodeKey | None, ext: str, with_id: bool = True) -> Path:
     """Caminho completo dentro da biblioteca (pasta raiz escolhida pelo usuário)."""
     stem = jellyfin_stem(ident, key)
+    folder = existing_folder(root, ident) or ident.folder(with_id)
     if ident.kind == "serie" and key is not None:
-        return root / ident.folder(with_id) / f"Season {(key.season if key.season is not None else 1):02d}" / f"{stem}.{ext}"
-    return root / ident.folder(with_id) / f"{stem}.{ext}"
+        return root / folder / f"Season {(key.season if key.season is not None else 1):02d}" / f"{stem}.{ext}"
+    return root / folder / f"{stem}.{ext}"
 
 
 def library_root_here(video: Path, ident: Identity) -> Path:
@@ -109,6 +154,6 @@ def library_root_here(video: Path, ident: Identity) -> Path:
     folder = video.parent
     if is_season_dir(folder.name):
         folder = folder.parent
-    if folder.name in (ident.folder(), ident.folder(False)):     # já é a pasta da obra: não cria outra dentro
+    if folder.name in (ident.folder(), ident.folder(False)) or ident.owns(folder.name):     # já é a pasta da obra: não cria outra dentro
         folder = folder.parent
     return folder

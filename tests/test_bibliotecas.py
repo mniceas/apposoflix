@@ -18,8 +18,8 @@ class Base(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "disco"
-        for f in ("Animes/Claymore/Season 01/Claymore S01E01.mkv", "Filmes/Alien (1979)/Alien (1979).mkv",
-                  "Séries/Andor/S1/Andor S01E01.mkv", "Coisas/Show X/X S01E01.mkv", "Coisas/Show X/X S01E02.mkv",
+        for f in ("Animes/Kazemori/Season 01/Kazemori S01E01.mkv", "Filmes/Orla (1979)/Orla (1979).mkv",
+                  "Séries/Mirante/S1/Mirante S01E01.mkv", "Coisas/Show X/X S01E01.mkv", "Coisas/Show X/X S01E02.mkv",
                   "Papéis/nota.txt", "$RECYCLE.BIN/a.mkv", "Recovery/b.mkv"):
             p = self.root / f
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -59,24 +59,24 @@ class EscolherTest(Base):
         self.assertEqual(self.go("Frieren", countries=["JP"], animation=True), "Animes")
         self.assertEqual(self.go("Arcane", countries=["FR"], animation=True), "Coisas")
         self.assertEqual(self.go("Goblin", countries=["KR"]), "Doramas")
-        self.assertEqual(self.go("Ghibli", "filme", countries=["JP"], animation=True), "Filmes")
+        self.assertEqual(self.go("Nuvens", "filme", countries=["JP"], animation=True), "Filmes")
         self.assertEqual(self.go("Sem TMDB", "filme"), "Filmes")
 
     def test_onde_a_obra_ja_esta(self):
-        self.assertEqual(self.go("Claymore"), "Animes")                          # mesmo sem TMDB
-        self.assertEqual(self.go("Andor"), "Séries")
-        self.assertEqual(self.go("Título em Português", countries=["US"], original_title="Andor"), "Séries")
+        self.assertEqual(self.go("Kazemori"), "Animes")                          # mesmo sem TMDB
+        self.assertEqual(self.go("Mirante"), "Séries")
+        self.assertEqual(self.go("Título em Português", countries=["US"], original_title="Mirante"), "Séries")
 
     def test_mesmo_nome_outro_ano_nao_conta(self):
-        (self.root / "Animes" / "Evil (1999)").mkdir()
-        self.assertEqual(self.go("Evil", year=2019), "Coisas")
-        self.assertEqual(self.go("Evil", year=1999), "Animes")
+        (self.root / "Animes" / "Breu (1999)").mkdir()
+        self.assertEqual(self.go("Breu", year=2019), "Coisas")
+        self.assertEqual(self.go("Breu", year=1999), "Animes")
 
     def test_sem_biblioteca_do_tipo(self):
         only = [Shelf(self.root / "Séries", "serie"), Shelf(self.root / "Coisas", "manual")]
         anime = Work("serie", 1, "Frieren", countries=["JP"], animation=True)
         self.assertEqual(shelves.route(only, Identity("serie", "Frieren"), anime).name, "Séries")
-        self.assertIsNone(shelves.route(only, Identity("filme", "Alien"), None))
+        self.assertIsNone(shelves.route(only, Identity("filme", "Orla"), None))
 
     def test_tmdb_diz_pais_e_animacao(self):
         w = TMDB._work("serie", {"id": 1, "name": "x", "origin_country": ["JP"], "genres": [{"id": 16, "name": "Animação"}]})
@@ -133,8 +133,8 @@ class JanelaTest(Base):
         config.save_libraries(self.s, shelves.find(self.root))
         ws = self.A.Workspace(self.s)
         self.addCleanup(ws.deleteLater)
-        v = self.root / "Claymore S01E02.mkv"
-        ep = self.A.Episode(Pair(v, episode_key(v.name)), MediaInfo(v), ident=Identity("serie", "Claymore"))
+        v = self.root / "Kazemori S01E02.mkv"
+        ep = self.A.Episode(Pair(v, episode_key(v.name)), MediaInfo(v), ident=Identity("serie", "Kazemori"))
         ws.out_mode.setCurrentIndex(ws.out_mode.findData("library"))
         self.assertEqual(ws.shelf.currentText(), "Automática")
         self.assertTrue(ws.out_dir_row.isHidden())

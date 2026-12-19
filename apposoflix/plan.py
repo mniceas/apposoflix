@@ -226,6 +226,7 @@ class Plan:
     used_subtitles: list[Path] = field(default_factory=list)  # arquivos de legenda que entraram no vídeo
     replace_original: bool = False
     trash_subtitles: bool = False
+    tidy_root: Path | None = None     # ao trocar o original de lugar: apaga as pastas que ficarem vazias até esta
     # Passos antes do ffmpeg principal (legendas com tempo ajustado), numa pasta temporária
     workdir: Path | None = None
     prepare: list[tuple] = field(default_factory=list)   # ("extract", vídeo, índice, destino) | ("shift", origem, destino, s)

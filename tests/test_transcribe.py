@@ -40,7 +40,7 @@ class TranslateHelpersTest(unittest.TestCase):
     def test_tira_marcas_de_sdh(self):
         from apposoflix.translate import strip_for_translation as s
         self.assertEqual(s("[♪ tense music playing]"), "")
-        self.assertEqual(s("PERCY: What do you mean?"), "What do you mean?")
+        self.assertEqual(s("NORA: What do you mean?"), "What do you mean?")
         self.assertEqual(s("- (gasps) <i>No way.</i>"), "No way.")
 
     def test_le_linhas_numeradas(self):
@@ -75,7 +75,7 @@ class TranslateHelpersTest(unittest.TestCase):
         srv = HTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            cues = [Cue(1, 2, "Hello."), Cue(3, 4, "[music]"), Cue(5, 6, "PERCY: Bye.")] + \
+            cues = [Cue(1, 2, "Hello."), Cue(3, 4, "[music]"), Cue(5, 6, "NORA: Bye.")] + \
                    [Cue(10 + i, 11 + i, f"Line {i}.") for i in range(25)]
             out = translate_cues(cues, "eng", model_for("translategemma:4b"),
                                  base=f"http://127.0.0.1:{srv.server_address[1]}")

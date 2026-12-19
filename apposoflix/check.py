@@ -1,0 +1,264 @@
+"""Conferir biblioteca: olha os vídeos que já existem e separa o que falta em cada um. Só lê; quem corrige é uma aba.
+
+O modelo do que está certo: "Série (2023) [tmdbid-1]/Season 03/Série S03E05.mkv", com o idioma marcado nas faixas e a
+legenda no idioma principal dentro do vídeo."""
+from __future__ import annotations
+
+import re
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from .library import guess_year, show_year
+from .logbook import hide_files, problem
+from .match import Pair, pair, scan
+from .naming import PREFERRED, guess_language, in_text, is_main, is_season_dir
+from .plan import TEXT_SUB_CODECS, Track, best_main, language_key, language_name, tracks_from
+from .probe import MediaInfo, ProbeError, probe
+
+AT_ONCE = 4
+FULL = 3.5           # falas por minuto: forçadas de verdade ficam abaixo de 1,5; completas, acima de 5 (medido em 93 vídeos)
+SMALL = 0.5          # segundos: menos que isso não incomoda
+# Legenda feita por máquina e com defeito. Medido em 30 vídeos: as boas repetem no máximo 3 falas seguidas e têm até 20% das
+# falas com duração redonda (1 s, 2 s…); a ruim (The Lighthouse Band 07), 171 falas e 88%.
+LOOP = 8
+ROUND = 0.6
+
+# tipos de problema: sincronia, maquina (legenda automática com defeito), outro (só em outro idioma), sem, solta (arquivo à parte),
+# duvida (sincronia que não deu para confirmar), semidioma, dados, nomes, erro; "ok" = nada a corrigir
+
+
+@dataclass
+class Found:
+    video: Path
+    kind: str
+    reason: str
+    subtitles: list[Path] = field(default_factory=list)
+    fix: Track | None = None                                # sincronia: a legenda já com o ajuste achado; maquina: a defeituosa
+    changes: dict[int, dict] = field(default_factory=dict)  # faixa do vídeo → o que mudar nela ({2: {"language": "pt-br"}})
+
+
+@dataclass
+class What:
+    """O que conferir. O básico (legenda e idioma) é sempre."""
+    deep: bool = False            # sincronia e texto da legenda: lê o vídeo inteiro
+    names: bool = False           # nomes, pastas e dados do arquivo
+
+
+def classify(tracks: list[Track]) -> tuple[str, str]:
+    """(tipo, explicação) pelas faixas, sem conferir a sincronia."""
+    main = in_text(PREFERRED[0])
+    subs = [t for t in tracks if t.kind == "subtitle" and not t.forced]
+    mine = [t for t in subs if is_main(t.language)]
+    if any(not t.external for t in mine):
+        return "ok", f"legenda em {main} no vídeo"
+    if mine:
+        return "solta", mine[0].path.name
+    if any(t.kind == "audio" and is_main(t.language) for t in tracks):
+        return "ok", f"áudio em {main}"
+    known = list(dict.fromkeys(in_text(t.language) or language_name(t.language) or t.language for t in subs if t.language != "und"))
+    if known:
+        return "outro", ", ".join(known[:4]) + ("…" if len(known) > 4 else "")
+    if subs:
+        return "semidioma", f"{len(subs)} legenda{'s' if len(subs) > 1 else ''} sem idioma"
+    forced = any(t.kind == "subtitle" for t in tracks)
+    return "sem", "só legenda forçada (placas)" if forced else "nenhuma legenda"
+
+
+def unmask_full(info, tracks: list[Track]) -> bool:
+    """Muita legenda completa vem marcada como forçada: conta as falas em vez de acreditar na marca.
+    Só muda estas faixas, que são da conferência. True se a do idioma principal era assim."""
+    found = False
+    counts = {s.index: s.count for s in info.subtitles}
+    for t in tracks:
+        if t.kind != "subtitle" or not t.forced or not info.duration:
+            continue
+        n = counts.get(t.stream, 0)
+        if not n and not t.image and is_main(t.language):       # o arquivo não diz: conta lendo
+            from .autosync import SyncError, track_cues
+            try:
+                n = len(track_cues(info, t))
+            except (SyncError, RuntimeError, OSError, ValueError) as e:
+                problem("contar as falas", e)
+        if n / (info.duration / 60) >= FULL:
+            t.forced = False
+            found = found or is_main(t.language)
+    return found
+
+
+def language_inside(info: MediaInfo, t: Track) -> str | None:
+    """Idioma de uma legenda do vídeo pelo texto dos primeiros 15 minutos."""
+    if t.external or t.codec not in TEXT_SUB_CODECS:
+        return None
+    with tempfile.TemporaryDirectory(prefix="apposoflix-conf-") as d:
+        out = Path(d) / "a.srt"
+        try:
+            subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-t", "900", "-i", str(info.path), "-map", f"0:{t.stream}",
+                            str(out)], capture_output=True, timeout=300, check=True)
+            return guess_language(out)
+        except (OSError, subprocess.SubprocessError) as e:
+            problem("idioma da legenda", e)
+            return None
+
+
+def machine_made(cues: list) -> str:
+    """Sinais de transcrição automática com defeito: a mesma fala em laço, ou tempos todos redondos. "" = parece normal."""
+    if len(cues) < 60:
+        return ""
+    said = [re.sub(r"\W+", " ", re.sub(r"<[^>]*>|\{[^}]*\}", "", c.text)).strip().lower() for c in cues]
+    longest = run = 1
+    for a, b in zip(said, said[1:]):
+        run = run + 1 if a == b and len(b.split()) >= 3 else 1
+        longest = max(longest, run)
+    if longest >= LOOP:
+        return f"a mesma fala {longest} vezes seguidas"
+    whole = sum(abs((c.end - c.start) - round(c.end - c.start)) < 0.011 for c in cues)
+    return "tempos redondos, sem acompanhar a fala" if whole / len(cues) >= ROUND else ""
+
+
+def timing(info: MediaInfo, tracks: list[Track], t: Track) -> tuple[str, str]:
+    """("ok" | "fora" | "duvida", explicação). Em "fora", t sai com o ajuste achado."""
+    from .autosync import longer_than_video, sync
+    try:
+        r = sync(info, tracks, t)
+        sure = r.reliable and not (r.reference.startswith("áudio") and longer_than_video(info, t))
+        # sem certeza, mas o melhor encaixe entre ±4 min caiu em cima do zero: por acaso, 1 chance em 400
+        if not sure and not r.segments and r.scale == 1 and abs(r.offset) < SMALL and r.confidence >= 4:
+            return "ok", ""
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
+        problem("conferir a sincronia", e)
+        return "duvida", "não deu para comparar com o vídeo"
+    if not sure:
+        return "duvida", "o áudio não deu certeza"
+    if not r.segments and r.scale == 1 and abs(r.offset) < SMALL:
+        return "ok", ""
+    t.offset, t.scale, t.segments = r.offset, r.scale, r.segments
+    if r.segments:
+        return "fora", f"de outra versão do vídeo: ajuste por trechos, {r.dropped} falas saem"
+    if r.scale != 1:
+        return "fora", "feita para outra taxa de quadros"
+    return "fora", f"{'atrasada' if r.offset < 0 else 'adiantada'} {abs(r.offset):.1f} s".replace(".", ",")
+
+
+_SXXEYY = re.compile(r"S\d{1,3}E\d{1,4}", re.I)
+_SEASON = re.compile(r"(?:season|temporada) ?\d+|specials|especiais", re.I)
+_JUNK_TITLE = re.compile(r"\b(?:\d{3,4}p|[xh]\.?26[45]|hevc|web-?dl|web-?rip|blu-?ray|bd-?rip|www\.)|\.(?:mkv|mp4|com|org)\b|^\[", re.I)
+
+
+def name_problems(video: Path, series: bool, roots: list[Path]) -> list[str]:
+    """O que falta para o nome e a pasta ficarem no padrão dos programas de mídia. Lista vazia = está no padrão."""
+    out, parent = [], video.parent
+    if series:
+        season = is_season_dir(parent.name) or bool(_SEASON.fullmatch(parent.name))
+        if not season:
+            out.append("sem pasta da temporada")
+        elif not _SEASON.fullmatch(parent.name):
+            out.append(f"pasta “{parent.name}” em vez de “Season {int(re.search(r"[0-9]+", parent.name).group()):02d}”")
+        if not _SXXEYY.search(video.stem):
+            out.append("sem S01E01 no nome")
+        if show_year(video) is None:
+            out.append("sem o ano")
+    else:
+        if parent in roots:
+            out.append("sem pasta própria")
+        if guess_year(video.stem, "" if parent in roots else parent.name) is None:
+            out.append("sem o ano")
+    return out
+
+
+def data_problems(info: MediaInfo, tracks: list[Track]) -> list[str]:
+    audios = [t for t in tracks if t.kind == "audio"]
+    out = []
+    if any(t.language == "und" for t in audios):
+        out.append("áudio sem idioma")
+    if _JUNK_TITLE.search(info.title):
+        out.append("título interno de download")
+    return out
+
+
+def check_video(p: Pair, what: What = What(), roots: list[Path] = ()) -> list[Found]:
+    """Tudo o que foi achado num vídeo (um item por problema; sem nenhum, um "ok")."""
+    subs = [s.path for s in p.subtitles]
+    try:
+        info = probe(p.video)
+    except (ProbeError, subprocess.SubprocessError, ValueError) as e:
+        return [Found(p.video, "erro", str(e), subs)]
+    tracks = tracks_from(info, [(s.path, s.tags) for s in p.subtitles])
+    masked = unmask_full(info, tracks)
+    changes: dict[int, dict] = {}
+    data = data_problems(info, tracks) if what.names else []
+    if not any(t.kind == "subtitle" and not t.forced and is_main(t.language) for t in tracks):
+        for t in tracks:                                    # uma sem idioma pode ser a que procuramos: vê pelo texto
+            if t.kind == "subtitle" and not t.external and t.language == "und":
+                lang = language_inside(info, t)
+                if lang:
+                    t.language = language_key(lang)
+                    changes[t.stream] = {"language": t.language}
+                    if is_main(t.language):
+                        data.insert(0, f"legenda em {in_text(PREFERRED[0])} sem idioma marcado")
+    masked = unmask_full(info, tracks) or masked            # as que ganharam idioma agora
+    kind, reason = classify(tracks)
+    out = []
+    main = best_main(tracks)
+    if what.deep and main is not None and not main.image and kind in ("ok", "solta"):
+        from .transcribe import subtitle_cues
+        try:
+            bad = machine_made(subtitle_cues(info, main))
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
+            problem("ler a legenda", e)
+            bad = ""
+        if bad:
+            out.append(Found(p.video, "maquina", bad, subs, main, changes))
+            if main.external:
+                kind = "ok"                                 # solta e com defeito: não é para juntar, é para trocar
+        else:
+            state, why = timing(info, tracks, main)
+            if state == "fora":
+                out.append(Found(p.video, "sincronia", why, subs, main, changes))
+            elif state == "duvida":
+                out.append(Found(p.video, "duvida", why, subs, changes=changes))
+    if kind != "ok":
+        out.append(Found(p.video, kind, reason, subs, changes=changes))
+    if data:
+        out.append(Found(p.video, "dados", ", ".join(data), subs, changes=changes))
+    if what.names:
+        names = name_problems(p.video, p.key is not None, list(roots))
+        if names:
+            out.append(Found(p.video, "nomes", ", ".join(names), subs, changes=changes))
+    if not out:
+        if masked:
+            reason += " (completa, mas marcada como forçada)"
+        out.append(Found(p.video, "ok", reason, subs))
+    return out
+
+
+def find_videos(places: list[Path]) -> list[Pair]:
+    """Vídeos de pastas e de arquivos escolhidos um a um (estes com as legendas que estão ao lado)."""
+    files = {p for p in places if not p.is_dir()}
+    videos, subs = scan([p for p in places if p not in files])
+    pairs = pair(videos, subs)[0] if videos else []
+    seen = {p.video for p in pairs}
+    for folder in dict.fromkeys(f.parent for f in files - seen):
+        videos, subs = scan([folder])
+        pairs += [p for p in pair(videos, subs)[0] if p.video in files - seen]
+    hide_files([x for p in pairs for x in (p.video, *(s.path for s in p.subtitles))] + list(places))    # nomes nunca vão para o registro
+    return pairs
+
+
+def check(places: list[Path], what: What, step: Callable[[list[Found], int, int], None],
+          should_stop: Callable[[], bool] = lambda: False, roots: list[Path] = ()) -> int:
+    """Confere os vídeos dos lugares escolhidos. step(achados do vídeo, quantos já foram, total) a cada um. Devolve o total."""
+    pairs = find_videos(places)
+    done = 0
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        jobs = [pool.submit(lambda p=p: None if should_stop() else check_video(p, what, roots)) for p in pairs]
+        for job in as_completed(jobs):
+            found = job.result()
+            if found is None or should_stop():
+                continue
+            done += 1
+            step(found, done, len(pairs))
+    return len(pairs)

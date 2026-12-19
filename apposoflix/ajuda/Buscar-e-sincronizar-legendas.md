@@ -1,0 +1,29 @@
+## Buscar no OpenSubtitles
+Precisa de uma chave (veja [[Configurações]]). Use *Buscar legendas* na barra ou o botão direito nos vídeos.
+
+![Resultados da busca](busca.jpg)
+
+- A `★ recomendada` é sempre no **seu idioma** primeiro e, nele, a mais parecida com o vídeo: feita para aquele arquivo, mesmo fps, mesma origem e qualidade.
+- **Baixar em inglês e traduzir** serve para quando não há boa legenda no seu idioma.
+- **Obra com outro nome no site?** O app descobre sozinho pelos nomes dos episódios (precisa da chave do TMDB) e mostra o nome achado no resultado. Se mesmo assim não vier nada, troque o nome ou a temporada na própria janela e clique em *Buscar assim*.
+- Buscar não gasta a cota do dia; baixar gasta. Legenda já baixada não gasta de novo.
+
+## Sincronia automática
+As legendas que entram são comparadas com as falas do áudio ou com outra legenda do vídeo. O app corrige:
+- atraso ou avanço fixo;
+- legenda feita para outra taxa de quadros (25 × 23,976 fps);
+- **legenda de outra versão do vídeo** (estendida, da TV, com cenas cortadas): cada trecho recebe um ajuste e as falas das cenas que faltam saem.
+
+Costuma levar alguns segundos. Quando o áudio sozinho não dá certeza, *Auto* e a busca de legendas transcrevem as falas para conferir, o que leva de 1 a poucos minutos por vídeo. O *Status* mostra a etapa, a porcentagem e quanto falta; *Parar* deixa a legenda como estava.
+
+Ela só é aplicada quando há certeza. Na dúvida, o app não mexe e avisa na coluna *Status*.
+
+### Quando não dá certo
+| Situação | O que fazer |
+|---|---|
+| “sincronia incerta” | A legenda pode ser de outro episódio ou versão. Teste ou busque outra |
+| Desenho ou vídeo com música o tempo todo | Peça a sincronia pelo botão *Auto*: ela pode usar a transcrição das falas |
+| Uma fala fora do lugar perto de um corte | É uma limitação; confira com *Testar vídeo + legenda* |
+| Só falta um ajuste pequeno | Digite os segundos na coluna *Sincronia* |
+
+Para desligar a conferência automática: *Configurações → Idiomas e legendas*.

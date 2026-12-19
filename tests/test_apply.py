@@ -7,8 +7,8 @@ from apposoflix.probe import MediaInfo, Stream
 
 
 def episode(n, subs=()):
-    """Um episódio como o CyberSix: 2 áudios 'eng' iguais + legenda pt embutida."""
-    info = MediaInfo(Path(f"/x/CyberSix - {n:02d}.mkv"), streams=[
+    """Um episódio como o NeonSete: 2 áudios 'eng' iguais + legenda pt embutida."""
+    info = MediaInfo(Path(f"/x/NeonSete - {n:02d}.mkv"), streams=[
         Stream(0, "video", "h264"),
         Stream(1, "audio", "ac3", "eng", "Stereo", default=True, channels=2),
         Stream(2, "audio", "ac3", "eng", "Stereo", default=True, channels=2),
@@ -18,8 +18,8 @@ def episode(n, subs=()):
     return tracks_from(info, files)
 
 
-def percy(subs):
-    """Temporada com faixas diferentes por episódio (como Percy Jackson S03: 33 legendas nos 1–4, 3 nos 5–8)."""
+def nora(subs):
+    """Temporada com faixas diferentes por episódio (como Nora Vidal S03: 33 legendas nos 1–4, 3 nos 5–8)."""
     streams = [Stream(0, "video", "h264"), Stream(1, "audio", "eac3", "por", "Portuguese (Brazil)", default=True),
                Stream(2, "audio", "eac3", "eng", "English")]
     streams += [Stream(3 + i, "subtitle", "subrip", lang, title) for i, (lang, title) in enumerate(subs)]
@@ -28,9 +28,9 @@ def percy(subs):
 
 class ApplyTest(unittest.TestCase):
     def test_casa_legendas_pelo_idioma_e_forcada_nao_pela_posicao(self):
-        modelo = percy([("por", "Portuguese (Brazil) [Forced]"), ("por", "Portuguese (Brazil)"),
+        modelo = nora([("por", "Portuguese (Brazil) [Forced]"), ("por", "Portuguese (Brazil)"),
                         ("eng", "English [SDH]"), ("ara", "Arabic"), ("por", "Portuguese (Portugal)")])
-        alvo = percy([("por", "Portuguese (Brazil)"), ("por", "pt-BR--forced--"), ("eng", "English [CC]")])
+        alvo = nora([("por", "Portuguese (Brazil)"), ("por", "pt-BR--forced--"), ("eng", "English [CC]")])
         for t in modelo:
             if t.kind == "subtitle":
                 t.keep = t.language == "pt-br" and not t.forced     # só a pt-BR completa
@@ -41,7 +41,7 @@ class ApplyTest(unittest.TestCase):
         self.assertIn(("English [CC]", False), subs)
 
     def test_variante_e_marcacoes_pelo_nome_da_faixa(self):
-        t = percy([("por", "Brazilian (Forced)"), ("por", "European"), ("spa", "Latin American"), ("eng", "SDH")])
+        t = nora([("por", "Brazilian (Forced)"), ("por", "European"), ("spa", "Latin American"), ("eng", "SDH")])
         subs = [(x.language, x.forced, x.sdh) for x in t if x.kind == "subtitle"]
         self.assertEqual(subs, [("pt-br", True, False), ("pt-pt", False, False), ("es-419", False, False),
                                 ("eng", False, True)])
@@ -103,7 +103,7 @@ if __name__ == "__main__":
 class KeepLanguagesTest(unittest.TestCase):
     def test_so_portugues_e_ingles(self):
         from apposoflix.plan import keep_languages
-        t = percy([("por", "Portuguese (Brazil) [Forced]"), ("por", "Portuguese (Brazil)"), ("eng", "English [SDH]"),
+        t = nora([("por", "Portuguese (Brazil) [Forced]"), ("por", "Portuguese (Brazil)"), ("eng", "English [SDH]"),
                    ("ara", "Arabic"), ("jpn", "Japanese")])
         keep_languages(t, {"pt-br", "eng"}, {"pt-br", "eng"})
         self.assertEqual([x.language for x in t if x.keep and x.kind == "subtitle"], ["pt-br", "pt-br", "eng"])
@@ -112,7 +112,7 @@ class KeepLanguagesTest(unittest.TestCase):
 
     def test_nunca_fica_mudo(self):
         from apposoflix.plan import keep_languages
-        t = percy([])
+        t = nora([])
         notes = keep_languages(t, {"jpn"}, set())
         self.assertEqual([x.language for x in t if x.kind == "audio" and x.keep], ["pt-br"])
         self.assertTrue(notes)

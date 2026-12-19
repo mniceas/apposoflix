@@ -4,15 +4,15 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
   <name>ApposoFlix</name>
-  <summary>Add subtitles and pick audio tracks for a whole season at once</summary>
-  <summary xml:lang="pt-BR">Junte legendas e escolha áudios de uma temporada inteira de uma vez</summary>
+  <summary>Add subtitles and pick audio tracks for shows, movies and anime in one go</summary>
+  <summary xml:lang="pt-BR">Junte legendas e escolha áudios de séries, filmes e animes de uma vez</summary>
   <description>
-    <p>Drop a season folder: ApposoFlix matches each subtitle to its episode by number (even when
+    <p>Drop a show, movie or anime folder: ApposoFlix matches each subtitle to its video (even when
     the names are different), lets you set language, default and forced flags once for all
-    episodes, choose which audio tracks (dubs) to keep, and writes MKV or MP4 without re-encoding
+    videos, choose which audio tracks (dubs) to keep, and writes MKV or MP4 without re-encoding
     the audio. Optionally compresses the video to AV1 to save space.</p>
-    <p xml:lang="pt-BR">Arraste a pasta da temporada: o ApposoFlix casa cada legenda com o episódio
-    pelo número (mesmo com nomes diferentes), deixa definir idioma, padrão e forçada uma vez para
+    <p xml:lang="pt-BR">Arraste a pasta da série, do filme ou do anime: o ApposoFlix casa cada legenda com o vídeo
+    (mesmo com nomes diferentes), deixa definir idioma, padrão e forçada uma vez para
     todos, escolher quais áudios (dublagens) manter e gera MKV ou MP4 sem recomprimir o áudio.
     Opcionalmente comprime o vídeo em AV1 para ocupar menos espaço.</p>
   </description>
@@ -25,5 +25,5 @@
     <screenshot><caption>Menu do botão direito: buscar, sincronizar, transcrever e traduzir legendas</caption><image>https://raw.githubusercontent.com/mniceas/apposoflix/main/docs/screenshots/menu.png</image></screenshot>
     <screenshot><caption>Configurações: OpenSubtitles e tradução local</caption><image>https://raw.githubusercontent.com/mniceas/apposoflix/main/docs/screenshots/config.png</image></screenshot>
   </screenshots>
-  <releases><release version="0.6.0" date="2026-12-19"/><release version="0.5.2" date="2026-12-19"/><release version="0.5.1" date="2026-12-18"/><release version="0.5.0" date="2026-12-18"/><release version="0.4.0" date="2026-12-18"/><release version="0.3.0" date="2026-12-18"/><release version="0.2.0" date="2026-12-18"/><release version="0.1.0" date="2026-12-17"/></releases>
+  <releases><release version="0.6.1" date="2026-12-19"/><release version="0.6.0" date="2026-12-19"/><release version="0.5.2" date="2026-12-19"/><release version="0.5.1" date="2026-12-18"/><release version="0.5.0" date="2026-12-18"/><release version="0.4.0" date="2026-12-18"/><release version="0.3.0" date="2026-12-18"/><release version="0.2.0" date="2026-12-18"/><release version="0.1.0" date="2026-12-17"/></releases>
 </component>

@@ -1,6 +1,8 @@
 import json
+import os
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -24,10 +26,10 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/3/search/tv":
             body = {"results": [
                 {"id": 1, "name": "Outra Coisa", "first_air_date": "2001-01-01", "vote_count": 3},
-                {"id": 112, "name": "Percy Jackson e os Olimpianos", "original_name": "Percy Jackson and the Olympians",
+                {"id": 112, "name": "Nora Vidal e os Lampiões", "original_name": "Nora Vidal and the Lanterns",
                  "first_air_date": "2023-12-19", "vote_count": 900, "poster_path": "/p.jpg"}]}
         elif u.path == "/3/tv/112":
-            body = {"id": 112, "name": "Percy Jackson e os Olimpianos", "first_air_date": "2023-12-19",
+            body = {"id": 112, "name": "Nora Vidal e os Lampiões", "first_air_date": "2023-12-19",
                     "genres": [{"name": "Aventura"}], "number_of_seasons": 3, "vote_average": 7.3,
                     "external_ids": {"imdb_id": "tt123", "tvdb_id": 456}}
         elif u.path == "/3/tv/112/season/3":
@@ -67,15 +69,15 @@ class TMDBTest(unittest.TestCase):
     def test_busca_detalhes_temporada_e_cache(self):
         with tempfile.TemporaryDirectory() as d:
             c = self.client("k" * 32, Path(d))
-            res = c.search("serie", "Percy Jackson and the Olympians", 2023)
-            w = best_match(res, "Percy Jackson and the Olympians", 2023)
+            res = c.search("serie", "Nora Vidal and the Lanterns", 2023)
+            w = best_match(res, "Nora Vidal and the Lanterns", 2023)
             self.assertEqual(w.id, 112)
             full = c.details("serie", 112)
             self.assertEqual((full.year, full.seasons, full.imdb_id, full.tvdb_id), (2023, 3, "tt123", 456))
             self.assertEqual(c.season(112, 3)[0].name, "O Labirinto")
             self.assertEqual(c.image("/p.jpg"), b"JPEG")
             n = len(SEEN)
-            c.search("serie", "Percy Jackson and the Olympians", 2023)     # do cache, sem pedir de novo
+            c.search("serie", "Nora Vidal and the Lanterns", 2023)     # do cache, sem pedir de novo
             self.assertEqual(len(SEEN), n)
             self.assertEqual(SEEN[0][1]["language"], "pt-BR")
             self.assertFalse(any("k" * 32 in p.name for p in Path(d).iterdir()))   # chave não vai para o disco
@@ -89,3 +91,33 @@ class TMDBTest(unittest.TestCase):
     def test_chave_ruim(self):
         with self.assertRaises(TMDBError):
             self.client("ruim").search("filme", "x")
+
+
+class TermosTest(unittest.TestCase):
+    """O que os termos da API do TMDB pedem (conferidos em 2026-12-19)."""
+
+    def test_nada_do_tmdb_vai_para_a_traducao(self):
+        from types import SimpleNamespace
+        from apposoflix.app import TranslateWorker
+        from apposoflix.library import Identity
+        from apposoflix.match import Pair
+        from apposoflix.naming import EpisodeKey
+        ep = SimpleNamespace(pair=Pair(Path("/v/Minha Serie (2020)/S1/Minha Serie S01E01.mkv"), EpisodeKey(1, 1)),
+                             ident=Identity("serie", "Título do TMDB", 2020, 9), work=SimpleNamespace(overview="sinopse", original_title="X"),
+                             ep_info=SimpleNamespace(overview="sinopse"))
+        scene = TranslateWorker.scene(ep)
+        self.assertEqual((scene.title, scene.overview, scene.characters), ("Minha Serie", "", []))
+
+    def test_guardado_por_muito_tempo_e_apagado(self):
+        with tempfile.TemporaryDirectory() as d:
+            old, new = Path(d) / "velho.json", Path(d) / "novo.json"
+            old.write_text("{}")
+            new.write_text("{}")
+            os.utime(old, (time.time() - 160 * 86400,) * 2)
+            TMDB("chave", cache_dir=Path(d))
+            self.assertEqual([p.name for p in Path(d).iterdir()], ["novo.json"])
+
+    def test_logotipo_e_aviso(self):
+        from apposoflix.tmdb import LOGO, NOTICE
+        self.assertIn("<svg", LOGO.read_text())
+        self.assertIn("não é endossado, certificado nem aprovado", NOTICE)

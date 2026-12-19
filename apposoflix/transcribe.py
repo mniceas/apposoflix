@@ -1,6 +1,6 @@
 """Gera legenda a partir do áudio com o whisper.cpp (whisper-cli), na placa de vídeo via Vulkan.
 
-Medido no Percy Jackson S03E05 (44,7 min, áudio 5.1) × legenda oficial, modelo large-v3-turbo na
+Medido no Nora Vidal S03E05 (44,7 min, áudio 5.1) × legenda oficial, modelo large-v3-turbo na
 RX 7600: 95% das palavras, início das falas a 0,25 s (mediana), ~50 s por episódio. As opções:
 - só o canal central no 5.1/7.1 (onde ficam os diálogos; a música atrapalha o reconhecimento);
 - -mc 0: não reaproveita o texto anterior (é o que faz o Whisper entrar em laço repetindo a frase);

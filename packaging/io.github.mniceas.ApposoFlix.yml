@@ -125,6 +125,8 @@ modules:
         url: https://github.com/DanBloomberg/leptonica.git
         tag: 1.87.0
         commit: 13275a278eb55b5746e33f95fbf5a2c8f604b3ab
+    post-install:
+      - install -Dm644 ../leptonica-license.txt -t /app/share/licenses/io.github.mniceas.ApposoFlix/leptonica
     cleanup:
       - /lib/cmake
 

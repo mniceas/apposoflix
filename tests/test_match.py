@@ -26,18 +26,18 @@ class PairTest(unittest.TestCase):
         return got, sorted(str(s.path.relative_to(self.root)) for s in left)
 
     def test_colecao_de_filmes(self):
-        self.make("Filmes/Bacurau (2019)/Bacurau (2019).mkv",
-                  "Filmes/Bacurau (2019)/Bacurau.2019.1080p.pt-BR.srt",
-                  "Filmes/Toy Story 3 (2010)/Toy Story 3 (2010).mkv",
-                  "Filmes/Toy Story 3 (2010)/toy.story.3.pt-br.srt",
-                  "Filmes/Toy Story 3 (2010)/toy.story.3.pt-br.forced.srt",
-                  "Filmes/Tokyo Godfathers/Tokyo Godfathers.mp4",
-                  "Filmes/Tokyo Godfathers/Subs/English.srt")
+        self.make("Filmes/Cajueiro (2019)/Cajueiro (2019).mkv",
+                  "Filmes/Cajueiro (2019)/Cajueiro.2019.1080p.pt-BR.srt",
+                  "Filmes/Boat Story 3 (2010)/Boat Story 3 (2010).mkv",
+                  "Filmes/Boat Story 3 (2010)/boat.story.3.pt-br.srt",
+                  "Filmes/Boat Story 3 (2010)/boat.story.3.pt-br.forced.srt",
+                  "Filmes/Harbor Godmothers/Harbor Godmothers.mp4",
+                  "Filmes/Harbor Godmothers/Subs/English.srt")
         got, left = self.result()
-        self.assertEqual(got["Filmes/Bacurau (2019)/Bacurau (2019).mkv"],
-                         ["Filmes/Bacurau (2019)/Bacurau.2019.1080p.pt-BR.srt"])
-        self.assertEqual(len(got["Filmes/Toy Story 3 (2010)/Toy Story 3 (2010).mkv"]), 2)
-        self.assertEqual(got["Filmes/Tokyo Godfathers/Tokyo Godfathers.mp4"], ["Filmes/Tokyo Godfathers/Subs/English.srt"])
+        self.assertEqual(got["Filmes/Cajueiro (2019)/Cajueiro (2019).mkv"],
+                         ["Filmes/Cajueiro (2019)/Cajueiro.2019.1080p.pt-BR.srt"])
+        self.assertEqual(len(got["Filmes/Boat Story 3 (2010)/Boat Story 3 (2010).mkv"]), 2)
+        self.assertEqual(got["Filmes/Harbor Godmothers/Harbor Godmothers.mp4"], ["Filmes/Harbor Godmothers/Subs/English.srt"])
         self.assertEqual(left, [])
 
     def test_serie_com_varias_temporadas(self):

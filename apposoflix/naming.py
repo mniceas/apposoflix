@@ -53,7 +53,7 @@ _RELEASE = re.compile(r"[\s._-]*(?:\bS\d{1,2}(?:E\d+)?\b|\b\d{1,2}x\d{2}\b|\b\d{
 
 
 def clean_release_name(name: str) -> str:
-    """"Percy.Jackson.and.the.Olympians.S03E03-04.1080p.WEB-DL" → "Percy Jackson and the Olympians"."""
+    """"Nora.Vidal.and.the.Lanterns.S03E03-04.1080p.WEB-DL" → "Nora Vidal and the Lanterns"."""
     if name.count(".") >= 2 and " " not in name:
         name = name.replace(".", " ")
     name = name.replace("_", " ")
@@ -62,7 +62,7 @@ def clean_release_name(name: str) -> str:
 
 
 def series_name(path: str | Path) -> str:
-    """Nome da série pela pasta: ".../Ripper Street (2012)/Season 3/x.mkv" → "Ripper Street (2012)".
+    """Nome da série pela pasta: ".../Harbor Street (2012)/Season 3/x.mkv" → "Harbor Street (2012)".
 
     Pasta de download com cara de release ("Série S03E01-02 1080p WEB-DL") vira só o nome.
     """

@@ -40,7 +40,7 @@ class SyncResult:
     scale: float         # 1.0 = mesma taxa de quadros
     confidence: float    # pico da correlação em desvios-padrão (≥ 10 costuma ser certeiro)
     reference: str       # descrição da referência usada
-    threshold: float = 8.0   # áudio: 8 · transcrição: 5,5 (medido no CyberSix: certo 6,2–6,8 × errado 3,4–3,9)
+    threshold: float = 8.0   # áudio: 8 · transcrição: 5,5 (medido no NeonSete: certo 6,2–6,8 × errado 3,4–3,9)
     segments: tuple = ()     # cenas cortadas: um deslocamento por trecho (offset fica 0)
     dropped: int = 0         # falas de cenas que este vídeo não tem
     total: int = 0
@@ -274,7 +274,7 @@ def sync_with_transcript(info: MediaInfo, target: Track, transcript: Track,
     """Sincronia comparando com as falas de uma transcrição do áudio (whisper).
 
     Para desenhos e vídeos com música o tempo todo, onde a "energia de voz" do áudio não separa fala
-    de trilha: o whisper acha as falas mesmo assim (CyberSix: áudio dava confiança 2,6–3,9 e errava por
+    de trilha: o whisper acha as falas mesmo assim (NeonSete: áudio dava confiança 2,6–3,9 e errava por
     minutos; pela transcrição acertou com 6,2–6,8)."""
     cues = track_cues(info, target, ffmpeg)
     length = int(max(info.duration, max((b for _, b in cues), default=0)) * RATE) + 1
@@ -293,7 +293,7 @@ ANCHOR_WEIGHT = 5.0     # peso do texto em comum (nomes, números, palavras pare
 CUT_SIGHT = 14          # falas vizinhas que opinam sobre onde fica o corte
 ANCHOR_REACH = 12       # ±1,2 s: a tradução divide as falas em outro ponto
 BASELINE = 0.20         # encaixe que o acaso costuma dar (falas a cada 4–5 s)
-PIECES_THRESHOLD = 0.48         # nota média por fala (Ripper Street S03E08: certa 0,57–0,59 × outros episódios 0,34–0,37)
+PIECES_THRESHOLD = 0.48         # nota média por fala (Harbor Street S03E08: certa 0,57–0,59 × outros episódios 0,34–0,37)
 
 
 @dataclass

@@ -270,6 +270,14 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(d.chosen("subtitle"), {"por", "eng"})
 
 
+    def test_personalizado_igual_a_um_pronto_mostra_o_pronto(self):
+        self.s.setValue("saida/name_mode", "None")
+        for tpl, want in (("{jellyfin}", "{jellyfin}"), ("{serie} - {ep}", None)):
+            self.s.setValue("saida/name_tpl", tpl)
+            ws = self.A.Workspace(self.s)
+            self.addCleanup(ws.deleteLater)
+            self.assertEqual((ws.name_mode.currentData(), ws.name_tpl.text()), (want, tpl))
+
     # ------------------------------------------------ aplicar e fechar
 
     def test_aplicar_grava_e_deixa_a_janela_aberta(self):

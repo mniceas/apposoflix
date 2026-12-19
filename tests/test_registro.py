@@ -172,7 +172,7 @@ class JanelaTest(unittest.TestCase):
         w.show()
         texts = [a.text() for a in w.findChild(QToolBar).actions()]
         self.assertNotIn("Informações", texts)
-        self.assertIn("Relatar problema", texts)
+        self.assertNotIn("Relatar problema", texts)          # foi para o menu Ajuda
         ws = w.ws
         self.assertEqual(ws.info_button.text(), "")
         self.assertFalse(ws.info.isHidden())

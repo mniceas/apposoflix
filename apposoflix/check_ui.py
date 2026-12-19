@@ -1,0 +1,300 @@
+"""Janela “Verificar”: procura problemas nos vídeos que já existem e mostra por obra (série ou filme).
+
+Não altera nada: cada obra marcada abre numa aba, com o que dá para resolver já resolvido (ver fixes.py)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtWidgets import (
+    QCheckBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QMenu, QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
+)
+
+from . import config, library
+from .check import Found, What, check
+from .library import identify
+from .naming import episode_key
+from .settings_ui import Check
+
+# tipo → como aparece na lista; a ordem é a da gravidade
+SHORT = {"erro": "não abriu", "sincronia": "fora de sincronia", "maquina": "legenda automática com defeito", "outro": "legenda só em outro idioma",
+         "sem": "sem legenda", "solta": "legenda solta", "duvida": "sincronia sem certeza", "semidioma": "legenda sem idioma marcado",
+         "dados": "dados incompletos", "nomes": "nome ou pasta fora do padrão"}
+MOVIES = "Filmes"
+
+
+def work_of(video: Path) -> str:
+    """Série pelo nome; todos os filmes juntos."""
+    key = episode_key(video)
+    return identify(video, key).title if key else MOVIES
+
+
+class Scan(Check):
+    """A verificação em segundo plano. Herda de Check para o fechamento do app saber que ela existe."""
+    step = Signal(object, int, int)
+
+    def __init__(self, places: list[Path], what: What, roots: list[Path]):
+        super().__init__(lambda: check(places, what, self.step.emit, lambda: self.stop, roots))
+        self.stop = False
+
+
+class CheckWindow(QDialog):
+    fix = Signal(str, list)                   # obra, [[Found] de cada vídeo]
+    settings_wanted = Signal(str)
+
+    def __init__(self, parent, settings: QSettings):
+        super().__init__(parent)
+        self.settings = settings
+        self.setWindowTitle("ApposoFlix — Verificar")
+        self.setWindowFlag(Qt.Window)
+        self.scan: Scan | None = None
+        self.results: dict[Path, list[Found]] = {}
+        self.straight = False                 # pasta ou arquivo: uma obra só com problema já abre na aba
+        lay = QVBoxLayout(self)
+        self.head = QLabel()
+        font = self.head.font()
+        font.setBold(True)
+        font.setPointSizeF(font.pointSizeF() * 1.2)
+        self.head.setFont(font)
+        lay.addWidget(self.head)
+        self.options = QWidget()
+        box = QVBoxLayout(self.options)
+        box.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Bibliotecas:"))
+        self.shelves: dict[Path, QCheckBox] = {}
+        for s in config.libraries(settings):
+            cb = QCheckBox(s.name)
+            cb.setToolTip(str(s.folder))
+            cb.setChecked(True)
+            cb.toggled.connect(self._refresh)
+            self.shelves[s.folder] = cb
+            row.addWidget(cb)
+        if not self.shelves:
+            row.addWidget(QLabel("nenhuma cadastrada."))
+            add = QPushButton("Cadastrar em Configurações…")
+            add.clicked.connect(lambda: (self.settings_wanted.emit("pastas"), self.close()))
+            row.addWidget(add)
+        row.addStretch(1)
+        box.addLayout(row)
+        self.deep = QCheckBox("Verificação completa: confere também a sincronia e o texto das legendas (demora, lê os vídeos inteiros)")
+        self.names = QCheckBox("Nomes, pastas e dados do arquivo")
+        self.names.setChecked(True)
+        self.names.setToolTip("O padrão é “Série (2023)/Season 01/Série S01E01.mkv” e “Filme (2011)/Filme (2011).mkv”, com o idioma\n"
+                              "marcado nas faixas.")
+        box.addWidget(self.names)
+        box.addWidget(self.deep)
+        lay.addWidget(self.options)
+
+        row = QHBoxLayout()
+        self.go = QPushButton(QIcon.fromTheme("edit-find"), "Verificar")
+        self.go.clicked.connect(self._again)
+        self.halt = QPushButton(QIcon.fromTheme("process-stop"), "Parar")
+        self.halt.clicked.connect(self.stop)
+        self.bar = QProgressBar()
+        self.bar.setFormat("%v de %m vídeos")
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        for w, stretch in ((self.go, 0), (self.halt, 0), (self.bar, 1), (self.note, 1)):
+            row.addWidget(w, stretch)
+        lay.addLayout(row)
+
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Série ou filme", "O que foi encontrado"])
+        self.tree.setTextElideMode(Qt.ElideMiddle)
+        h = self.tree.header()
+        h.setStretchLastSection(True)
+        h.setSectionResizeMode(0, QHeaderView.Interactive)
+        h.resizeSection(0, 430)
+        self.tree.itemChanged.connect(lambda *_: self._refresh())
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._menu)
+        lay.addWidget(self.tree, 1)
+        row = QHBoxLayout()
+        tip = QLabel("Cada série abre numa aba, com o que dá para resolver já resolvido. Nada muda nos arquivos antes de você "
+                     "clicar em Processar.")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color: palette(placeholder-text);")
+        row.addWidget(tip, 1)
+        self.open_btn = QPushButton(QIcon.fromTheme("tools-wizard", QIcon.fromTheme("document-edit")), "Corrigir os marcados")
+        self.open_btn.setMinimumHeight(38)
+        self.open_btn.clicked.connect(self._open_checked)
+        row.addWidget(self.open_btn)
+        lay.addLayout(row)
+        for b in (self.go, self.halt, self.open_btn):
+            b.setAutoDefault(False)
+        self.resize(940, 640)
+        self.library()
+
+    # ---------------------------------------------------------------- o que verificar
+
+    def library(self):
+        """Verificar → Biblioteca: escolhe quais e clica em Verificar."""
+        if self.scan is not None:
+            return
+        self.head.setText("Biblioteca" if library.program().key == "outro" else f"Biblioteca {library.program().of}")
+        self.options.show()
+        self.straight = False
+        self.places: list[Path] = []
+        self._idle("Escolha as bibliotecas e clique em Verificar.")
+
+    def run(self, places: list[Path]):
+        """Verificar → Pasta ou Arquivos: verificação completa, já começando."""
+        if self.scan is not None:
+            return
+        self.options.hide()
+        self.straight = True
+        self.places = list(places)
+        self.head.setText(places[0].name if len(places) == 1 else f"{len(places)} arquivos")
+        self._start(self.places, What(True, True))
+
+    def _again(self):
+        if self.straight:
+            self._start(self.places, What(True, True))
+        else:
+            chosen = [p for p, cb in self.shelves.items() if cb.isChecked()]
+            self._start(chosen, What(self.deep.isChecked(), self.names.isChecked()))
+
+    def _start(self, places: list[Path], what: What):
+        missing = [p for p in places if not p.exists()]
+        if missing or not places:
+            self._idle("Não achei (o disco está ligado?): " + ", ".join(map(str, missing)) if missing else "")
+            return
+        self.results.clear()
+        self.tree.clear()
+        self.bar.setRange(0, 0)
+        for w, on in ((self.go, False), (self.halt, True), (self.bar, True), (self.note, False)):
+            w.setVisible(on)
+        self.halt.setEnabled(True)
+        roots = [s.folder for s in config.libraries(self.settings)] or [p for p in places if p.is_dir()]
+        self.scan = Scan(places, what, roots)
+        self.scan.step.connect(self._found)
+        self.scan.result.connect(self._finished)
+        self._refresh()
+        self.scan.start()
+
+    def stop(self):
+        if self.scan is not None:
+            self.scan.stop = True
+            self.halt.setEnabled(False)
+
+    # ---------------------------------------------------------------- resultado
+
+    def _found(self, found: list[Found], n: int, total: int):
+        self.bar.setRange(0, total)
+        self.bar.setValue(n)
+        self.results[found[0].video] = found
+
+    def works(self) -> dict[str, list[list[Found]]]:
+        """Obra → vídeos com problema, em ordem."""
+        out: dict[str, list[list[Found]]] = {}
+        for video in sorted(self.results):
+            if self.results[video][0].kind != "ok":
+                out.setdefault(work_of(video), []).append(self.results[video])
+        return dict(sorted(out.items(), key=lambda x: (x[0] == MOVIES, x[0].lower())))
+
+    def _finished(self, out):
+        stopped, self.scan = self.scan.stop, None
+        if isinstance(out, Exception):
+            self._idle(f"Não deu para terminar: {out}")
+            return
+        works = self.works()
+        self._fill(works)
+        bad = sum(map(len, works.values()))
+        if not out:
+            self._idle("Nenhum vídeo encontrado.")
+        elif not bad:
+            self._idle((f"Parado em {len(self.results)} de {out} vídeos, sem nada" if stopped else
+                        f"Tudo certo: {out} vídeo{'s' if out > 1 else ''}, nada") + " a corrigir.")
+        else:
+            self._idle((f"Parado em {len(self.results)} de {out}. " if stopped else "")
+                       + f"{bad} de {len(self.results)} vídeo{'s têm' if bad > 1 else ' tem'} algo a corrigir. Marque o que quer corrigir.")
+            fixable = {w: v for w, v in works.items() if any(f[0].kind != "erro" for f in v)}
+            if self.straight and len(works) == 1 and fixable and not stopped:
+                self._open(fixable)
+                self.hide()
+
+    def _idle(self, text: str):
+        for w, on in ((self.go, True), (self.halt, False), (self.bar, False), (self.note, True)):
+            w.setVisible(on)
+        self.go.setText("Verificar de novo" if self.results else "Verificar")
+        self.note.setText(text)
+        self._refresh()
+
+    def _fill(self, works):
+        blocked = self.tree.blockSignals(True)
+        self.tree.clear()
+        for title, videos in works.items():
+            kinds: dict[str, int] = {}
+            for found in videos:
+                for f in found:
+                    kinds[f.kind] = kinds.get(f.kind, 0) + 1
+            text = " · ".join(f"{kinds[k]} {SHORT[k]}" for k in SHORT if k in kinds)
+            g = QTreeWidgetItem(self.tree, [f"{title} ({len(videos)})", text])
+            font = g.font(0)
+            font.setBold(True)
+            g.setFont(0, font)
+            g.setToolTip(1, text)
+            g.setData(0, Qt.UserRole + 1, title)
+            g.setFlags(g.flags() | Qt.ItemIsAutoTristate | Qt.ItemIsUserCheckable)
+            for found in videos:
+                v = found[0].video
+                it = QTreeWidgetItem(g, [v.name, " · ".join(SHORT[k] for k in SHORT if any(f.kind == k for f in found))])
+                it.setData(0, Qt.UserRole, v)
+                it.setToolTip(0, str(v))
+                it.setToolTip(1, "\n".join(f"{SHORT[f.kind]}: {f.reason}" for f in found))
+                if found[0].kind != "erro":
+                    it.setCheckState(0, Qt.Unchecked)
+            g.setExpanded(len(works) <= 2)
+        right = [v for v, f in self.results.items() if f[0].kind == "ok"]
+        if right:
+            g = QTreeWidgetItem(self.tree, [f"Tudo certo ({len(right)})", ""])
+            for v in sorted(right):
+                QTreeWidgetItem(g, [v.name, self.results[v][0].reason]).setData(0, Qt.UserRole, v)
+        self.tree.blockSignals(blocked)
+
+    def checked(self) -> dict[str, list[list[Found]]]:
+        out = {}
+        for i in range(self.tree.topLevelItemCount()):
+            g = self.tree.topLevelItem(i)
+            title = g.data(0, Qt.UserRole + 1)
+            if title is not None:
+                chosen = [self.results[g.child(j).data(0, Qt.UserRole)] for j in range(g.childCount())
+                          if g.child(j).flags() & Qt.ItemIsUserCheckable and g.child(j).checkState(0) == Qt.Checked]
+                if chosen:
+                    out[title] = chosen
+        return out
+
+    def _refresh(self, *_):
+        n = sum(map(len, self.checked().values())) if self.scan is None else 0
+        self.open_btn.setEnabled(n > 0)
+        self.open_btn.setText("Corrigir os marcados" + (f" ({n})" if n else ""))
+        self.go.setEnabled(self.scan is None and (self.straight or any(cb.isChecked() for cb in self.shelves.values())))
+
+    # ---------------------------------------------------------------- abrir para corrigir
+
+    def _open_checked(self):
+        self._open(self.checked())
+
+    def _open(self, works: dict[str, list[list[Found]]]):
+        for title, videos in works.items():
+            self.fix.emit(title, [f for f in videos if f[0].kind != "erro"])
+
+    def _menu(self, pos):
+        item = self.tree.itemAt(pos)
+        video = item.data(0, Qt.UserRole) if item is not None else None
+        if video is not None:
+            m = QMenu(self)
+            m.addAction(QIcon.fromTheme("document-open-folder"), "Abrir a pasta do vídeo",
+                        lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(video.parent))))
+            m.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def closeEvent(self, e):
+        self.stop()
+        super().closeEvent(e)
+
+    def reject(self):
+        self.stop()
+        super().reject()

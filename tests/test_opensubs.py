@@ -101,6 +101,56 @@ class OpenSubtitlesTest(unittest.TestCase):
         self.assertEqual([r.file_id for r in res], [3, 2, 1])
         self.assertTrue(res[0].hash_match)
 
+    def test_sem_resultado_tenta_os_outros_nomes(self):
+        c = OpenSubtitles("CHAVE", base_url=self.base)
+        asked = []
+        c._request = lambda *a, params=None, **k: (asked.append((params.get("parent_tmdb_id"), params.get("query"))), {"data": []})[1]
+        c.search(self.video, ["pt-br"], query="A Banda do Farol", season=1, episode=7, tmdb_id=9, names=("The Lighthouse Band", "The Lighthouse Band"))
+        self.assertEqual(asked, [(9, None), (None, "A Banda do Farol"), (None, "The Lighthouse Band")])
+        asked.clear()
+        c.search(self.video, ["pt-br"], query="Letters from the Lighthouse", season=3, episode=7)
+        self.assertEqual(asked, [(None, "Letters from the Lighthouse")])
+
+    def test_acha_a_obra_com_outro_nome_pelos_episodios(self):
+        c = OpenSubtitles("CHAVE", base_url=self.base)
+        names = {1: "The Museum", 6: "Pilot", 7: "The Broken Lamp"}
+
+        def item(feature, title, season, ep, release):
+            return {"attributes": {"release": release, "language": "pt-BR", "files": [{"file_id": feature, "file_name": release}],
+                                   "feature_details": {"parent_feature_id": feature, "parent_title": title, "season_number": season, "episode_number": ep}}}
+        other = item(5, "Outra", 1, 7, "Outra.S01E07.The.Broken.Lamp.1080p")            # mesmo nome de episódio, outra obra
+        right = item(9, "Letters from the Lighthouse", 3, 7, "Letters.S03E07.The.Broken.Lamp.WEB")
+
+        def ask(_m, _p, params=None, **k):
+            if params.get("query") == "The Broken Lamp":
+                return {"data": [item(4, "Fail", 1, 7, "Broken.Frame.07"), other, right]}
+            if params.get("parent_feature_id") == 9 and params.get("season_number") == 3:
+                return {"data": [right] if params["episode_number"] == 7 else [item(9, "Letters from the Lighthouse", 3, 1, "LFTL S03E01 The Museum")]}
+            return {"data": []}
+        c._request = ask
+        alias = c.find_alias(names, 7)
+        self.assertEqual((alias.feature, str(alias)), (9, "Letters from the Lighthouse, temporada 3"))
+        res = c.search(self.video, ["pt-br", "eng"], query="The Lighthouse Band", season=1, episode=7, tmdb_id=1, alias=alias)
+        self.assertEqual([r.file_id for r in res], [9])
+        self.assertIsNone(c.find_alias({7: "The Broken Lamp", 6: "Episode 6"}, 7))        # sem como confirmar, não arrisca
+
+    def test_janela_sem_resultado_oferece_outro_nome(self):
+        from PySide6.QtWidgets import QApplication, QPushButton
+        from apposoflix import app as A
+        from apposoflix.library import Identity
+        from apposoflix.match import Pair
+        from apposoflix.naming import EpisodeKey
+        from apposoflix.probe import MediaInfo
+        self.app = QApplication.instance() or QApplication([])
+        ep = A.Episode(Pair(self.video, EpisodeKey(None, 7)), MediaInfo(self.video), tracks=[], ident=Identity("serie", "A Banda do Farol", 2026))
+        d = A.OnlineDialog(None, [(ep, [], "", "")], ["pt-br", "eng"], Path(self.tmp.name))
+        self.assertEqual(d.tree.topLevelItem(0).child(0).text(0), "nada em português nem em inglês")
+        self.assertIsNone(d.other())
+        d.name.setText("Letters from the Lighthouse")
+        d.season.setValue(3)
+        self.assertEqual(d.other(), ("Letters from the Lighthouse", 3))
+        self.assertIn("Gerar pelo áudio", [b.text() for b in d.findChildren(QPushButton)])
+
     def test_login_e_download(self):
         c = OpenSubtitles("CHAVE", base_url=self.base)
         c.login("usuario", "certa")

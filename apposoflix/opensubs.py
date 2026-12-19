@@ -172,6 +172,27 @@ def same_work(results: list[Result], tmdb_id: int | None = None, year: int | Non
     return [r for r in results if not other(r)]
 
 
+@dataclass
+class Alias:
+    """A mesma obra com outro nome no site ("The Lighthouse Band" está lá como "Letters from the Lighthouse", temporada 3)."""
+    feature: int
+    title: str
+    season: int
+
+    def __str__(self) -> str:
+        return f"{self.title}, temporada {self.season}"
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower().replace("'", "").replace("’", "")))
+
+
+def telling(name: str) -> bool:
+    """O nome do episódio serve para reconhecer a obra? "Episode 7" e "Pilot", não."""
+    plain = _plain(name)
+    return len(plain) >= 6 and not re.fullmatch(r"(?:episode|chapter|part|pilot|finale|day|week)(?: \w+)?", plain)
+
+
 class OpenSubtitles:
     def __init__(self, api_key: str, base_url: str = API_URL, user_agent: str = USER_AGENT):
         if not api_key:
@@ -187,7 +208,8 @@ class OpenSubtitles:
 
     # ------------------------------------------------------------ HTTP
 
-    def _request(self, method: str, path: str, params: dict | None = None, body: dict | None = None) -> dict:
+    def _request(self, method: str, path: str, params: dict | None = None, body: dict | None = None,
+                 again: bool = True) -> dict:
         url = self.base + path
         if params:
             url += "?" + urllib.parse.urlencode(sorted((k, v) for k, v in params.items() if v not in (None, "")))
@@ -225,6 +247,8 @@ class OpenSubtitles:
                 raise OSError_(f"OpenSubtitles fora do ar no momento (erro {code}).") from e
             raise OSError_(f"OpenSubtitles respondeu com erro {code}.") from e
         except (urllib.error.URLError, TimeoutError, OSError) as e:
+            if method == "GET" and again and isinstance(getattr(e, "reason", e), ConnectionResetError):
+                return self._request(method, path, params, body, again=False)      # o site derruba uma ou outra conexão
             raise OSError_(f"Sem conexão com o OpenSubtitles ({getattr(e, 'reason', e)}).") from e
 
     # ------------------------------------------------------------ API
@@ -257,12 +281,40 @@ class OpenSubtitles:
             self.remaining = data.get("remaining_downloads")
         return data
 
+    def find_alias(self, names: dict[int, str], episode: int) -> Alias | None:
+        """Com que nome e temporada o site conhece esta obra, pelos nomes dos episódios em inglês.
+
+        Acha quem tem este episódio com este nome e confirma com outro episódio da mesma temporada."""
+        def matching(number: int, **params) -> dict[tuple, Alias]:
+            data = self._request("GET", "subtitles", params={"languages": "en,pt-br", "type": "episode", "episode_number": number,
+                                                             **params}).get("data") or []
+            want, out = f" {_plain(names[number])} ", {}
+            for item in data:
+                a = item.get("attributes") or {}
+                f = a.get("feature_details") or {}
+                said = (a.get("release") or "", f.get("title") or "", *(x.get("file_name") or "" for x in a.get("files") or []))
+                if f.get("parent_feature_id") and f.get("episode_number") == number and any(want in f" {_plain(x)} " for x in said):
+                    alias = Alias(int(f["parent_feature_id"]), f.get("parent_title") or "", int(f.get("season_number") or 0))
+                    out.setdefault((alias.feature, alias.season), alias)
+            return out
+        usable = [n for n, name in names.items() if n and telling(name)]
+        tries = sorted(usable, key=lambda n: (n != episode, abs(n - episode)))[:3]
+        if len(tries) < 2:
+            return None                        # sem outro episódio para confirmar, seria palpite
+        for first in tries[:2]:
+            for alias in matching(first, query=names[first]).values():
+                for other in (n for n in tries if n != first):
+                    if matching(other, parent_feature_id=alias.feature, season_number=alias.season):
+                        return alias
+        return None
+
     def search(self, video: Path, languages: list[str], query: str = "", season: int | None = None,
                episode: int | None = None, quality: str = "", fps: float = 0.0,
-               tmdb_id: int | None = None, year: int | None = None) -> list[Result]:
+               tmdb_id: int | None = None, year: int | None = None, names: tuple = (),
+               alias: Alias | None = None) -> list[Result]:
         """Legendas para um vídeo. languages = chaves da interface em ordem de preferência.
 
-        Com o número do TMDB a busca é pela obra certa; se não vier nada, busca pelo nome."""
+        Com o número do TMDB a busca é pela obra certa; se não vier nada, busca pelo nome e pelos outros nomes (o original, o do arquivo)."""
         codes = sorted({OS_LANG.get(k, k) for k in languages})
         params = {"languages": ",".join(codes)}
         try:
@@ -271,7 +323,9 @@ class OpenSubtitles:
             h = None
         if h:
             params["moviehash"] = h
-        if tmdb_id:
+        if alias:
+            params["parent_feature_id"], season, tmdb_id, year, names = alias.feature, alias.season, None, None, ()
+        elif tmdb_id:
             params["parent_tmdb_id" if episode is not None else "tmdb_id"] = tmdb_id
         elif query:
             params["query"] = query
@@ -281,8 +335,9 @@ class OpenSubtitles:
             params["episode_number"] = episode
             params["type"] = "episode"
         data = self._request("GET", "subtitles", params=params).get("data") or []
-        if tmdb_id and query and not data:
-            return self.search(video, languages, query, season, episode, quality, fps, None, year)
+        others = [n for n in dict.fromkeys((query, *names) if tmdb_id else names) if n and (tmdb_id or n.lower() != query.lower())]
+        if not data and others and not alias:
+            return self.search(video, languages, others[0], season, episode, quality, fps, None, year, tuple(others[1:]))
         out = []
         for item in data:
             a = item.get("attributes") or {}
