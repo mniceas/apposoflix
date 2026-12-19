@@ -20,7 +20,8 @@ finish-args:
   - --filesystem=/media
   - --filesystem=/run/media
 cleanup-commands:
-  - /app/cleanup-BaseApp.sh
+  - BASEAPP_REMOVE_WEBENGINE=1 /app/cleanup-BaseApp.sh
+  - /app/enxugar.sh              # de 183 MB para uns 40 MB: ver packaging/enxugar.sh
 cleanup:
   - /include
   - /lib/pkgconfig
@@ -156,6 +157,7 @@ modules:
       - mkdir -p /app/share/apposoflix
       - cp -r apposoflix /app/share/apposoflix/
       - install -Dm755 packaging/apposoflix.sh /app/bin/apposoflix
+      - install -Dm755 packaging/enxugar.sh /app/enxugar.sh
       - install -Dm644 data/io.github.mniceas.ApposoFlix.desktop -t /app/share/applications
       - install -Dm644 icons/apposoflix.svg /app/share/icons/hicolor/scalable/apps/io.github.mniceas.ApposoFlix.svg
       - install -Dm644 icons/png/48x48/apposoflix.png /app/share/icons/hicolor/48x48/apps/io.github.mniceas.ApposoFlix.png
