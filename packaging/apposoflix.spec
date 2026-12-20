@@ -1,5 +1,5 @@
 Name:           apposoflix
-Version:        0.6.1
+Version:        0.6.2
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
 License:        GPL-3.0-only
@@ -61,6 +61,16 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 %{_metainfodir}/io.github.mniceas.ApposoFlix.metainfo.xml
 
 %changelog
+* Sun Dec 20 2026 Matheus Nicéas - 0.6.2-1
+- Verificação muito mais rápida: lê as legendas pelo índice do MKV e mostra o resultado em segundos, com o tempo que falta
+- Uma aba por temporada; idioma descoberto pelo nome da faixa
+- Aplicar a todos: casa pelo nome da faixa, avisa quando as faixas são diferentes e ninguém perde a única legenda
+- Botão direito numa faixa: remover deste vídeo ou de todos os da aba
+- Painel de saída em duas partes; as opções da lixeira ficam ao lado do botão Processar
+- Comparar com a transcrição: vai direto a ela, mostra a resposta de cada vídeo e deixa confirmar à mão
+- Sincronia por trechos não se perde mais com legenda ASS de falas fora de ordem, nem recorta a que já encaixa
+- A roda do mouse não muda mais o idioma nem a sincronia das faixas
+
 * Sat Dec 19 2026 Matheus Nicéas - 0.6.1-1
 - Verificar biblioteca, pasta ou arquivo: acha e corrige legenda que falta, solta, fora de sincronia ou com defeito, e nomes fora do padrão
 - Organizar para Jellyfin, Plex, Emby ou Kodi, com detecção automática

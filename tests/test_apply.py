@@ -84,6 +84,55 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual([(t.stream, t.external) for t in alvo], [(2, False), (1, False), (None, True), (3, False)])
         self.assertEqual(alvo[2].offset, -0.8)
 
+    @staticmethod
+    def kazemori(*names):
+        """Faixas com nome e sem idioma, que mudam no meio da temporada: ("a" áudio | "s" legenda, nome)."""
+        streams = [Stream(0, "video", "h264")] + [Stream(i, "audio" if k == "a" else "subtitle", "ac3" if k == "a" else "ass", lang, title)
+                                                  for i, (k, lang, title) in enumerate(names, 1)]
+        return tracks_from(MediaInfo(Path("/x/k.mkv"), streams=streams))
+
+    FULL = (("a", "und", "BR sem edição"), ("a", "jpn", "JP"), ("s", "por", "BR Forçada (Canal A)"), ("s", "por", "BR Completa (Canal A)"),
+            ("s", "und", "BR Completa (Canal B)"))
+
+    def test_idioma_pelo_nome_curto(self):
+        t = self.kazemori(*self.FULL, ("a", "und", "JP"), ("a", "und", "English 5.1"), ("a", "und", "Brisa"), ("a", "eng", "BR"))
+        self.assertEqual([x.language for x in t if x.kind == "audio"], ["pt-br", "jpn", "jpn", "eng", "und", "eng"])
+        self.assertEqual([(x.language, x.forced) for x in t if x.kind == "subtitle"], [("pt-br", True), ("pt-br", False), ("pt-br", False)])
+
+    def test_casa_pelo_nome_da_faixa(self):
+        modelo = self.kazemori(*self.FULL)
+        for t in modelo:
+            if t.kind == "subtitle":
+                t.keep = t.default = "Canal B" in t.title
+        alvo = self.kazemori(("a", "und", "JP"), ("a", "und", "BR sem edição"), ("s", "por", "BR Completa (Canal B)"), ("s", "por", "BR Completa (Canal A)"))
+        apply_to(modelo, alvo)
+        self.assertEqual({t.title: t.keep for t in alvo if t.kind == "subtitle"}, {"BR Completa (Canal A)": False, "BR Completa (Canal B)": True})
+        self.assertEqual({t.title: t.language for t in alvo if t.kind == "audio"}, {"JP": "jpn", "BR sem edição": "pt-br"})
+
+    def test_ninguem_perde_a_unica_legenda_nem_o_audio(self):
+        modelo = self.kazemori(*self.FULL)
+        for t in modelo:
+            t.keep = "Canal B" in t.title or t.title == "JP"
+        alvo = self.kazemori(("a", "und", "BR sem edição"), ("s", "por", "BR Completa (Canal A)"))
+        apply_to(modelo, alvo)
+        self.assertEqual([(t.title, t.keep, t.default) for t in alvo], [("BR sem edição", True, True), ("BR Completa (Canal A)", True, True)])
+        so_forcada = self.kazemori(("a", "und", "BR sem edição"), ("s", "por", "BR Forçada (Canal A)"))
+        apply_to(modelo, so_forcada)
+        self.assertTrue(so_forcada[1].keep)
+        for t in modelo:                                     # sem legenda nenhuma no modelo: aí foi escolha
+            t.keep = t.kind == "audio"
+        apply_to(modelo, alvo)
+        self.assertFalse(alvo[1].keep)
+
+    def test_mesmas_faixas(self):
+        from apposoflix.plan import layout
+        self.assertEqual(layout(self.kazemori(*self.FULL)), layout(self.kazemori(*self.FULL)))
+        changed = self.kazemori(*self.FULL)
+        changed[2].language, changed[2].keep = "es-419", False           # escolhas não contam, só o que veio no arquivo
+        changed.reverse()
+        self.assertEqual(layout(changed), layout(self.kazemori(*self.FULL)))
+        self.assertNotEqual(layout(self.kazemori(*self.FULL[:-1])), layout(self.kazemori(*self.FULL)))
+
     def test_so_um_padrao(self):
         modelo = episode(1, ["cyber.s01e{n:02d}.pt-BR.srt"])
         alvo = episode(2)  # sem a legenda externa: a embutida continua padrão

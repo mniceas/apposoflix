@@ -22,6 +22,23 @@ class EpisodeKey:
         return f"S{self.season:02d}E{self.episode:02d}" if self.season is not None else f"E{self.episode:02d}"
 
 
+def ranges(keys: list[EpisodeKey], most: int = 6) -> str:
+    """"S04E02–E12, S04E14": episódios seguidos juntos; mais de `most` pedaços terminam em "…"."""
+    runs: list[list[EpisodeKey]] = []
+    for k in sorted(set(keys), key=lambda k: (k.season if k.season is not None else -1, k.episode)):
+        if runs and runs[-1][-1].season == k.season and runs[-1][-1].episode + 1 == k.episode:
+            runs[-1].append(k)
+        else:
+            runs.append([k])
+    parts = []
+    for r in runs:
+        if len(r) < 3:
+            parts += [k.label() for k in r]
+        else:
+            parts.append(f"{r[0].label()}–E{r[-1].episode:02d}")
+    return ", ".join(parts[:most]) + ("…" if len(parts) > most else "")
+
+
 # Ordem importa: o primeiro padrão que casar vence.
 _PATTERNS = [
     # S01E05, S01 E05, s1e5, S01.E05, S01E05E06 (pega o primeiro)

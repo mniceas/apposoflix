@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apposoflix"
-version = "0.6.1"
+version = "0.6.2"
 description = "Junta legendas e escolhe faixas de áudio de séries, filmes e animes de uma vez (MKV/MP4)"
 readme = "README.md"
 license = "GPL-3.0-only"

@@ -14,7 +14,11 @@ No botão *Verificar* da barra de cima:
 Para um vídeo que já está na lista, clique nele com o botão direito e em *Verificar este vídeo…*.
 
 ## 2. Veja o resultado
-Se for uma série só, ela já abre numa aba. Se forem várias, aparece a lista por série ou filme: marque quais quer e clique em *Corrigir os marcados*.
+A verificação tem duas partes, com o tempo que falta:
+- **Faixas, legendas e nomes**: alguns segundos, mesmo para uma série grande.
+- **Sincronia pelo áudio**: só para os vídeos sem outra legenda para comparar. Lê cada vídeo inteiro (segundos por vídeo num SSD). *Pular esta parte* segue sem ela.
+
+Se for uma série só, ela já abre, com **uma aba por temporada**. Se forem várias, aparece a lista por série ou filme: marque quais quer e clique em *Corrigir os marcados*.
 
 ![Resultado por série e filme](verificar.jpg)
 
@@ -28,16 +32,18 @@ A aba traz todos os vídeos com problema. O painel em cima da lista diz quantos 
 | Legenda fora de sincronia | Já vem acertada |
 | Legenda solta, fora do vídeo | Já vem junto: entra no vídeo, e o arquivo dela vai para a lixeira |
 | Nome ou pasta fora do padrão | Já vem com o nome e a pasta certos, pelo TMDB. Confira o pôster e a temporada |
-| Legenda sem idioma marcado | O app descobre pelo texto; se não der, o painel pergunta |
+| Legenda sem idioma marcado | O app descobre pelo nome da faixa (“BR Completa”) ou pelo texto; se não der, o painel pergunta |
 | Título interno de download | Já vem trocado |
 | Legenda automática com defeito (falas em laço, tempos inventados) | *Buscar legendas* ou *Gerar pelo áudio* |
 | Sem legenda | *Buscar legendas* ou *Gerar pelo áudio* |
 | Legenda só em outro idioma | *Traduzir* ou *Buscar legendas* |
-| Sincronia que não deu para confirmar | *Comparar com a transcrição* (cerca de 2 minutos por vídeo) |
-| Áudio sem idioma | O painel pergunta |
+| Sincronia que não deu para confirmar | *Comparar com a transcrição* (cerca de 1 minuto por vídeo). Se nem assim der certeza, veja um trecho em *Testar vídeo + legenda* e clique em *Já conferi: está certa* |
+| Áudio sem idioma | O app descobre pelo nome da faixa (“BR”, “JP”…); se não der, o painel pergunta |
 | Arquivo que não abre | Baixe de novo; daqui não dá para consertar |
 
-Quando um vídeo fica pronto, ele é marcado sozinho.
+Quando um vídeo fica pronto, ele é marcado sozinho. Clique nos episódios citados no painel para selecionar todos eles na lista.
+
+**Aplicar a todos** copia as escolhas de faixas de um vídeo para os outros. Se a temporada tem vídeos com faixas diferentes, o app pergunta se é para todos ou só para os que têm as mesmas. Nenhum fica sem a legenda que tinha no seu idioma.
 
 ## 4. Processe
 Nessa aba o botão fica verde: *Reprocessar vídeos marcados*. Antes de começar, o app mostra como a pasta vai ficar e pergunta dos originais:

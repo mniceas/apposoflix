@@ -51,4 +51,4 @@ Uma biblioteca do tipo *Só quando eu escolher* nunca recebe nada sozinha.
 - *Não é esse? Corrigir…*, embaixo do pôster, troca a obra.
 - O nome do arquivo e a pasta de cada vídeo podem ser editados. A opção passa a mostrar *Personalizado neste vídeo*; escolha outra para desfazer.
 
-Para não ver legenda repetida no player (a de dentro do vídeo e a do arquivo), marque *Mandar as legendas usadas para a lixeira*.
+Para não ver legenda repetida no player (a de dentro do vídeo e a do arquivo), marque *Mandar as legendas usadas para a lixeira*, ao lado do botão de processar.

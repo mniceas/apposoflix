@@ -224,7 +224,7 @@ SHORTCUTS = (
     ("relatar", "Abas e janela", "Relatar um erro", ""),
     ("buscar_legendas", "Legendas", "Buscar legendas na internet", "Ctrl+F"),
     ("adicionar_legenda", "Legendas", "Adicionar legenda ao vídeo", "Ctrl+L"),
-    ("sincronizar", "Legendas", "Sincronizar as legendas novas", "Ctrl+Shift+S"),
+    ("sincronizar", "Legendas", "Sincronizar as legendas", "Ctrl+Shift+S"),
     ("traduzir", "Legendas", "Traduzir para português (Brasil)", "Ctrl+Shift+T"),
     ("transcrever", "Legendas", "Gerar legenda em português pelo áudio", "Ctrl+Shift+G"),
     ("marcar_legendas", "Faixas", "Marcar ou desmarcar todas as legendas", "Ctrl+Shift+L"),

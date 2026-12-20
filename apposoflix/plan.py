@@ -127,6 +127,9 @@ _TITLE_LANG = [
     (re.compile(r"brazil|brasil|\bpt[-_ ]?br\b|\bpob\b", re.I), ("por", "und"), "pt-br"),
     (re.compile(r"portugal|european|europeu|\bpt[-_ ]?pt\b", re.I), ("por", "und"), "pt-pt"),
     (re.compile(r"latin|latino|\b419\b|am[eé]rica", re.I), ("spa", "und"), "es-419"),
+    (re.compile(r"^\W*br\b", re.I), ("por", "und"), "pt-br"),                         # "BR Completa", "BR sem edição"
+    (re.compile(r"^\W*(?:jp|jpn|jap|japan|japanese|japon[eê]s)\b", re.I), ("und",), "jpn"),
+    (re.compile(r"^\W*(?:en|eng|english|ingl[eê]s)\b", re.I), ("und",), "eng"),
     (re.compile(r"spain|españa|espana|castellano|castilian|european|europeo", re.I), ("spa",), "spa"),
 ]
 _TITLE_FORCED = re.compile(r"forced|for[cç]ad|forzad|signs", re.I)
@@ -509,7 +512,8 @@ def counterpart(source: list[Track], track: Track, target: list[Track]) -> Track
 def match_tracks(source: list[Track], target: list[Track]) -> dict[int, list[Track]]:
     """id(faixa do modelo) → faixas correspondentes no outro episódio.
 
-    Faixas do vídeo casam por tipo + idioma + forçada/SDH (+ ordem entre as iguais); se não houver par
+    Faixas do vídeo casam primeiro pelo nome da faixa, quando ele não se repete ("BR Completa (Canal X)"); depois
+    por tipo + idioma + forçada/SDH (+ ordem entre as iguais); se não houver par
     (ex.: num episódio o áudio veio "und"), vale a posição, mas só quando os dois episódios têm o mesmo
     número de faixas daquele tipo. Legendas de arquivo casam pelo idioma e marcações do nome.
     """
@@ -521,11 +525,21 @@ def match_tracks(source: list[Track], target: list[Track]) -> dict[int, list[Tra
     count = lambda ts, kind: sum(1 for t in ts if t.slot and t.kind == kind)   # noqa: E731
     same_count = {k: count(source, k) == count(target, k) for k in ("audio", "subtitle")}
     pairs: dict[int, list[Track]] = {}
-    claimed = {id(t) for s in source if s.origin for t in by_origin.get(s.origin, [])}
+    def named(tracks: list[Track]) -> dict[tuple, Track]:
+        seen: dict[tuple, list[Track]] = {}
+        for t in tracks:
+            if t.slot and t.orig_title:
+                seen.setdefault((t.kind, t.orig_title.strip().lower()), []).append(t)
+        return {k: ts[0] for k, ts in seen.items() if len(ts) == 1}
+    theirs = named(target)
+    by_name = {id(s): theirs[k] for k, s in named(source).items() if k in theirs}
+    taken = {id(t) for t in by_name.values()}
+    free = {o: left for o, ts in by_origin.items() if (left := [t for t in ts if id(t) not in taken])}
+    claimed = taken | {id(t) for s in source if s.origin and id(s) not in by_name for t in free.get(s.origin, [])}
     for s in source:
         if not s.origin:
             continue
-        found = by_origin.get(s.origin, [])
+        found = [by_name[id(s)]] if id(s) in by_name else free.get(s.origin, [])
         if not found and s.slot and same_count[s.kind]:
             t = by_slot.get(s.slot)
             if t is not None and id(t) not in claimed:
@@ -535,14 +549,25 @@ def match_tracks(source: list[Track], target: list[Track]) -> dict[int, list[Tra
     return pairs
 
 
-def apply_to(source: list[Track], target: list[Track]) -> tuple[int, int]:
+def layout(tracks: list[Track]) -> tuple:
+    """As faixas como vieram no arquivo. Dois episódios com o mesmo valor podem receber as mesmas escolhas sem surpresa."""
+    return tuple(sorted((t.slot, t.codec, t.channels, t.orig_title.strip().lower(), *t.origin[2:5]) for t in tracks if t.slot)) \
+        + tuple(sorted(t.origin[1:4] for t in tracks if t.external and t.origin))
+
+
+def apply_to(source: list[Track], target: list[Track], sync: bool = True) -> tuple[int, int]:
     """Copia as escolhas de um episódio para outro, faixa por faixa.
 
     Faixas do vídeo casam pela posição (2º áudio com 2º áudio…); legendas externas pelo idioma e
     marcações reconhecidos no nome do arquivo. Legendas adicionadas à mão não são copiadas.
+    Quem ficaria sem nenhum áudio, ou sem a legenda que tinha no idioma principal, continua com ela.
+    sync=False: a sincronia de cada episódio fica como está.
     Devolve (faixas ajustadas, faixas do modelo sem correspondente no outro episódio).
     """
     pairs = match_tracks(source, target)
+    had = {"audio": next((t for t in target if t.kind == "audio" and t.keep and t.default), None)
+           or next((t for t in target if t.kind == "audio" and t.keep), None), "subtitle": best_main(target)
+           or next((t for t in target if t.kind == "subtitle" and t.keep and is_main(t.language)), None)}     # só a forçada
     done = missing = 0
     touched: set[int] = set()
     # Se a faixa padrão do modelo não existe no outro episódio, ele mantém o padrão que já tinha
@@ -558,7 +583,7 @@ def apply_to(source: list[Track], target: list[Track]) -> tuple[int, int]:
         for t in matches:
             touched.add(id(t))
             t.keep, t.language, t.forced, t.sdh = s.keep, s.language, s.forced, s.sdh
-            if not (s.segments or t.segments):     # sincronia por trechos é de cada episódio: não se copia
+            if sync and not (s.segments or t.segments):     # sincronia por trechos é de cada episódio: não se copia
                 t.offset, t.scale = s.offset, s.scale
             if copy_default[s.kind]:
                 t.default = s.default
@@ -571,6 +596,14 @@ def apply_to(source: list[Track], target: list[Track]) -> tuple[int, int]:
     rank = {id(t): i for i, s in enumerate(source) for t in pairs.get(id(s), [])}
     order = {id(t): (rank.get(id(t), len(source)), i) for i, t in enumerate(target)}
     target.sort(key=lambda t: order[id(t)])
+    wants_sub = best_main(source) is not None               # o modelo tem legenda no idioma principal: tirar todas não foi a escolha
+    for kind, old in had.items():
+        left = (best_main(target) if kind == "subtitle" and old is not None and not old.forced else
+                next((t for t in target if t.kind == kind and t.keep and (kind == "audio" or is_main(t.language))), None))
+        if old is not None and left is None and (kind == "audio" or wants_sub):
+            old.keep = True
+            if not any(t.default and t.keep for t in target if t.kind == kind):
+                old.default = True
     # No máximo um áudio e uma legenda padrão: vale a escolha copiada do modelo
     for kind in ("audio", "subtitle"):
         defaults = [t for t in target if t.kind == kind and t.default]

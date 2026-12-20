@@ -11,8 +11,10 @@ from .plan import Track
 # o que falta → botões do painel: (texto, ícone, ação da aba)
 SEARCH = ("Buscar legendas", "edit-find", "buscar")
 MAKE = ("Gerar pelo áudio", "audio-input-microphone", "gerar")
+RIGHT = ("Já conferi: está certa", "dialog-ok-apply", "confirmar")
 BUTTONS = {"legenda": (SEARCH, MAKE), "traduzir": (("Traduzir", "translate", "traduzir"), SEARCH),
-           "duvida": (("Comparar com a transcrição", "audio-input-microphone", "comparar"),),
+           "duvida": (("Comparar com a transcrição", "audio-input-microphone", "comparar"), RIGHT),
+           "incerta": (("Testar vídeo + legenda", "media-playback-start", "testar"), RIGHT),
            "idioma_legenda": (("Dizer o idioma…", "preferences-desktop-locale", "idioma_legenda"),),
            "idioma_audio": (("Dizer o idioma…", "preferences-desktop-locale", "idioma_audio"),),
            "obra": (("Identificar a obra…", "edit-find", "identificar"),)}
@@ -47,8 +49,10 @@ def complete(t: Track, duration: float) -> bool:
         return False
 
 
-def state(found: list[Found], tracks: list[Track], identified: bool, confirmed: bool = False, duration: float = 0) -> tuple[list[str], list[tuple[str, str]]]:
-    """(já resolvido, [(o que falta, explicação)]) deste vídeo, com as faixas como estão agora."""
+def state(found: list[Found], tracks: list[Track], identified: bool, confirmed: bool = False, duration: float = 0,
+          compared: str = "") -> tuple[list[str], list[tuple[str, str]]]:
+    """(já resolvido, [(o que falta, explicação)]) deste vídeo, com as faixas como estão agora.
+    compared: o que a comparação com a transcrição respondeu, quando não deu certeza."""
     main = in_text(PREFERRED[0])
     good = any(t.kind == "subtitle" and t.keep and complete(t, duration) and is_main(t.language)
                and not condemned(found, t) for t in tracks)
@@ -73,6 +77,8 @@ def state(found: list[Found], tracks: list[Track], identified: bool, confirmed: 
         elif f.kind == "duvida":
             if confirmed:
                 done.append("sincronia conferida")
+            elif compared:
+                todo.append(("incerta", f"você confirmar a sincronia: {compared}"))
             else:
                 todo.append(("duvida", "confirmar a sincronia da legenda"))
         elif f.kind == "semidioma":

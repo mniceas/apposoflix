@@ -283,9 +283,9 @@ class ConferirTest(unittest.TestCase):
         self.assertIn("confirmar a sincronia", self.status(ws, "E04"))
         text, buttons = self.bar(ws)
         self.assertIn("2 de 4 prontos para processar. O que falta:", text)
-        self.assertIn("Legenda só em outro idioma <b>(S01E03)</b>", text)
+        self.assertIn('Legenda só em outro idioma: <a href="#"><b>S01E03</b></a>', text)
         self.assertIn("O original vai para a lixeira", text)
-        self.assertEqual(list(buttons), ["Traduzir", "Buscar legendas", "Comparar com a transcrição"])
+        self.assertEqual(list(buttons), ["Traduzir", "Buscar legendas", "Comparar com a transcrição", "Já conferi: está certa"])
         with mock.patch.object(ws, "translate") as tr:
             buttons["Traduzir"].click()
         self.assertEqual([e.pair.video.name for e in tr.call_args[0][0]], ["Teste S01E03.mkv"])
@@ -312,6 +312,120 @@ class ConferirTest(unittest.TestCase):
         ws.clear()
         self.assertFalse(ws.replace.isChecked())
         self.assertTrue(ws.fix_bar.isHidden())
+
+    def test_audio_fica_para_o_fim_e_da_para_pular(self):
+        """As respostas rápidas aparecem já; a sincronia pelo áudio vem depois, com andamento e “Pular esta parte”."""
+        w = self.window()
+        gate, real = threading.Event(), C.timing
+
+        def slow(info, tracks, t):
+            if "E04" in info.path.name:
+                gate.wait(10)
+            return real(info, tracks, t)
+        with mock.patch.object(C, "timing", slow):
+            w._checker().run([self.season])
+            c = w.checker
+            self.wait(lambda: c.listening)
+            self.assertEqual(self.kinds(c)["S01E04"], ["solta", "nomes"])
+            self.assertEqual(c.halt.text(), "Pular esta parte")
+            self.assertIn("sincronia das legendas pelo áudio", c.now.text())
+            self.assertEqual((c.bar.value(), c.bar.maximum()), (0, 1))
+            c._tick()
+            self.assertEqual(c.tree.topLevelItem(0).text(0), "Teste (5)")           # a lista não espera o fim
+            c.tree.topLevelItem(0).setExpanded(False)
+            c.changed = True
+            c._tick()
+            self.assertFalse(c.tree.topLevelItem(0).isExpanded())                    # refazer a lista não desfaz o que a pessoa fez
+            c.halt.click()
+            self.assertIsNone(c.scan)                                                # não espera o vídeo que está sendo lido
+            gate.set()
+        self.assertIn("Sincronia não conferida em 1 vídeo.", c.note.text())
+        self.assertTrue(c.now.isHidden())
+        self.assertFalse(c.clock.isActive())
+        self.assertTrue(c.isHidden())                                                # pular segue para a aba, como se tivesse acabado
+        self.settled(w.ws)
+        self.assertEqual(len(w.ws.episodes), 4)
+
+    def test_temporadas_em_abas_e_aplicar_so_aos_iguais(self):
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QMessageBox
+        two = self.season.parent / "Season 02"
+        two.mkdir()
+        (two / "Teste S02E01.mkv").write_bytes(self.made["S01E03.mkv"])
+        (self.season / "Teste S01E05.mkv").write_bytes(self.made["S01E02.mkv"])      # as mesmas faixas do 02, que está fora de sincronia
+        w = self.window()
+        w.check_files(sorted(self.season.parent.rglob("*.mkv")))
+        self.wait(lambda: w.checker.scan is None)
+        tabs = [w.tabs.widget(i) for i in range(w.tabs.count())]
+        self.assertEqual(len(tabs), 2)
+        for ws in tabs:
+            self.settled(ws)
+        self.assertEqual([ws.display_name() for ws in tabs], ["Teste — T1", "Teste — T2"])
+        self.assertIs(w.ws, tabs[0])
+        ws = tabs[0]
+        # clicar nos episódios do painel seleciona todos eles
+        ws._select_eps([ws.episodes[0], ws.episodes[2]])
+        self.assertEqual(ws._selected_episodes(), [ws.episodes[0], ws.episodes[2]])
+        # a roda do mouse não muda o idioma nem a sincronia
+        ws.table.clearSelection()
+        ws.table.selectRow(0)
+        before = [(t.language, t.offset) for t in ws.current.tracks]
+        boxes = ws.tracks.findChildren(QComboBox) + ws.tracks.findChildren(QDoubleSpinBox) + [ws.compress]
+        self.assertGreater(len(boxes), 4)
+        mode = ws.compress.currentIndex()
+        for b in boxes:
+            self.app.sendEvent(b, QWheelEvent(QPointF(3, 3), QPointF(3, 3), QPoint(0, -120), QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
+                                              Qt.NoScrollPhase, False))
+        self.assertEqual([(t.language, t.offset) for t in ws.current.tracks], before)
+        self.assertEqual(ws.compress.currentIndex(), mode)
+        # faixas diferentes: oferece só os iguais; e aplicar não marca quem ainda tem algo faltando
+        asked = []
+
+        def answer(box):
+            asked.append([b.text() for b in box.buttons()])
+            return 0
+        with mock.patch.object(QMessageBox, "exec", answer), \
+                mock.patch.object(QMessageBox, "clickedButton", lambda box: next(b for b in box.buttons() if b.text().startswith("Aos 4"))):
+            ws.table.selectRow(1)
+            ws.apply_to_all()
+        self.assertEqual(sorted(asked[0]), ["Aos 4 vídeos", "Cancelar", "Só ao que tem as mesmas faixas"])
+        self.assertEqual([ep.checked for ep in ws.episodes], [True, True, False, False, True])
+        shifts = [next((t.offset for t in ep.tracks if t.kind == "subtitle" and t.language == "por"), None) for ep in ws.episodes]
+        self.assertEqual(shifts[0], 0)                                    # estava certo: não leva o ajuste do 02
+        self.assertAlmostEqual(shifts[4], -4.0, delta=0.15)
+        with mock.patch.object(QMessageBox, "exec", answer), \
+                mock.patch.object(QMessageBox, "clickedButton", lambda box: next(b for b in box.buttons() if b.text() == "Cancelar")):
+            ws.table.selectRow(2)
+            ws.apply_to_all()
+        self.assertEqual(sorted(asked[1]), ["Aplicar assim mesmo", "Cancelar"])
+        # marcado à força, o aviso diz quem está incompleto
+        ws._mark(ws.episodes[2])
+        texts = []
+        with mock.patch.object(self.A, "confirm_replace", lambda _p, title, text: texts.append(text)):
+            ws._ask_replace([ep for ep in ws.episodes if ep.checked], ws.options())
+        self.assertIn("1 vídeo ainda tem algo faltando (S01E03)", texts[0])
+
+    def test_idioma_pelo_nome_da_faixa(self):
+        good = self.root / "Séries/Boa (2020)/Season 01/Boa S01E01.mkv"
+        good.parent.mkdir(parents=True)
+        src = self.root / "x.mkv"
+        src.write_bytes(self.made["S01E01.mkv"])
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-map", "0:0", "-map", "0:1", "-map", "0:2", "-map", "0:3", "-c", "copy",
+                        "-metadata:s:s:1", "language=und", "-metadata:s:s:1", "title=BR Completa", "-disposition:s:1", "0",
+                        "-metadata:s:a:0", "language=und", "-metadata:s:a:0", "title=JP", str(good)], check=True)
+        p, = C.find_videos([good])
+        with mock.patch.object(C, "language_inside", side_effect=AssertionError("não precisa ler o texto")):
+            found = C.check_video(p, C.What(True, True))
+        self.assertEqual([(f.kind, f.reason) for f in found], [("dados", "legenda em português sem idioma marcado, áudio sem idioma")])
+        w = self.window()
+        w.check_files([good])
+        self.wait(lambda: w.checker.scan is None and w.ws.episodes)
+        self.settled(w.ws)
+        self.wait(lambda: w.ws.episodes[0].checked)                                  # nada a perguntar
+        self.process(w.ws)
+        info = probe(good)
+        self.assertEqual((info.audios[0].language, info.subtitles[1].language), ("jpn", "por"))
 
     def test_biblioteca_mostra_por_obra(self):
         from PySide6.QtCore import Qt

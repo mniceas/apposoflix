@@ -44,6 +44,28 @@ class CortesTest(unittest.TestCase):
         new = [t for a, b in self.long if (t := retime(a, b, 0, 1.0, p.segments))]
         self.assertTrue(all(y[0] > x[0] - 0.5 for x, y in zip(new, new[1:])))
 
+    def test_legenda_certa_fora_de_ordem_fica_inteira(self):
+        """ASS com a abertura e as placas gravadas depois das falas: não pode virar uma colcha de trechos."""
+        import random
+        from pathlib import Path
+        from unittest import mock
+        from apposoflix import autosync as Y
+        from apposoflix.plan import Track
+        from apposoflix.probe import MediaInfo
+        rnd = random.Random(5)
+        ref = [(a + rnd.gauss(0, .5), b + rnd.gauss(0, .5)) for a, b in self.ref if rnd.random() < .8]      # como o whisper ouve
+        cues = self.ref[20:] + self.ref[:20]
+        plain = Y.SyncResult(0.05, 1.0, 7.0, "transcrição", 5.5)
+        target, heard = Track("subtitle", stream=1), Track("subtitle", stream=2)
+        info = MediaInfo(Path("/x/a.mkv"), duration=self.ref[-1][1] + 5, streams=[])
+        with mock.patch.object(Y, "track_cues", lambda *_: cues), \
+                mock.patch("apposoflix.transcribe.subtitle_cues", side_effect=RuntimeError("sem texto")):
+            self.assertEqual(Y._with_pieces(info, target, plain, ref, heard, 0.5, "ffmpeg").segments, ())
+            # e a versão estendida de verdade continua sendo cortada
+            long = list(self.long[20:] + self.long[:20])
+            with mock.patch.object(Y, "track_cues", lambda *_: long):
+                self.assertTrue(Y._with_pieces(info, target, plain, self.ref, heard, 0.5, "ffmpeg").segments)
+
     def test_arquivo_sai_sem_as_falas_cortadas(self):
         with tempfile.TemporaryDirectory() as d:
             src, dst = Path(d) / "a.srt", Path(d) / "b.srt"

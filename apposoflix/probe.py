@@ -46,6 +46,7 @@ class MediaInfo:
     format_name: str = ""
     streams: list[Stream] = field(default_factory=list)
     title: str = ""                # título interno do arquivo
+    start: float = 0.0             # em que tempo o arquivo começa (o ffmpeg desconta ao extrair)
 
     def of(self, kind: str) -> list[Stream]:
         return [s for s in self.streams if s.kind == kind]
@@ -93,6 +94,10 @@ def probe(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
     fmt = data.get("format", {})
     info = MediaInfo(path, float(fmt.get("duration") or 0), int(fmt.get("size") or 0), fmt.get("format_name", ""))
     info.title = next((str(v) for k, v in (fmt.get("tags") or {}).items() if k.lower() == "title"), "")
+    try:
+        info.start = float(fmt.get("start_time") or 0)
+    except ValueError:                     # "N/A"
+        pass
     for s in data.get("streams", []):
         tags = {k.lower(): v for k, v in (s.get("tags") or {}).items()}
         disp = s.get("disposition") or {}

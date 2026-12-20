@@ -3,13 +3,13 @@ Baixe os arquivos na página de [releases](https://github.com/mniceas/apposoflix
 ## Flatpak (qualquer distribuição)
 Já inclui ffmpeg, whisper.cpp (transcrição) e Tesseract (leitura de legenda de imagem). O runtime do KDE vem do Flathub.
 ```
-flatpak install --user ApposoFlix-0.6.1.flatpak
+flatpak install --user ApposoFlix-0.6.2.flatpak
 ```
 O Flatpak enxerga a sua pasta pessoal, `/mnt`, `/media` e `/run/media`. Vídeos em outros lugares não aparecem para ele.
 
 ## RPM (Fedora)
 ```
-sudo dnf install ./apposoflix-0.6.1-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
+sudo dnf install ./apposoflix-0.6.2-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
 ```
 O segundo pacote, `apposoflix-whisper`, é opcional: só serve para **gerar legenda pelo áudio**. Sem ele, o resto funciona igual.
 

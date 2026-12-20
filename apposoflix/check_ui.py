@@ -3,9 +3,10 @@
 Não altera nada: cada obra marcada abre numa aba, com o que dá para resolver já resolvido (ver fixes.py)."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QUrl, Signal
+from PySide6.QtCore import QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QMenu, QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem,
@@ -17,12 +18,14 @@ from .check import Found, What, check
 from .library import identify
 from .naming import episode_key
 from .settings_ui import Check
+from .steps import Step
 
 # tipo → como aparece na lista; a ordem é a da gravidade
 SHORT = {"erro": "não abriu", "sincronia": "fora de sincronia", "maquina": "legenda automática com defeito", "outro": "legenda só em outro idioma",
          "sem": "sem legenda", "solta": "legenda solta", "duvida": "sincronia sem certeza", "semidioma": "legenda sem idioma marcado",
          "dados": "dados incompletos", "nomes": "nome ou pasta fora do padrão"}
 MOVIES = "Filmes"
+SEASON = " — temporada "
 
 
 def work_of(video: Path) -> str:
@@ -34,14 +37,16 @@ def work_of(video: Path) -> str:
 class Scan(Check):
     """A verificação em segundo plano. Herda de Check para o fechamento do app saber que ela existe."""
     step = Signal(object, int, int)
+    heard = Signal(object, int, int)          # segunda parte: a sincronia que depende do áudio
 
     def __init__(self, places: list[Path], what: What, roots: list[Path]):
-        super().__init__(lambda: check(places, what, self.step.emit, lambda: self.stop, roots))
+        super().__init__(lambda: check(places, what, self.step.emit, lambda: self.stop, roots, self.heard.emit))
         self.stop = False
 
 
 class CheckWindow(QDialog):
     fix = Signal(str, list)                   # obra, [[Found] de cada vídeo]
+    opened = Signal()                         # já foram todas
     settings_wanted = Signal(str)
 
     def __init__(self, parent, settings: QSettings):
@@ -51,6 +56,12 @@ class CheckWindow(QDialog):
         self.setWindowFlag(Qt.Window)
         self.scan: Scan | None = None
         self.results: dict[Path, list[Found]] = {}
+        self.step: Step | None = None         # a parte em andamento, para dizer quanto falta
+        self.total = 0                        # vídeos da primeira parte
+        self.listening = self.unheard = 0     # vídeos da segunda parte; destes, os que ainda faltam
+        self.skip = self.changed = False      # pulou a segunda parte; a lista está atrasada
+        self.clock = QTimer(self, interval=1000)
+        self.clock.timeout.connect(self._tick)
         self.straight = False                 # pasta ou arquivo: uma obra só com problema já abre na aba
         lay = QVBoxLayout(self)
         self.head = QLabel()
@@ -79,7 +90,7 @@ class CheckWindow(QDialog):
             row.addWidget(add)
         row.addStretch(1)
         box.addLayout(row)
-        self.deep = QCheckBox("Verificação completa: confere também a sincronia e o texto das legendas (demora, lê os vídeos inteiros)")
+        self.deep = QCheckBox("Verificação completa: confere também a sincronia e o texto das legendas (pode demorar: onde só há uma legenda, ouve o vídeo inteiro)")
         self.names = QCheckBox("Nomes, pastas e dados do arquivo")
         self.names.setChecked(True)
         self.names.setToolTip("O padrão é “Série (2023)/Season 01/Série S01E01.mkv” e “Filme (2011)/Filme (2011).mkv”, com o idioma\n"
@@ -92,14 +103,18 @@ class CheckWindow(QDialog):
         self.go = QPushButton(QIcon.fromTheme("edit-find"), "Verificar")
         self.go.clicked.connect(self._again)
         self.halt = QPushButton(QIcon.fromTheme("process-stop"), "Parar")
-        self.halt.clicked.connect(self.stop)
+        self.halt.clicked.connect(self._halt)
         self.bar = QProgressBar()
         self.bar.setFormat("%v de %m vídeos")
+        self.now = QLabel()
+        self.now.setWordWrap(True)
+        self.now.hide()
         self.note = QLabel()
         self.note.setWordWrap(True)
         for w, stretch in ((self.go, 0), (self.halt, 0), (self.bar, 1), (self.note, 1)):
             row.addWidget(w, stretch)
         lay.addLayout(row)
+        lay.addWidget(self.now)
 
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Série ou filme", "O que foi encontrado"])
@@ -113,7 +128,7 @@ class CheckWindow(QDialog):
         self.tree.customContextMenuRequested.connect(self._menu)
         lay.addWidget(self.tree, 1)
         row = QHBoxLayout()
-        tip = QLabel("Cada série abre numa aba, com o que dá para resolver já resolvido. Nada muda nos arquivos antes de você "
+        tip = QLabel("Cada série ou temporada abre numa aba, com o que dá para resolver já resolvido. Nada muda nos arquivos antes de você "
                      "clicar em Processar.")
         tip.setWordWrap(True)
         tip.setStyleSheet("color: palette(placeholder-text);")
@@ -165,12 +180,19 @@ class CheckWindow(QDialog):
         self.results.clear()
         self.tree.clear()
         self.bar.setRange(0, 0)
-        for w, on in ((self.go, False), (self.halt, True), (self.bar, True), (self.note, False)):
+        for w, on in ((self.go, False), (self.halt, True), (self.bar, True), (self.note, False), (self.now, True)):
             w.setVisible(on)
         self.halt.setEnabled(True)
+        self.halt.setText("Parar")
+        self.listening = self.unheard = 0
+        self.skip = self.changed = False
+        self.step = Step("Olhando faixas, legendas e nomes" if what.names else "Olhando faixas e legendas")
+        self.clock.start()
+        self._tick()
         roots = [s.folder for s in config.libraries(self.settings)] or [p for p in places if p.is_dir()]
         self.scan = Scan(places, what, roots)
         self.scan.step.connect(self._found)
+        self.scan.heard.connect(self._heard)
         self.scan.result.connect(self._finished)
         self._refresh()
         self.scan.start()
@@ -180,23 +202,68 @@ class CheckWindow(QDialog):
             self.scan.stop = True
             self.halt.setEnabled(False)
 
+    def _halt(self):
+        """O botão: na primeira parte, para; na segunda, pula o que falta e segue com o que já foi visto."""
+        self.skip = self.listening > 0
+        self.stop()
+        if self.skip:                         # não espera os vídeos que ainda estão sendo lidos
+            self._finished(self.total)
+
     # ---------------------------------------------------------------- resultado
 
     def _found(self, found: list[Found], n: int, total: int):
         self.bar.setRange(0, total)
         self.bar.setValue(n)
-        self.results[found[0].video] = found
+        if found:
+            self.results[found[0].video] = found
+            self.changed = True
+        if self.step is not None:
+            self.step.advance(n / total)
+        if not self.listening:
+            self.total = total
+
+    def _heard(self, found: list[Found], n: int, total: int):
+        if self.sender() not in (None, self.scan):          # resposta atrasada de uma verificação que foi pulada
+            return
+        if not self.listening:
+            self.listening = total
+            self.halt.setText("Pular esta parte")
+            self.halt.setToolTip("Segue com o que já foi encontrado. A sincronia dos vídeos que faltam fica sem conferir.")
+            self.step = Step("Conferindo a sincronia das legendas pelo áudio (lê cada vídeo inteiro)")
+        self.unheard = total - n
+        self._found(found, n, total)
+        if not n:
+            self._tick()
+
+    def _tick(self):
+        """A cada segundo: quanto falta e a lista com o que já apareceu."""
+        if self.step is not None:
+            self.now.setText(self.step.text())
+        if self.changed:
+            self.changed = False
+            self._fill(self.works())
 
     def works(self) -> dict[str, list[list[Found]]]:
-        """Obra → vídeos com problema, em ordem."""
+        """Obra (ou temporada, se houver mais de uma) → vídeos com problema, em ordem."""
         out: dict[str, list[list[Found]]] = {}
+        seasons: dict[str, set] = {}
+        for video in self.results:
+            key = episode_key(video)
+            seasons.setdefault(work_of(video), set()).add(key.season if key else None)
         for video in sorted(self.results):
             if self.results[video][0].kind != "ok":
-                out.setdefault(work_of(video), []).append(self.results[video])
-        return dict(sorted(out.items(), key=lambda x: (x[0] == MOVIES, x[0].lower())))
+                name, key = work_of(video), episode_key(video)
+                if key and key.season is not None and len(seasons[name]) > 1:      # cada temporada costuma ter as faixas de um jeito
+                    name += f"{SEASON}{key.season}"
+                out.setdefault(name, []).append(self.results[video])
+        return dict(sorted(out.items(), key=lambda x: (x[0] == MOVIES, [int(n) if n.isdigit() else n for n in re.split(r"([0-9]+)", x[0].lower())])))
 
     def _finished(self, out):
-        stopped, self.scan = self.scan.stop, None
+        if self.sender() not in (None, self.halt, self.scan):
+            return
+        stopped, self.scan = self.scan.stop and not self.skip, None
+        self.clock.stop()
+        self.step, self.changed = None, False
         if isinstance(out, Exception):
             self._idle(f"Não deu para terminar: {out}")
             return
@@ -207,17 +274,22 @@ class CheckWindow(QDialog):
             self._idle("Nenhum vídeo encontrado.")
         elif not bad:
             self._idle((f"Parado em {len(self.results)} de {out} vídeos, sem nada" if stopped else
-                        f"Tudo certo: {out} vídeo{'s' if out > 1 else ''}, nada") + " a corrigir.")
+                        f"Tudo certo: {out} vídeo{'s' if out > 1 else ''}, nada") + " a corrigir." + self._not_heard())
         else:
             self._idle((f"Parado em {len(self.results)} de {out}. " if stopped else "")
-                       + f"{bad} de {len(self.results)} vídeo{'s têm' if bad > 1 else ' tem'} algo a corrigir. Marque o que quer corrigir.")
+                       + f"{bad} de {len(self.results)} vídeo{'s têm' if bad > 1 else ' tem'} algo a corrigir. Marque o que quer corrigir."
+                       + self._not_heard())
             fixable = {w: v for w, v in works.items() if any(f[0].kind != "erro" for f in v)}
-            if self.straight and len(works) == 1 and fixable and not stopped:
+            if self.straight and len({w.split(SEASON)[0] for w in works}) == 1 and fixable and not stopped:
                 self._open(fixable)
                 self.hide()
 
+    def _not_heard(self) -> str:
+        n = self.unheard
+        return f" Sincronia não conferida em {n} vídeo{'s' if n > 1 else ''}." if n else ""
+
     def _idle(self, text: str):
-        for w, on in ((self.go, True), (self.halt, False), (self.bar, False), (self.note, True)):
+        for w, on in ((self.go, True), (self.halt, False), (self.bar, False), (self.note, True), (self.now, False)):
             w.setVisible(on)
         self.go.setText("Verificar de novo" if self.results else "Verificar")
         self.note.setText(text)
@@ -225,6 +297,10 @@ class CheckWindow(QDialog):
 
     def _fill(self, works):
         blocked = self.tree.blockSignals(True)
+        groups = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        was_open = {g.data(0, Qt.UserRole + 1): g.isExpanded() for g in groups}          # a lista se refaz enquanto a pessoa mexe
+        chosen = {f[0].video for videos in self.checked().values() for f in videos}
+        scroll = self.tree.verticalScrollBar().value()
         self.tree.clear()
         for title, videos in works.items():
             kinds: dict[str, int] = {}
@@ -246,13 +322,15 @@ class CheckWindow(QDialog):
                 it.setToolTip(0, str(v))
                 it.setToolTip(1, "\n".join(f"{SHORT[f.kind]}: {f.reason}" for f in found))
                 if found[0].kind != "erro":
-                    it.setCheckState(0, Qt.Unchecked)
-            g.setExpanded(len(works) <= 2)
+                    it.setCheckState(0, Qt.Checked if v in chosen else Qt.Unchecked)
+            g.setExpanded(was_open.get(title, len(works) <= 2))
         right = [v for v, f in self.results.items() if f[0].kind == "ok"]
         if right:
             g = QTreeWidgetItem(self.tree, [f"Tudo certo ({len(right)})", ""])
             for v in sorted(right):
                 QTreeWidgetItem(g, [v.name, self.results[v][0].reason]).setData(0, Qt.UserRole, v)
+            g.setExpanded(was_open.get(None, False))
+        self.tree.verticalScrollBar().setValue(scroll)
         self.tree.blockSignals(blocked)
 
     def checked(self) -> dict[str, list[list[Found]]]:
@@ -281,6 +359,7 @@ class CheckWindow(QDialog):
     def _open(self, works: dict[str, list[list[Found]]]):
         for title, videos in works.items():
             self.fix.emit(title, [f for f in videos if f[0].kind != "erro"])
+        self.opened.emit()
 
     def _menu(self, pos):
         item = self.tree.itemAt(pos)

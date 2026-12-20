@@ -66,6 +66,62 @@ class TarefasTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def _menu(self, row, choose):
+        """Botão direito na faixa: devolve o que o menu mostra e clica em `choose`."""
+        from PySide6.QtCore import QPoint
+        seen = []
+
+        class Menu(self.A.QMenu):
+            def exec(self, *_):
+                seen.extend(a.text() for a in self.actions() if a.text())
+                next(a for a in self.actions() if a.text() == choose).trigger()
+        with mock.patch.object(self.A, "QMenu", Menu):
+            self.ws._track_menu(QPoint(5, self.ws.tracks.rowViewportPosition(row) + 5))
+        return seen
+
+    def test_botao_direito_remove_a_faixa(self):
+        from apposoflix.plan import Track
+        ws = self.ws
+        for ep in ws.episodes:
+            ep.tracks[1:] = [Track("audio", stream=1, language="jpn", orig_title="JP", origin=("audio", "jpn", False, False, 0)),
+                             Track("subtitle", stream=2, language="pt-br", orig_title="BR",
+                                   origin=("subtitle", "pt-br", False, False, 0))]
+            ep.tracks[0].origin = ("audio", "eng", False, False, 0)
+        ws.episodes[2].tracks[0].keep = False           # neste, o japonês é o único áudio
+        ws._show_tracks()
+        self._menu(2, "Remover esta legenda")
+        first = ws.episodes[0].tracks
+        self.assertEqual([t.keep for t in first], [True, True, False])
+        self.assertTrue(ws.episodes[0].checked)
+        self.assertIn("Manter esta legenda", self._menu(2, "Manter esta legenda"))
+        self.assertTrue(first[2].keep)
+        self._menu(1, "Remover este áudio de todos os vídeos da aba")
+        self.assertEqual([ep.tracks[1].keep for ep in ws.episodes], [False, False, True])
+        self.assertIn("único áudio", ws.hint.text())
+        self._menu(2, "Remover esta legenda de todos os vídeos da aba")
+        self.assertEqual([ep.tracks[2].keep for ep in ws.episodes], [False] * 3)
+
+    def test_saida_organizada(self):
+        ws = self.ws
+        ws.resize(1300, 900)
+        ws.show()
+        self.addCleanup(ws.hide)
+        self.assertFalse(ws.output_box.isAncestorOf(ws.replace) or ws.output_box.isAncestorOf(ws.trash_subs))
+        self.assertTrue(ws.replace.isVisible() and ws.trash_subs.isVisible())
+        ws.compress.setCurrentIndex(0)
+        self.assertTrue(ws.encoder.isHidden())                  # "Comprimir com" só aparece para quem comprime
+        ws.compress.setCurrentIndex(1)
+        self.assertFalse(ws.encoder.isHidden())
+        ws.tree.show_names(["Série muito comprida " * 8, "Season 01", "Série S01E01.mkv"])
+        self.assertEqual(len(ws.tree.text().splitlines()), 3)
+        self.assertIn("…", ws.tree.text().splitlines()[0])
+
+    def test_botao_direito_remove_legenda_de_arquivo(self):
+        ws = self.ws
+        ws._show_tracks()
+        self._menu(1, "Remover esta legenda")
+        self.assertEqual([len(ep.tracks) for ep in ws.episodes], [1, 2, 2])
+
     def _finish(self):
         self.ws.stop_ai()
         self.ws.shutdown()

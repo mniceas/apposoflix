@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import mkvindex
 from .cognates import EN_PT
 from .memo import Memo
 from .plan import TEXT_SUB_CODECS, Track
@@ -84,7 +85,8 @@ def _read_track_cues(info: MediaInfo, track: Track, ffmpeg: str) -> list[tuple[f
         raise SyncError("legenda de imagem não dá para ler como texto")
     with tempfile.TemporaryDirectory(prefix="apposoflix-sync-") as d:
         dst = Path(d) / f"faixa{TEXT_SUB_CODECS[track.codec]}"
-        r = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", str(info.path), "-map", f"0:{track.stream}",
+        src, stream = mkvindex.source(info, track.stream, d)
+        r = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", str(src), "-map", f"0:{stream}",
                             str(dst)], capture_output=True, text=True, timeout=600)
         if r.returncode != 0:
             raise SyncError(r.stderr.strip()[-200:] or "não deu para ler a legenda do vídeo")
@@ -173,6 +175,9 @@ def find_offset(ref: np.ndarray, cues: list[tuple[float, float]], max_shift: flo
     return round(offset, 2), scale, (score / 0.95 if scale != 1.0 else score)
 
 
+FEW = 0.4            # referência com menos falas que esta parte da legenda: é de placas, ou está incompleta
+
+
 def pick_reference(tracks: list[Track], target: Track) -> Track | None:
     """Melhor referência: legenda de texto do vídeo (completa, não forçada), senão um áudio.
 
@@ -195,10 +200,14 @@ def pick_reference(tracks: list[Track], target: Track) -> Track | None:
 
 def sync(info: MediaInfo, tracks: list[Track], target: Track, reference: Track | None = None,
          ffmpeg: str = "ffmpeg") -> SyncResult:
-    reference = reference or pick_reference(tracks, target)
+    cues = track_cues(info, target, ffmpeg)
+    if reference is None:
+        left = list(tracks)
+        while (reference := pick_reference(left, target)) is not None and reference.kind == "subtitle" \
+                and len(track_cues(info, reference, ffmpeg)) < len(cues) * FEW:
+            left = [t for t in left if t is not reference]       # só placas, mesmo sem a marca de forçada: não serve de régua
     if reference is None:
         raise SyncError("o vídeo não tem áudio nem outra legenda para comparar")
-    cues = track_cues(info, target, ffmpeg)
     length = int(max(info.duration, max(b for _, b in cues) if cues else 0) * RATE) + 1
     ref_cues = None
     if reference.kind == "subtitle":
@@ -224,11 +233,24 @@ def longer_than_video(info: MediaInfo, target: Track, ffmpeg: str = "ffmpeg") ->
     return bool(info.duration and cues and cues[-1][0] > info.duration * 1.06 + 20)
 
 
+MOVED = 0.1          # parte das falas que os trechos precisam mudar de lugar para valer mais que o ajuste único, já seguro
+
+
+def _moved(p: Pieces, cues, plain: SyncResult) -> float:
+    """Que parte das falas sairia, ou ficaria a mais de 1 s de onde o ajuste único põe."""
+    far = 0
+    for a, b in cues:
+        t = retime(a, b, 0.0, p.scale, p.segments)
+        far += t is None or abs(t[0] - (a * plain.scale + plain.offset)) > 1
+    return far / max(len(cues), 1)
+
+
 def _with_pieces(info, target, plain: SyncResult, ref_cues, reference: Track, width: float, ffmpeg) -> SyncResult:
     """Troca o deslocamento único pela sincronia por trechos quando ela encaixa claramente melhor."""
     from .transcribe import TranscribeError, subtitle_cues
     from .translate import strip_for_translation
-    cues = track_cues(info, target, ffmpeg)
+    cues = sorted(track_cues(info, target, ffmpeg))     # um ASS pode trazer a abertura e as placas fora de ordem no arquivo
+    ref_cues = sorted(ref_cues)
 
     def fit(segments, scale, offset) -> float:
         starts = np.sort(np.array([a for a, _ in ref_cues]))
@@ -252,6 +274,8 @@ def _with_pieces(info, target, plain: SyncResult, ref_cues, reference: Track, wi
         # legenda SDH: "(multidão aplaude)" não é fala e só atrapalha
         got = [(c.start, c.end, said) for c in got if (said := strip_for_translation(c.text))]
         if len(mine) == len(cues) and len(got) >= 10:
+            mine, got = sorted(mine, key=lambda c: (c.start, c.end)), sorted(got, key=lambda g: g[:2])
+            cues = [(c.start, c.end) for c in mine]
             ref_cues, ref_text = [(a, b) for a, b, _ in got], [t for _, _, t in got]
             text = [c.text for c in mine]
     except (TranscribeError, RuntimeError, ValueError, OSError):
@@ -263,6 +287,8 @@ def _with_pieces(info, target, plain: SyncResult, ref_cues, reference: Track, wi
     need = PIECES_THRESHOLD
     if len(p.segments) < 2 or p.dropped >= p.total * 0.5 or p.score < need or p.score < base + 0.1:
         return plain
+    if plain.reliable and _moved(p, cues, plain) < MOVED:
+        return plain                         # um ajuste só já serve para quase tudo: os trechos seriam só ruído
     return SyncResult(0.0, p.scale, p.score, plain.reference, need, p.segments, p.dropped, p.total)
 
 

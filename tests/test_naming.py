@@ -64,5 +64,12 @@ class SubTagsTest(unittest.TestCase):
         self.check("The.Pt.Show.S01E05.en.srt", "eng")
 
 
+class RangesTest(unittest.TestCase):
+    def test_episodios_seguidos(self):
+        from apposoflix.naming import EpisodeKey as K, ranges
+        self.assertEqual(ranges([K(4, n) for n in (2, 3, 4, 6, 7)] + [K(5, 1), K(None, 9)]), "E09, S04E02–E04, S04E06, S04E07, S05E01")
+        self.assertEqual(ranges([K(1, n) for n in range(1, 30, 2)], 2), "S01E01, S01E03…")
+
+
 if __name__ == "__main__":
     unittest.main()

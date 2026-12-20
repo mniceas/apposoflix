@@ -11,6 +11,8 @@ Clique num vídeo para ver as faixas dele: áudios e legendas, de dentro do víd
 
 As setas mudam a ordem, e o botão no fim da linha toca 20 s do áudio ou mostra as primeiras falas da legenda.
 
+O botão direito numa faixa também a remove, só deste vídeo ou de todos os vídeos da aba. O arquivo original não muda até você processar.
+
 ## Aplicar a todos
 Arrume um episódio e clique em **Aplicar a todos os vídeos**. As faixas casam pelo idioma e pelas marcações, não só pela posição, então funciona quando os episódios têm faixas diferentes. Com vários vídeos selecionados (Ctrl ou Shift), vale só para eles.
 

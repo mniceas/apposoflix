@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from . import mkvindex
 from .library import guess_year, show_year
 from .logbook import hide_files, problem
 from .match import Pair, pair, scan
@@ -76,7 +77,7 @@ def unmask_full(info, tracks: list[Track]) -> bool:
     for t in tracks:
         if t.kind != "subtitle" or not t.forced or not info.duration:
             continue
-        n = counts.get(t.stream, 0)
+        n = counts.get(t.stream, 0) or mkvindex.lines(info, t.stream)
         if not n and not t.image and is_main(t.language):       # o arquivo não diz: conta lendo
             from .autosync import SyncError, track_cues
             try:
@@ -95,8 +96,9 @@ def language_inside(info: MediaInfo, t: Track) -> str | None:
         return None
     with tempfile.TemporaryDirectory(prefix="apposoflix-conf-") as d:
         out = Path(d) / "a.srt"
+        src, stream = mkvindex.source(info, t.stream, d)
         try:
-            subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-t", "900", "-i", str(info.path), "-map", f"0:{t.stream}",
+            subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-t", "900", "-i", str(src), "-map", f"0:{stream}",
                             str(out)], capture_output=True, timeout=300, check=True)
             return guess_language(out)
         except (OSError, subprocess.SubprocessError) as e:
@@ -169,10 +171,10 @@ def name_problems(video: Path, series: bool, roots: list[Path]) -> list[str]:
     return out
 
 
-def data_problems(info: MediaInfo, tracks: list[Track]) -> list[str]:
-    audios = [t for t in tracks if t.kind == "audio"]
+def data_problems(info: MediaInfo) -> list[str]:
+    """Pelo que está escrito no arquivo: um idioma que só o nome da faixa diz também precisa ser marcado."""
     out = []
-    if any(t.language == "und" for t in audios):
+    if any(language_key(s.language) == "und" for s in info.audios):
         out.append("áudio sem idioma")
     if _JUNK_TITLE.search(info.title):
         out.append("título interno de download")
@@ -181,15 +183,22 @@ def data_problems(info: MediaInfo, tracks: list[Track]) -> list[str]:
 
 def check_video(p: Pair, what: What = What(), roots: list[Path] = ()) -> list[Found]:
     """Tudo o que foi achado num vídeo (um item por problema; sem nenhum, um "ok")."""
+    found, listen = look(p, what, roots)
+    return listen() if listen else found
+
+
+def look(p: Pair, what: What = What(), roots: list[Path] = ()) -> tuple[list[Found], Callable[[], list[Found]] | None]:
+    """A parte rápida: (achados, o que falta). O que falta é a sincronia quando ela depende do áudio, que obriga a ler o vídeo
+    inteiro: uma função que confere e devolve todos os achados, já com ela."""
     subs = [s.path for s in p.subtitles]
     try:
         info = probe(p.video)
     except (ProbeError, subprocess.SubprocessError, ValueError) as e:
-        return [Found(p.video, "erro", str(e), subs)]
+        return [Found(p.video, "erro", str(e), subs)], None
     tracks = tracks_from(info, [(s.path, s.tags) for s in p.subtitles])
     masked = unmask_full(info, tracks)
     changes: dict[int, dict] = {}
-    data = data_problems(info, tracks) if what.names else []
+    data = data_problems(info) if what.names else []
     if not any(t.kind == "subtitle" and not t.forced and is_main(t.language) for t in tracks):
         for t in tracks:                                    # uma sem idioma pode ser a que procuramos: vê pelo texto
             if t.kind == "subtitle" and not t.external and t.language == "und":
@@ -199,10 +208,17 @@ def check_video(p: Pair, what: What = What(), roots: list[Path] = ()) -> list[Fo
                     changes[t.stream] = {"language": t.language}
                     if is_main(t.language):
                         data.insert(0, f"legenda em {in_text(PREFERRED[0])} sem idioma marcado")
+    raw = {s.index: language_key(s.language) for s in info.subtitles}
+    for t in tracks:                                        # idioma que só o nome da faixa diz ("BR Completa")
+        if t.kind == "subtitle" and not t.external and raw.get(t.stream) == "und" and t.language != "und" and t.stream not in changes:
+            changes[t.stream] = {"language": t.language}
+            note = f"legenda em {in_text(t.language)} sem idioma marcado"
+            if what.names and note not in data:
+                data.insert(0, note)
     masked = unmask_full(info, tracks) or masked            # as que ganharam idioma agora
     kind, reason = classify(tracks)
-    out = []
-    main = best_main(tracks)
+    out: list[Found] = []
+    main, listen = best_main(tracks), None
     if what.deep and main is not None and not main.image and kind in ("ok", "solta"):
         from .transcribe import subtitle_cues
         try:
@@ -215,11 +231,18 @@ def check_video(p: Pair, what: What = What(), roots: list[Path] = ()) -> list[Fo
             if main.external:
                 kind = "ok"                                 # solta e com defeito: não é para juntar, é para trocar
         else:
-            state, why = timing(info, tracks, main)
-            if state == "fora":
-                out.append(Found(p.video, "sincronia", why, subs, main, changes))
-            elif state == "duvida":
-                out.append(Found(p.video, "duvida", why, subs, changes=changes))
+            def in_time() -> list[Found]:
+                state, why = timing(info, tracks, main)
+                if state == "fora":
+                    return [Found(p.video, "sincronia", why, subs, main, changes)]
+                return [Found(p.video, "duvida", why, subs, changes=changes)] if state == "duvida" else []
+            from .autosync import pick_reference
+            reference = pick_reference(tracks, main)
+            if reference is not None and reference.kind == "subtitle" and not reference.image:
+                out += in_time()                            # compara com outra legenda do vídeo: instantâneo
+            else:
+                def listen():
+                    return in_time() + [f for f in out if f.kind != "ok"] or out
     if kind != "ok":
         out.append(Found(p.video, kind, reason, subs, changes=changes))
     if data:
@@ -232,7 +255,7 @@ def check_video(p: Pair, what: What = What(), roots: list[Path] = ()) -> list[Fo
         if masked:
             reason += " (completa, mas marcada como forçada)"
         out.append(Found(p.video, "ok", reason, subs))
-    return out
+    return out, listen
 
 
 def find_videos(places: list[Path]) -> list[Pair]:
@@ -249,16 +272,29 @@ def find_videos(places: list[Path]) -> list[Pair]:
 
 
 def check(places: list[Path], what: What, step: Callable[[list[Found], int, int], None],
-          should_stop: Callable[[], bool] = lambda: False, roots: list[Path] = ()) -> int:
-    """Confere os vídeos dos lugares escolhidos. step(achados do vídeo, quantos já foram, total) a cada um. Devolve o total."""
+          should_stop: Callable[[], bool] = lambda: False, roots: list[Path] = (),
+          heard: Callable[[list[Found], int, int], None] | None = None) -> int:
+    """Confere os vídeos dos lugares escolhidos. Devolve o total.
+    step(achados do vídeo, quantos já foram, total) a cada um. Depois vêm os que dependem do áudio (demorados), de novo
+    com todos os achados do vídeo, em heard(achados, quantos, total), que começa com heard([], 0, total)."""
     pairs = find_videos(places)
-    done = 0
+    heard = heard or step
+    waiting = []
     with ThreadPoolExecutor(AT_ONCE) as pool:
-        jobs = [pool.submit(lambda p=p: None if should_stop() else check_video(p, what, roots)) for p in pairs]
-        for job in as_completed(jobs):
-            found = job.result()
-            if found is None or should_stop():
-                continue
-            done += 1
-            step(found, done, len(pairs))
+        def each(jobs, tell, total):
+            done = 0
+            for job in as_completed(jobs):
+                got = job.result()
+                if got is None or should_stop():
+                    continue
+                done += 1
+                found, listen = got
+                if listen:
+                    waiting.append(listen)
+                tell(found, done, total)
+        each([pool.submit(lambda p=p: None if should_stop() else look(p, what, roots)) for p in pairs], step, len(pairs))
+        late, waiting = waiting, []
+        if late and not should_stop():
+            heard([], 0, len(late))
+            each([pool.submit(lambda f=f: None if should_stop() else (f(), None)) for f in late], heard, len(late))
     return len(pairs)

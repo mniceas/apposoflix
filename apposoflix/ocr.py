@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import mkvindex
 from .memo import Memo
 from .plan import Track
 from .probe import MediaInfo
@@ -252,6 +253,9 @@ def _read_pictures(info: MediaInfo, track: Track, ffmpeg: str) -> list[Picture]:
     if track.external:
         return read_sup(track.path.read_bytes())
     with tempfile.TemporaryDirectory(prefix="apposoflix-pgs-") as d:
+        small = mkvindex.extract(info, track.stream, d)
+        if small:
+            return read_sup(small.read_bytes())
         dst = Path(d) / "faixa.sup"
         r = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", str(info.path), "-map", f"0:{track.stream}",
                             "-c", "copy", "-f", "sup", str(dst)], capture_output=True, text=True, timeout=900)

@@ -252,6 +252,9 @@ def subtitle_cues(info: MediaInfo, track: Track, progress=None, should_stop=lamb
         src, stream = info.path, track.stream
     with tempfile.TemporaryDirectory(prefix="apposoflix-leg-") as d:
         dst = Path(d) / "faixa.srt"
+        if not track.external:
+            from .mkvindex import source
+            src, stream = source(info, stream, d)
         r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(src), "-map", f"0:{stream}", str(dst)],
                            capture_output=True, text=True, timeout=600)
         if r.returncode != 0:

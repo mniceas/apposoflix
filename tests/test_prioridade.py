@@ -71,6 +71,58 @@ class Base(unittest.TestCase):
         return p
 
 
+class CompararTest(Base):
+    """“Comparar com a transcrição”: sempre transcreve, e a resposta de cada vídeo aparece no painel."""
+
+    def open(self, answers):
+        from apposoflix.check import Found
+        ws = self.workspace()
+        for ep in ws.episodes:
+            ep.tracks.append(Track("subtitle", path=self.sub(), language="pt-br"))
+            ws.findings[ep.pair.video] = [Found(ep.pair.video, "duvida", "o áudio não deu certeza")]
+        got = iter(answers)
+        self.patch(autosync, "sync", side_effect=AssertionError("não era para tentar pelo áudio"))
+        self.patch(autosync, "sync_with_transcript", lambda *_: next(got))
+        self.patch(self.A.SyncWorker, "AT_ONCE", 1)
+        for name, fake in (("find_whisper", lambda: Path("w")), ("find_model", lambda: Path("m")),
+                           ("transcribe", lambda info, audio, path, *_: (path.parent.mkdir(parents=True, exist_ok=True),
+                                                                         path.write_text(SRT)))):
+            p = mock.patch(f"apposoflix.transcribe.{name}", fake)
+            p.start()
+            self.addCleanup(p.stop)
+        self.patch(self.A, "subtitles_dir", lambda *_: self.tmp / "geradas")
+        return ws
+
+    def test_resposta_de_cada_video(self):
+        ws = self.open([SyncResult(0.2, 1.0, 4.5, "transcrição", 5.5), SyncResult(80.0, 1.0, 3.0, "transcrição", 5.5)])
+        first, second = ws.episodes[:2]
+        ws._fix_action("comparar", [first, second])
+        self.wait(lambda: not ws.busy())
+        self.assertEqual((first.tracks[-1].offset, ws.fix_state(first)[1]), (0.0, []))        # já estava no lugar
+        kind, text = ws.fix_state(second)[1][0]
+        self.assertEqual(kind, "incerta")
+        self.assertIn("+80,00 s, sem certeza", text)
+        self.assertIn("+80,00 s", ws._info_cell(second)[0])
+        self.assertFalse(second.tracks[-1].retimed)
+        self.assertIn("1 já no tempo certo, 1 incerta", ws.hint.text())
+        ws._fix_action("confirmar", [second])
+        self.assertEqual(ws.fix_state(second)[1], [])
+        self.assertTrue(second.checked)
+
+
+class ReferenciaTest(unittest.TestCase):
+    def test_legenda_de_placas_sem_a_marca_nao_serve_de_regua(self):
+        from apposoflix.probe import MediaInfo
+        audio, signs, full = (Track("audio", stream=1, language="jpn"), Track("subtitle", stream=2, language="pt-br", codec="ass"),
+                              Track("subtitle", stream=3, language="pt-br", codec="ass"))
+        cues = {2: [(i * 90.0, i * 90.0 + 2) for i in range(6)], 3: [(i * 3.0, i * 3.0 + 2) for i in range(200)]}
+        import numpy as np
+        with mock.patch.object(autosync, "track_cues", lambda _i, t, *_: cues[t.stream]), \
+                mock.patch.object(autosync, "speech_signal", lambda *_: np.zeros(60000)):
+            r = autosync.sync(MediaInfo(Path("/x/a.mkv"), duration=600.0, streams=[]), [audio, signs, full], full)
+        self.assertTrue(r.reference.startswith("áudio"))
+
+
 class SincroniaSozinhaTest(Base):
     def sync_with(self, result):
         def fake(info, tracks, t):
