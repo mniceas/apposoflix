@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
-import functools
 import os
 import re
 import struct
@@ -44,15 +43,32 @@ def is_pgs(track: Track) -> bool:
 
 # ---------------------------------------------------------------- Tesseract
 
-@functools.cache
+_OPENING = threading.Lock()
+_OPENED: list = []
+
+
 def _library():
-    """A biblioteca, com um núcleo por leitor: são vários leitores ao mesmo tempo (ver ocr_track)."""
+    """A biblioteca, com um núcleo por leitor: são vários leitores ao mesmo tempo (ver ocr_track).
+    Aberta uma vez, com trava: duas threads abrindo juntas mexiam na mesma variável de ambiente e a segunda caía
+    (KeyError)."""
+    with _OPENING:
+        if not _OPENED:
+            _OPENED.append(_open_with_one_core())
+        return _OPENED[0]
+
+
+def _forget_library():
+    with _OPENING:
+        _OPENED.clear()
+
+
+def _open_with_one_core():
     before = os.environ.get("OMP_THREAD_LIMIT")
     os.environ["OMP_THREAD_LIMIT"] = "1"            # só vale na hora de abrir a biblioteca
     try:
         return _open_library()
     finally:
-        os.environ.pop("OMP_THREAD_LIMIT")
+        os.environ.pop("OMP_THREAD_LIMIT", None)
         if before is not None:
             os.environ["OMP_THREAD_LIMIT"] = before
 

@@ -76,6 +76,8 @@ class AcharTest(Base):
         libs = [Shelf(self.root / "Filmes", "filme"), Shelf(self.root / "Animes", "filme_anime"), Shelf(self.root / "Séries", "serie")]
         anime = Work("filme", 1, "Nuvens", countries=["JP"], animation=True)
         other = Work("filme", 2, "Ventos", countries=["US"], animation=True)
+        chinese = Work("filme", 3, "Lanterna", countries=["CN"], animation=True)
+        self.assertEqual(shelves.route(libs, Identity("filme", "Lanterna"), chinese), self.root / "Filmes", "filme animado chinês: Filmes")
         self.assertEqual(shelves.route(libs, Identity("filme", "Nuvens"), anime), self.root / "Animes")
         self.assertEqual(shelves.route(libs, Identity("filme", "Ventos"), other), self.root / "Filmes")
         self.assertTrue(shelves.fits("filme_anime", Identity("filme", "x")))
@@ -96,6 +98,8 @@ class EscolherTest(Base):
         self.assertEqual(self.go("Nova", countries=["US"]), "Coisas")           # a primeira de séries, na ordem da lista
         self.assertEqual(self.go("Frieren", countries=["JP"], animation=True), "Animes")
         self.assertEqual(self.go("Arcane", countries=["FR"], animation=True), "Coisas")
+        self.assertEqual(self.go("Baleia do Vale", countries=["CN"], animation=True), "Animes", "desenho chinês também é anime")
+        self.assertEqual(self.go("Rio Sul", countries=["KR"], animation=True), "Animes")
         self.assertEqual(self.go("Goblin", countries=["KR"]), "Doramas")
         self.assertEqual(self.go("Nuvens", "filme", countries=["JP"], animation=True), "Filmes")
         self.assertEqual(self.go("Sem TMDB", "filme"), "Filmes")
@@ -104,6 +108,14 @@ class EscolherTest(Base):
         self.assertEqual(self.go("Kazemori"), "Animes")                          # mesmo sem TMDB
         self.assertEqual(self.go("Mirante"), "Séries")
         self.assertEqual(self.go("Título em Português", countries=["US"], original_title="Mirante"), "Séries")
+
+    def test_titulo_com_dois_pontos_e_pasta_com_codigo(self):
+        """O TMDB diz "Obra: Subtítulo", a pasta tem "Obra - Subtítulo (2025) [tmdbid-N]": é a mesma, mesmo sendo de outro tipo."""
+        (self.root / "Animes" / "Cais Azul - Retorno (2025) [tmdbid-777]").mkdir()
+        self.assertEqual(self.go("Cais Azul: Retorno", year=2025, countries=["US"]), "Animes")
+        (self.root / "Animes" / "Outro Nome (2020) [tmdbid-888]").mkdir()
+        got = shelves.route(shelves.find(self.root), Identity("serie", "Nome Traduzido", 2020, 888), Work("serie", 888, "x", countries=["US"]))
+        self.assertEqual(got.name, "Animes", "pelo código do TMDB")
 
     def test_mesmo_nome_outro_ano_nao_conta(self):
         (self.root / "Animes" / "Breu (1999)").mkdir()

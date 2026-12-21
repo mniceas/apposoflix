@@ -57,6 +57,8 @@ OTHER_EPISODE = 4.5
 
 
 def other_episode(r: "SyncResult") -> bool:
+    if r.reference.startswith(BY_TEXT):
+        return r.confidence < TEXT_OTHER
     return (not r.segments and r.reference.startswith("transcrição") and r.confidence < OTHER_EPISODE)
 
 
@@ -274,10 +276,12 @@ def _with_pieces(info, target, plain: SyncResult, ref_cues, reference: Track, wi
     cues = sorted(track_cues(info, target, ffmpeg))     # um ASS pode trazer a abertura e as placas fora de ordem no arquivo
     ref_cues = sorted(ref_cues)
 
-    def fit(segments, scale, offset) -> float:
+    def fit(segments, scale, offset, only=None) -> float:
         starts = np.sort(np.array([a for a, _ in ref_cues]))
         value = kept = 0
-        for a, b in cues:
+        for i, (a, b) in enumerate(cues):
+            if only is not None and i not in only:
+                continue
             t = retime(a, b, offset, scale, segments)
             if t is not None:
                 k = int(np.searchsorted(starts, t[0]))
@@ -285,6 +289,16 @@ def _with_pieces(info, target, plain: SyncResult, ref_cues, reference: Track, wi
                 value += np.exp(-(d / width) ** 2)
                 kept += 1
         return float(value / max(kept, 1))
+
+    def local_gain(p: Pieces) -> bool:
+        """Os trechos mudam de verdade uma parte contínua do vídeo (o atraso muda depois de um intervalo, de uma cena a
+        mais…) e ali encaixam claramente melhor que o ajuste único, mesmo que na média do episódio todo a diferença
+        seja pequena (NeonSete 26: −3,0 s até os 16 min e −2,0 s depois)."""
+        moved = {i for i, (a, b) in enumerate(cues) if (t := retime(a, b, 0.0, p.scale, p.segments)) is not None
+                 and abs(t[0] - (a * plain.scale + plain.offset)) >= 0.5}
+        if len(moved) < max(LOCAL_MIN, 0.1 * len(cues)) or len(p.segments) > LOCAL_PIECES or p.dropped:
+            return False
+        return fit(p.segments, p.scale, 0.0, moved) >= fit((), plain.scale, plain.offset, moved) + LOCAL_GAIN
 
     base = fit((), plain.scale, plain.offset)
     if plain.reliable and base >= 0.6:
@@ -303,15 +317,80 @@ def _with_pieces(info, target, plain: SyncResult, ref_cues, reference: Track, wi
     except (TranscribeError, RuntimeError, ValueError, OSError):
         pass
     try:
-        p = find_pieces(ref_cues, cues, width, ref_text=ref_text, text=text)
+        p = tidy(find_pieces(ref_cues, cues, width, ref_text=ref_text, text=text), cues)
     except SyncError:
         return plain
     need = PIECES_THRESHOLD
-    if len(p.segments) < 2 or p.dropped >= p.total * 0.5 or p.score < need or p.score < base + 0.1:
+    if len(p.segments) < 2 or p.dropped >= p.total * 0.5 or p.score < need:
         return plain
-    if plain.reliable and _moved(p, cues, plain) < MOVED:
+    local = local_gain(p)
+    if p.score < base + 0.1 and not local:
+        return plain
+    if plain.reliable and _moved(p, cues, plain) < MOVED and not local:
         return plain                         # um ajuste só já serve para quase tudo: os trechos seriam só ruído
     return SyncResult(0.0, p.scale, p.score, plain.reference, need, p.segments, p.dropped, p.total)
+
+
+LOCAL_MIN = 15         # falas que os trechos precisam mudar de lugar (≥ 0,5 s) para valer pela melhora local
+LOCAL_GAIN = 0.15      # e quanto o encaixe precisa melhorar ali
+LOCAL_PIECES = 6       # trechos demais é sinal de ruído, não de um corte ou intervalo
+FEW_CUES = 6           # trecho com menos falas que isto não se sustenta: fica com o deslocamento do vizinho
+FEW_EDGE = 20          # no começo e no fim (abertura cantada, créditos: a transcrição ali é ruim), precisa de mais
+
+
+def _merge(segs: list) -> list:
+    """Vizinhos com o mesmo deslocamento viram um trecho; um "corte" entre dois trechos iguais não corta nada
+    (cena que o vídeo não tem muda o deslocamento dali em diante) e sai."""
+    out = list(segs)
+    changed = True
+    while changed:
+        changed = False
+        for k in range(1, len(out)):
+            if out[k][1] == out[k - 1][1]:
+                del out[k]
+                changed = True
+                break
+            if out[k][1] is None and k + 1 < len(out) and out[k + 1][1] == out[k - 1][1]:
+                del out[k:k + 2]
+                changed = True
+                break
+    return out
+
+
+def tidy(p: Pieces, cues) -> Pieces:
+    """Trecho com poucas falas (a abertura cantada, uma placa) fica com o deslocamento do trecho vizinho maior; trechos
+    vizinhos iguais viram um só. Cenas cortadas (None) ficam como estão."""
+    segs = list(p.segments)
+    if len(segs) < 2:
+        return p
+    def count(k):
+        a = segs[k][0]
+        b = segs[k + 1][0] if k + 1 < len(segs) else float("inf")
+        return sum(1 for x, _ in cues if a <= x * p.scale < b)
+    changed = True
+    while changed and len(segs) > 1:
+        changed = False
+        for k, (start, off) in enumerate(segs):
+            edge = all(o is None for _, o in segs[:k]) or all(o is None for _, o in segs[k + 1:])
+            if off is None or count(k) >= (FEW_EDGE if edge else FEW_CUES):
+                continue
+            # o vizinho com deslocamento; se do lado houver um corte, o trecho depois dele
+            near = []
+            for step in (-1, 1):
+                j = k + step
+                if 0 <= j < len(segs) and segs[j][1] is None:
+                    j += step
+                if 0 <= j < len(segs) and segs[j][1] is not None:
+                    near.append(j)
+            if not near:
+                continue
+            j = max(near, key=count)
+            segs[k] = (start, segs[j][1])
+            segs = _merge(segs)
+            segs[0] = (0.0, segs[0][1])
+            changed = True
+            break
+    return Pieces(tuple(segs), p.scale, p.score, p.dropped, p.total)
 
 
 TRANSCRIPT_THRESHOLD = 5.5
@@ -416,7 +495,8 @@ def text_anchors(ref: list[str], cues: list[str]) -> list[list[tuple[int, float]
     return out
 
 
-def _align(ref, cues, scale: float, width: float, max_cut: float, anchors=None):
+def _align(ref, cues, scale: float, width: float, max_cut: float, anchors=None, switch: float = SWITCH,
+           anchor_weight: float = ANCHOR_WEIGHT):
     """Viterbi: para cada fala, o deslocamento (ou "fora") que maximiza o encaixe, pagando por mudança.
 
     O tempo no vídeo só anda para a frente: adiantar 30 s de uma vez exige ter largado 30 s de falas.
@@ -441,7 +521,7 @@ def _align(ref, cues, scale: float, width: float, max_cut: float, anchors=None):
             c = int(round((ref[j][0] - start[i] + max_cut) / LAG_STEP))
             lo, hi = max(0, c - ANCHOR_REACH), min(m, c + ANCHOR_REACH + 1)
             if lo < hi:
-                emit[lo:hi] += ANCHOR_WEIGHT * strength
+                emit[lo:hi] += anchor_weight * strength
         if i == 0:
             inside, outside = emit, np.full(m, -1e9, dtype=np.float32)
             outside[0] = 0.0
@@ -451,13 +531,13 @@ def _align(ref, cues, scale: float, width: float, max_cut: float, anchors=None):
         in_top, in_at = _running_max(inside)
         out_top, out_at = _running_max(outside)
         from_in, from_out = np.clip(here + gap, 0, m - 1), np.clip(here + step, 0, m - 1)
-        moved, back_from = in_top[from_in] - SWITCH, out_top[from_out] - SWITCH / 2
+        moved, back_from = in_top[from_in] - switch, out_top[from_out] - switch / 2
         new = np.where(inside >= moved, inside, moved)
         at = np.where(inside >= moved, here, in_at[from_in])
         back_in[i] = np.where(new >= back_from, at, m + out_at[from_out])
         new = np.maximum(new, back_from) + emit
         # fora: continua fora (o limite anda junto com o tempo da legenda) ou sai agora
-        leave = in_top[from_in] - SWITCH / 2
+        leave = in_top[from_in] - switch / 2
         keep_out = out_top[from_out]
         back_out[i] = np.where(keep_out >= leave, m + out_at[from_out], in_at[from_in])
         outside = np.maximum(keep_out, leave).astype(np.float32)
@@ -495,7 +575,7 @@ def _cut_point(cues, scale: float, value_at, a: float, b: float, first: int, las
 
 def find_pieces(ref: list[tuple[float, float]], cues: list[tuple[float, float]], width: float = 0.3,
                 max_cut: float = MAX_CUT, scales=SCALES, ref_text: list[str] | None = None,
-                text: list[str] | None = None) -> Pieces:
+                text: list[str] | None = None, switch: float = SWITCH, anchor_weight: float = ANCHOR_WEIGHT) -> Pieces:
     """Sincroniza uma legenda de outra versão do vídeo (cenas a mais ou a menos) com falas de referência.
 
     Com os textos (podem ser de línguas diferentes), nomes e palavras parecidas ajudam a decidir."""
@@ -504,7 +584,7 @@ def find_pieces(ref: list[tuple[float, float]], cues: list[tuple[float, float]],
     anchors = text_anchors(ref_text, text) if ref_text and text else None
     best = None
     for scale in scales:
-        path, lags, out, total = _align(ref, cues, scale, width, max_cut, anchors)
+        path, lags, out, total = _align(ref, cues, scale, width, max_cut, anchors, switch, anchor_weight)
         if best is None or total > best[0] * 1.05:
             best = (total, scale, path, lags, out)
     _, scale, path, lags, out = best
@@ -520,7 +600,7 @@ def find_pieces(ref: list[tuple[float, float]], cues: list[tuple[float, float]],
     def value_at(k: int, t: float) -> float:
         """Encaixe da fala k no tempo t: perto de um começo de fala e, se houver textos, palavras em comum."""
         said = max((v for j, v in anchors[k] if abs(ref[j][0] - t) <= ANCHOR_REACH * LAG_STEP), default=0.0) if anchors else 0.0
-        return near(t) + ANCHOR_WEIGHT * said
+        return near(t) + anchor_weight * said
 
     # trechos seguros: (primeira fala, última fala, deslocamento com acerto fino)
     runs, i, n = [], 0, len(cues)
@@ -558,3 +638,61 @@ def find_pieces(ref: list[tuple[float, float]], cues: list[tuple[float, float]],
             good += near(a * scale + offset)
     result.score = good / max(kept, 1)
     return result
+
+
+# ---------------------------------------------------------------- sincronia pelo texto
+
+# Quando o tempo das falas não dá certeza (fala rápida e emendada, música: numa série chinesa real até o episódio certo dava
+# confiança 0,6), a transcrição TRADUZIDA para o idioma da legenda diz pelo conteúdo onde cada fala está. Medido em 8 episódios
+# dessa série (transcrição traduzida × legenda pt embutida): das palavras raras em comum, a sincronia por trechos põe no lugar
+# 46–66% na legenda do próprio episódio e no máximo 15% na de outro episódio. Achou também legenda feita para 25 fps.
+BY_TEXT = "texto da transcrição"
+TEXT_SWITCH = 12.0      # mudar de deslocamento custa mais que pelo tempo: o texto tem falsos encontros ("Eu sei.")
+TEXT_ANCHOR = 5.0
+TEXT_STRONG = 0.9       # encontro de palavras que conta para a nota
+TEXT_REACH = 2.5        # segundos: a fala da legenda caiu perto da fala da transcrição com as mesmas palavras
+TEXT_THRESHOLD = 0.3    # parte dos encontros fortes no lugar: certos 0,46–0,66 × outro episódio ≤ 0,15
+TEXT_OTHER = 0.2
+TEXT_MIN = 20           # encontros fortes: com menos que isto o texto não diz nada
+TEXT_NOISE = 2.0        # o texto não acerta menos que isto (o whisper emenda o começo de uma fala no fim da anterior):
+#                         ajuste menor = a legenda já está no tempo (lido nos episódios: certos com 0, o texto dava −1,5 a +1,3 s)
+TEXT_SMALL = 5.0        # trechos que diferem menos que isto entre si viram um ajuste único
+
+
+def _agreement(ref, mine, anchors, segments, scale) -> tuple[float, int]:
+    ok = total = 0
+    for j, found in enumerate(anchors):
+        for i, v in found:
+            if v >= TEXT_STRONG:
+                t = retime(mine[j][0], mine[j][1], 0.0, scale, segments)
+                total += 1
+                ok += t is not None and abs(t[0] - ref[i][0]) < TEXT_REACH
+    return ok / max(total, 1), total
+
+
+def sync_by_text(ref: list[tuple[float, float, str]], mine: list[tuple[float, float, str]]) -> SyncResult:
+    """ref: falas da transcrição já traduzida (tempo do áudio); mine: falas da legenda a sincronizar, com texto."""
+    from .translate import strip_for_translation
+    ref = sorted((a, b, said) for a, b, t in ref if (said := strip_for_translation(t)))
+    mine = sorted((a, b, t) for a, b, t in mine)
+    if len(ref) < 10 or len(mine) < 10:
+        raise SyncError("poucas falas para comparar pelo texto")
+    ref_t, mine_t = [r[2] for r in ref], [m[2] for m in mine]
+    ref_c, mine_c = [(a, b) for a, b, _ in ref], [(a, b) for a, b, _ in mine]
+    p = tidy(find_pieces(ref_c, mine_c, 0.5, ref_text=ref_t, text=mine_t, switch=TEXT_SWITCH, anchor_weight=TEXT_ANCHOR),
+             mine_c)
+    anchors = text_anchors(ref_t, mine_t)
+    agree, strong = _agreement(ref_c, mine_c, anchors, p.segments, p.scale)
+    if strong < TEXT_MIN:
+        raise SyncError("a legenda e a transcrição têm poucas palavras em comum")
+    desc = f"{BY_TEXT} (falas com as mesmas palavras)"
+    # trechos que mudam só um pouco são ruído do texto (lido: legenda certa, e o texto punha trechos de −3,6 a −0,6 s): um ajuste só
+    offsets = [o for _, o in p.segments if o is not None]
+    if len(p.segments) > 1 and max(offsets) - min(offsets) <= TEXT_SMALL:
+        one = float(np.median(offsets)) if abs(float(np.median(offsets))) >= TEXT_NOISE else 0.0
+        single, _ = _agreement(ref_c, mine_c, anchors, ((0.0, one),), p.scale)
+        return SyncResult(round(one, 2), p.scale, round(single, 2), desc, TEXT_THRESHOLD, total=p.total)
+    if len(p.segments) == 1 and p.segments[0][1] is not None:
+        one = p.segments[0][1] if abs(p.segments[0][1]) >= TEXT_NOISE or p.scale != 1 else 0.0
+        return SyncResult(one, p.scale, round(agree, 2), desc, TEXT_THRESHOLD, total=p.total)
+    return SyncResult(0.0, p.scale, round(agree, 2), desc, TEXT_THRESHOLD, p.segments, p.dropped, p.total)

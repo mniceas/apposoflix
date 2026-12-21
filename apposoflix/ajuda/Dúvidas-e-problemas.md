@@ -34,11 +34,11 @@ Pode, sob a [GPL-3.0](https://github.com/mniceas/apposoflix/blob/main/LICENSE): 
 - Use só com vídeos e legendas que você tem o direito de usar. O app não baixa vídeos e não remove proteção contra cópia.
 - As legendas são de quem as fez. Antes de redistribuir um vídeo com elas, veja se pode.
 - A chave grátis do TMDB é para uso não comercial.
-- O ApposoFlix é um projeto independente, sem ligação com Netflix, Jellyfin, Plex, Emby, Kodi, OpenSubtitles ou TMDB. As marcas são dos seus donos.
+- O ApposoFlix é um projeto independente, sem ligação com Netflix, Jellyfin, Plex, Emby, Kodi, OpenSubtitles, SubDL ou TMDB. As marcas são dos seus donos.
 
 ## Privacidade
 - A tradução, a transcrição e a leitura de legendas são feitas no seu computador.
-- Buscar legendas envia ao OpenSubtitles um código calculado do arquivo, os dados da obra e o episódio.
+- Buscar legendas envia ao OpenSubtitles um código calculado do arquivo, os dados da obra e o episódio; ao SubDL (se tiver a chave), os dados da obra e o episódio.
 - Pôster e informações enviam ao TMDB o título da obra. Os dados do TMDB não são usados na tradução.
 - O registro de erros fica no seu computador, feito para não guardar nomes de arquivos, chaves nem senhas.
 

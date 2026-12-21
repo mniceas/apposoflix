@@ -14,7 +14,7 @@ import shutil
 import tempfile
 import uuid
 
-from .naming import LANGUAGES, OTHER_NAMES, EpisodeKey, SubTags, guess_language, PREFERRED, is_main, prefers_sdh, same_language, series_name
+from .naming import LANGUAGES, OTHER_NAMES, EpisodeKey, SubTags, guess_language, PREFERRED, is_main, prefers_sdh, same_language, series_name, subtitle_variant, title_name
 from .probe import IMAGE_SUB_CODECS, MP4_BAD_AUDIO, MediaInfo
 
 TEMP_TAG = ".apposoflix-tmp"
@@ -70,6 +70,8 @@ class Track:
     scale: float = 1.0             # legenda feita para outra taxa de quadros (sincronia automática)
     segments: tuple = ()           # cenas cortadas: ((início, deslocamento | None = sai), …); ver autosync.Pieces
     orig_title: str = ""           # nome que a faixa tinha no arquivo
+    heard: str = ""                # áudio: idioma que se ouviu nele (spoken.detect); "" = não ouvido
+    heard_sure: bool = False       # e se deu para ter certeza
     # Como a faixa foi reconhecida (para copiar a configuração de um episódio para os outros):
     # faixas do vídeo por idioma/forçada/SDH + ordem entre as iguais; legendas de arquivo pelo nome
     origin: tuple = ()
@@ -91,16 +93,19 @@ class Track:
         return self.codec in IMAGE_SUB_CODECS
 
     def auto_title(self) -> str:
-        """Nome sugerido para uma legenda nova: o idioma (+ forçada/SDH)."""
-        t = language_name(self.language) or "Legenda"
-        if self.forced:
+        """Nome para a faixa sem nome: o idioma em português (+ forçada/SDH). "" = sem idioma conhecido (e não é arquivo)."""
+        t = title_name(self.language)
+        if not t:
+            return "Legenda" if self.external else ""
+        if self.kind == "subtitle" and self.forced:
             t += " (forçada)"
-        if self.sdh:
+        if self.kind == "subtitle" and self.sdh:
             t += " (SDH)"
         return t
 
     def final_title(self) -> str:
-        return self.title if (self.title or not self.external) else self.auto_title()
+        """Faixa sem nome, de arquivo ou do vídeo, ganha o nome do idioma (pedido do usuário: "Coreano", "Português Brasileiro")."""
+        return self.title or self.auto_title()
 
     def describe_format(self) -> str:
         if self.external:
@@ -118,6 +123,8 @@ def external_track(path: Path, tags: SubTags, origin: bool = True) -> Track:
             language = guess_language(path) or "und"
         except OSError:
             pass
+    if language == "por":   # sem a variante: o texto diz se é do Brasil ou de Portugal
+        language = subtitle_variant(path) or language
     return Track("subtitle", path=path, codec=path.suffix.lower().lstrip("."), language=language,
                  forced=tags.forced, sdh=tags.sdh,
                  origin=("file", tags.language, tags.forced, tags.sdh, path.suffix.lower()) if origin else ())
@@ -169,6 +176,8 @@ def tracks_from(info: MediaInfo, subtitle_files: list[tuple[Path, SubTags]] = ()
     same: dict[tuple, int] = {}
     for s in info.audios + info.subtitles:
         lang = refine_from_title(language_key(s.language), s.title)
+        if lang == "por" and s.index in info.variants:
+            lang = info.variants[s.index]           # "por" sem variante: o texto disse se é do Brasil ou de Portugal
         forced = s.forced or (s.kind == "subtitle" and bool(_TITLE_FORCED.search(s.title or "")))
         sdh = s.sdh or (s.kind == "subtitle" and bool(_TITLE_SDH.search(s.title or "")))
         sig = ("in", s.kind, lang, forced, sdh)
@@ -592,6 +601,28 @@ def apply_to(source: list[Track], target: list[Track], sync: bool = True) -> tup
             elif s.title != s.orig_title:
                 t.title = s.title            # só se o nome foi mudado no episódio modelo
             done += 1
+    # Faixas que o modelo não tem (outra temporada com outro arranjo de legendas): seguem a escolha do modelo para o MESMO
+    # idioma; legenda num idioma que o modelo nem tem sai se o modelo tirou a maioria das dele ("deixar só uma": relato do
+    # usuário, a 2ª temporada ficava com 6 legendas que a 1ª não tinha)
+    for kind in ("audio", "subtitle"):
+        mine = [s for s in source if s.kind == kind and s.origin]
+        if not mine:
+            continue
+        kept = {s.language for s in mine if s.keep}
+        known = {s.language for s in mine}
+        trimmed = kind == "subtitle" and sum(not s.keep for s in mine) > len(kept)
+        for t in target:
+            if t.kind != kind or id(t) in touched or not t.origin:
+                continue
+            if t.language in known:
+                t.keep = t.language in kept
+            elif trimmed:
+                t.keep = False
+            else:
+                continue
+            if not t.keep:
+                t.default = False
+            touched.add(id(t))
     # Mesma ordem do modelo (as faixas sem correspondente ficam depois, na ordem em que estavam)
     rank = {id(t): i for i, s in enumerate(source) for t in pairs.get(id(s), [])}
     order = {id(t): (rank.get(id(t), len(source)), i) for i, t in enumerate(target)}
@@ -623,3 +654,19 @@ def prefer_audio(tracks: list[Track], language: str) -> bool:
     for t in audios:
         t.default = t is main
     return True
+
+
+def find_variants(info: MediaInfo) -> None:
+    """Legendas de dentro do vídeo marcadas só "por": lê o texto pelo índice do MKV (milissegundos; sem índice, fica "por")
+    e guarda em info.variants se é português do Brasil ou de Portugal."""
+    import tempfile
+    from . import mkvindex
+    for s in info.subtitles:
+        if language_key(s.language) != "por" or refine_from_title("por", s.title) != "por":
+            continue
+        with tempfile.TemporaryDirectory(prefix="apposoflix-pt-") as d:
+            small = mkvindex.extract(info, s.index, d)
+            if small is not None and small.suffix in (".srt", ".ass"):
+                found = subtitle_variant(small)
+                if found:
+                    info.variants[s.index] = found

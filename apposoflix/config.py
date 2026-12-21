@@ -56,6 +56,11 @@ def auto_sync(settings: QSettings) -> bool:
     return settings.value("legendas/sincronizar", True, type=bool)
 
 
+def detect_language(settings: QSettings) -> bool:
+    """Descobrir sozinho, pelo áudio, o idioma dos áudios sem idioma marcado (~6 s por vídeo na placa)."""
+    return settings.value("idiomas/descobrir_audio", True, type=bool)
+
+
 def only_my_languages(settings: QSettings) -> bool:
     """Abrir os vídeos só com as legendas dos idiomas preferidos marcadas."""
     return settings.value("legendas/so_meus_idiomas", False, type=bool)
@@ -63,6 +68,37 @@ def only_my_languages(settings: QSettings) -> bool:
 
 def notify_when(settings: QSettings) -> str:
     return str(settings.value("avisos/fim", "fundo") or "fundo")
+
+
+def check_updates(settings: QSettings) -> bool:
+    """Procurar uma versão nova do app no GitHub a cada abertura."""
+    return settings.value("avisos/atualizacoes", True, type=bool)
+
+
+def update_status(settings: QSettings) -> tuple[str, str]:
+    """(estado, texto) da última conferência de versão, para o Status: sem usar a internet."""
+    from . import __version__
+    from .updates import newer
+    when, last = str(settings.value("atualizacoes/conferida", "") or ""), str(settings.value("atualizacoes/ultima", "") or "")
+    error = str(settings.value("atualizacoes/erro", "") or "")
+    if error:
+        return "erro", f"{error} (você tem a {__version__})"
+    if not when:
+        return "falta", f"ainda não conferido (você tem a {__version__})" + ("" if check_updates(settings) else
+                                                                             " · conferência ao abrir desligada")
+    if last and newer(last):
+        return "erro", f"versão {last} disponível (você tem a {__version__}): botão “Atualizar” no canto direito da barra"
+    return "ok", f"você tem a mais nova ({__version__}) · conferido {when}"
+
+
+def store_update_check(settings: QSettings, release, error: str = "") -> None:
+    from datetime import datetime
+    if error:
+        settings.setValue("atualizacoes/erro", error)
+        return
+    settings.setValue("atualizacoes/erro", "")
+    settings.setValue("atualizacoes/ultima", release.version)
+    settings.setValue("atualizacoes/conferida", datetime.now().strftime("%d/%m %H:%M"))
 
 
 def warn_crowded(settings: QSettings) -> bool:
@@ -257,8 +293,9 @@ def online_config(settings: QSettings) -> dict:
     cfg = {"api_key": str(settings.value("opensubtitles/chave", "") or "").strip(),
            "user": str(settings.value("opensubtitles/usuario", "") or "").strip(),
            "password": SESSION["password"] or str(settings.value("opensubtitles/senha", "") or ""),
-           "languages": subtitle_languages(settings)}
-    logbook.hide_secret(cfg["api_key"], cfg["user"], cfg["password"])
+           "languages": subtitle_languages(settings),
+           "subdl": str(settings.value("subdl/chave", "") or "").strip()}
+    logbook.hide_secret(cfg["api_key"], cfg["user"], cfg["password"], cfg["subdl"])
     return cfg
 
 
@@ -293,7 +330,7 @@ def quota_text(settings: QSettings) -> str:
 
 def remember_quota(settings: QSettings, client) -> None:
     from datetime import datetime
-    if client.remaining is None:
+    if client is None or client.remaining is None:
         return
     settings.setValue("opensubtitles/restantes", int(client.remaining))
     if getattr(client, "allowed", None) is not None:

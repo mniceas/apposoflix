@@ -14,8 +14,9 @@ Para **séries, filmes, animes, doramas, desenhos** e o que mais você tiver em 
 ## Guias
 | Página | O que tem |
 |---|---|
+| [[Novidades]] | O que mudou nesta versão; as anteriores nas releases do GitHub |
 | [[Faixas e idiomas]] | Manter, ordenar, padrão, forçada, aplicar a todos |
-| [[Buscar e sincronizar legendas]] | OpenSubtitles, sincronia automática, cenas cortadas |
+| [[Buscar e sincronizar legendas]] | OpenSubtitles, SubDL, sincronia automática, cenas cortadas |
 | [[Traduzir e transcrever]] | Legenda em português feita no seu computador |
 | [[Organizar a biblioteca]] | Programa de mídia, pastas, nomes, `[tmdbid-…]` |
 | [[Verificar os vídeos]] | Achar e corrigir problemas nos vídeos que você já tem |
@@ -26,4 +27,4 @@ Para **séries, filmes, animes, doramas, desenhos** e o que mais você tiver em 
 
 > As telas desta wiki usam títulos fictícios, vídeos de teste e um pôster desenhado.
 
-Esta wiki descreve a versão **0.6.3**. Este produto usa o TMDB e as APIs do TMDB, mas não é endossado, certificado nem aprovado de outra forma pelo TMDB.
+Esta wiki descreve a versão **0.6.4**. Este produto usa o TMDB e as APIs do TMDB, mas não é endossado, certificado nem aprovado de outra forma pelo TMDB.

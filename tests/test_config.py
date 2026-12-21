@@ -179,6 +179,33 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("recusou", d.tmdb_status.text())
         self.assertFalse(d.tmdb.parentWidget().isHidden())
 
+    def test_subdl_aparece_no_status(self):
+        from apposoflix.subdl import SubDL, SubDLError
+        d = self.dialog()
+        self.assertEqual((d.marks["subdl"].text(), d.texts["subdl"].text()), ("○", "sem chave"))
+        d.subdl.setText("chave-do-subdl")
+        with mock.patch.object(SubDL, "check_key", lambda self: None):
+            d.subdl_btn.click()
+            self.wait(d.check_btn.isEnabled)
+        self.assertEqual(d.marks["subdl"].text(), "✔")
+        self.assertIn("chave válida", d.texts["subdl"].text())
+        self.assertIn("Conectado", d.subdl_status.text())                    # igual ao TMDB e ao OpenSubtitles
+        self.assertTrue(d.subdl.parentWidget().isHidden())
+        self.assertFalse(d.subdl_change.isHidden())
+        self.assertEqual(d.subdl_btn.text(), "Conferir de novo")
+
+        def refuse(self):
+            e = SubDLError("O SubDL recusou a chave da API.")
+            e.refused = True
+            raise e
+        with mock.patch.object(SubDL, "check_key", refuse):
+            d.check(online=True)
+            self.wait(d.check_btn.isEnabled)
+        self.assertEqual(d.marks["subdl"].text(), "✘")
+        self.assertIn("recusou", d.texts["subdl"].text())
+        self.assertIn("Não conectou", d.subdl_status.text())
+        self.assertFalse(d.subdl.parentWidget().isHidden())                 # campos voltam para trocar a chave
+
     def test_atalho_repetido_nao_grava(self):
         d = self.dialog("atalhos")
         d.keys["processar"].setKeySequence("Ctrl+O")

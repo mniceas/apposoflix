@@ -24,7 +24,21 @@ FAST, BEST = "translategemma:4b", "translategemma:12b"      # ~2 e ~12 min por e
 
 LANG_NAMES = {"eng": ("English", "en"), "jpn": ("Japanese", "ja"), "spa": ("Spanish", "es"), "es-419": ("Spanish", "es"),
               "fre": ("French", "fr"), "ger": ("German", "de"), "ita": ("Italian", "it"), "kor": ("Korean", "ko"),
-              "chi": ("Chinese", "zh"), "rus": ("Russian", "ru"), "pt-pt": ("Portuguese", "pt-PT"), "und": ("", "")}
+              "chi": ("Chinese", "zh"), "rus": ("Russian", "ru"), "pt-pt": ("Portuguese", "pt-PT"), "hin": ("Hindi", "hi"),
+              "ara": ("Arabic", "ar"), "tur": ("Turkish", "tr"), "pol": ("Polish", "pl"), "dut": ("Dutch", "nl"),
+              "swe": ("Swedish", "sv"), "ukr": ("Ukrainian", "uk"), "tha": ("Thai", "th"), "vie": ("Vietnamese", "vi"),
+              "ind": ("Indonesian", "id"), "heb": ("Hebrew", "he"), "gre": ("Greek", "el"), "cze": ("Czech", "cs"),
+              "hun": ("Hungarian", "hu"), "rum": ("Romanian", "ro"), "dan": ("Danish", "da"), "nor": ("Norwegian", "no"),
+              "fin": ("Finnish", "fi"), "per": ("Persian", "fa"), "may": ("Malay", "ms"), "fil": ("Filipino", "fil"),
+              "cat": ("Catalan", "ca"), "und": ("", "")}
+# Línguas próximas do português: a tradução vai direto. As outras passam pelo inglês antes. Medido (transcrição do áudio ×
+# legenda brasileira oficial, chrF por minuto): japonês 34,5 → 35,6 e 32,6 → 37,8; chinês 28,8 → 35,1. Direto, o modelo
+# repartia mal a frase entre as falas (o japonês quase não tem pontuação) e trocava o sentido.
+DIRECT = {"eng", "spa", "es-419", "fre", "ita", "cat", "glg", "rum", "pt-pt", "por", "pt-br", "und", ""}
+
+
+def via_english(src_lang: str) -> bool:
+    return src_lang not in DIRECT
 
 
 class TranslateError(RuntimeError):
@@ -157,6 +171,7 @@ class Scene:
     year: int | None = None
     overview: str = ""           # sinopse do episódio (ou do filme)
     characters: list[Character] = field(default_factory=list)
+    glossary: list[str] = field(default_factory=list)    # nomes da série, das legendas pt de outros episódios (glossary.py)
 
     def known(self, name: str) -> Character | None:
         """"REID", "Tall Sarah", "Constable Grace" → personagem (só se não houver dúvida)."""
@@ -209,10 +224,16 @@ def _numbered(lines: list[str], start: int) -> str:
 
 def build_prompt(model: Model, src_lang: str, lines: list[str], start: int,
                  context: list[tuple[str, str]], scene: Scene | None = None,
-                 speakers: list[str] | None = None) -> tuple[str, str]:
-    """(system, user). context = falas anteriores (original, tradução); speakers = quem diz cada fala."""
+                 speakers: list[str] | None = None, target: str = "pt") -> tuple[str, str]:
+    """(system, user). context = falas anteriores (original, tradução); speakers = quem diz cada fala.
+    target "en": a primeira etapa das línguas distantes (japonês → inglês → português)."""
     name, code = LANG_NAMES.get(src_lang, ("", ""))
+    if target == "en":
+        return "", _english_prompt(name, code, lines, start, context, scene.glossary if scene else ())
     ctx = ""
+    if scene is not None and scene.glossary:
+        ctx += ("Names and terms used in this series (keep exactly these spellings, they are from the official Brazilian "
+                "subtitles): " + "; ".join(scene.glossary) + ".\n\n")
     if scene is not None:
         about = scene.describe(" ".join([*lines, *(o for o, _ in context), *(speakers or [])]))
         if about:
@@ -237,6 +258,21 @@ def build_prompt(model: Model, src_lang: str, lines: list[str], start: int,
         return "", user
     src = f" do {name}" if name else ""
     return SYSTEM_PT, f"{ctx}Traduza{src} para o português do Brasil:\n\n{_numbered(lines, start)}"
+
+
+def _english_prompt(name: str, code: str, lines: list[str], start: int, context: list[tuple[str, str]],
+                    glossary=()) -> str:
+    from .glossary import romanized
+    src = f"{name} ({code})" if name else "the source language"
+    known = romanized(list(glossary))
+    ctx = ("Names in this series (romanized): " + "; ".join(known) + ".\n\n") if known else ""
+    ctx += ("Previous lines (context only, do not translate again):\n" + "\n".join(f"- {o}  →  {t}" for o, t in context)
+           + "\n\n") if context else ""
+    return (f"You are a professional {src} to English (en) translator. Your goal is to accurately convey the meaning and "
+            f"nuances of the original text while adhering to English grammar, vocabulary, and cultural sensitivities. These "
+            f"are subtitle lines; keep each numbered line as one numbered line with the same number.\nProduce only the "
+            f"English translation, without any additional explanations or commentary. Please translate the following text "
+            f"into English:\n\n\n" + ctx + _numbered(lines, start))
 
 
 def _who(speaker: str, scene: Scene | None) -> str:
@@ -266,36 +302,49 @@ def parse_numbered(text: str, start: int, count: int) -> list[str] | None:
 
 def translate_lines(lines: list[str], src_lang: str, model: Model, batch: int = 20, context: int = 4,
                     progress=None, should_stop=lambda: False, base: str = OLLAMA, scene: Scene | None = None,
-                    speakers: list[str] | None = None) -> list[str]:
+                    speakers: list[str] | None = None, target: str = "pt") -> list[str]:
     out: list[str] = []
-    i = 0
+    i, size, calm = 0, batch, 0
     while i < len(lines):
         if should_stop():
             raise TranslateError("cancelado")
-        chunk = lines[i:i + batch]
+        chunk = lines[i:i + size]
         ctx = list(zip(lines[max(0, i - context):i], out[max(0, i - context):i]))
-        who = speakers[i:i + batch] if speakers else [""] * len(chunk)
-        out.extend(_translate_chunk(chunk, who, i + 1, src_lang, model, ctx, base, scene))
+        who = speakers[i:i + size] if speakers else [""] * len(chunk)
+        trouble: list = []                    # tamanhos dos lotes: negativo = errou a numeração, positivo = acertou
+        out.extend(_translate_chunk(chunk, who, i + 1, src_lang, model, ctx, base, scene, target, trouble))
         i += len(chunk)
+        # o modelo errou a numeração: os próximos lotes vão do tamanho que deu certo (senão cada um é refeito pela metade,
+        # e um episódio difícil chegou a 600 chamadas); depois de 3 lotes sem erro, voltam a crescer
+        if any(n < 0 for n in trouble):
+            size, calm = max(2, max((n for n in trouble if n > 0), default=2)), 0
+        else:
+            calm += 1
+            if calm >= 3:
+                size, calm = min(batch, size * 2), 0
         if progress:
             progress(i / len(lines))
     return out
 
 
-def _translate_chunk(chunk, who, start, src_lang, model, ctx, base, scene=None) -> list[str]:
-    system, user = build_prompt(model, src_lang, chunk, start, ctx, scene, who)
+def _translate_chunk(chunk, who, start, src_lang, model, ctx, base, scene=None, target="pt", trouble=None) -> list[str]:
+    system, user = build_prompt(model, src_lang, chunk, start, ctx, scene, who, target)
     parsed = parse_numbered(chat(model, system, user, base), start, len(chunk))
     if parsed is not None:
+        if trouble is not None:
+            trouble.append(len(chunk))
         return parsed
     if len(chunk) == 1:
         # uma fala só e o modelo não numerou: usa a resposta inteira, numa linha
         raw = chat(model, system, user, base)
         text = " ".join(_LINE.sub(r"\2", l).strip() for l in raw.splitlines() if l.strip())
         return [text or chunk[0]]
+    if trouble is not None:
+        trouble.append(-len(chunk))
     half = len(chunk) // 2
-    first = _translate_chunk(chunk[:half], who[:half], start, src_lang, model, ctx, base, scene)
+    first = _translate_chunk(chunk[:half], who[:half], start, src_lang, model, ctx, base, scene, target, trouble)
     ctx2 = (ctx + list(zip(chunk[:half], first)))[-4:]
-    return first + _translate_chunk(chunk[half:], who[half:], start + half, src_lang, model, ctx2, base, scene)
+    return first + _translate_chunk(chunk[half:], who[half:], start + half, src_lang, model, ctx2, base, scene, target, trouble)
 
 
 # ---------------------------------------------------------------- revisão de contexto
@@ -457,6 +506,18 @@ def translate_cues(cues, src_lang: str, model: Model, scene: Scene | None = None
                    progress=None, should_stop=lambda: False, base: str = OLLAMA):
     """Traduz uma legenda (lista de Cue de transcribe.py) mantendo os tempos. Falas só de efeito somem."""
     from .transcribe import Cue
+    if via_english(src_lang):
+        first = 0.45 if not reviewer else 0.35
+        try:
+            cues = to_english(cues, src_lang, model, should_stop=should_stop, base=base, scene=scene,
+                              progress=(lambda f: progress(f * first)) if progress else None)
+        except BaseException:
+            unload(model, base)
+            raise
+        src_lang = "eng"
+        if progress:
+            outer = progress
+            progress = lambda f: outer(first + f * (1 - first))      # noqa: E731
     units = join_sentences(pieces_of(cues), cues)
     lines = [re.sub(r"(?:\.\.\.|…)\s+(?:\.\.\.|…)\s*", " ", " ".join(p.text for p in u)) for u in units]
     who = [u[0].speaker for u in units]
@@ -479,4 +540,19 @@ def translate_cues(cues, src_lang: str, model: Model, scene: Scene | None = None
             if part:
                 spoken.setdefault(p.cue, []).append(part)
     return [Cue(cues[n].start, cues[n].end, wrap(parts[0]) if len(parts) == 1 else "\n".join(f"- {x}" for x in parts))
+            for n, parts in sorted(spoken.items())]
+
+
+def to_english(cues, src_lang: str, model: Model, progress=None, should_stop=lambda: False, base: str = OLLAMA,
+               scene: Scene | None = None):
+    """Primeira etapa das línguas distantes: fala por fala para o inglês (sem emendar: em japonês e chinês não dá para
+    saber pela pontuação onde a frase termina). Mantém os tempos e quem fala."""
+    from .transcribe import Cue
+    pieces = pieces_of(cues)
+    out = translate_lines([p.text for p in pieces], src_lang, model, target="en", should_stop=should_stop, base=base,
+                          progress=progress, scene=scene)
+    spoken: dict[int, list[str]] = {}
+    for p, text in zip(pieces, out):
+        spoken.setdefault(p.cue, []).append((f"{p.speaker.upper()}: " if p.speaker else "") + text)
+    return [Cue(cues[n].start, cues[n].end, parts[0] if len(parts) == 1 else "\n".join(f"- {x}" for x in parts))
             for n, parts in sorted(spoken.items())]

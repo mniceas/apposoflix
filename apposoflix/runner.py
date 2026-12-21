@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -42,12 +43,17 @@ def _free_name(path: Path) -> Path:
 
 # O que o Jellyfin/Plex e quem baixou deixam junto do vídeo: sem vídeo nenhum, a pasta é só sobra.
 LEFTOVERS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tbn", ".nfo", ".txt", ".url", ".xml", ".db",
-             ".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt", ".md5", ".sfv", ".torrent"}
+             ".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt", ".md5", ".sfv", ".torrent", ".bif"}
+# pastas que o programa de mídia cria ao lado dos vídeos (prévias da barra de tempo, imagens extras): tudo dentro é sobra
+GENERATED = re.compile(r"^(trickplay|.+\.trickplay|extrafanart|extrathumbs|metadata|\.actors)$", re.I)
 
 
 def _only_leftovers(folder: Path) -> bool:
     found = False
     for dirpath, _dirs, files in os.walk(folder):
+        if any(GENERATED.match(part) for part in Path(dirpath).relative_to(folder).parts):
+            found = found or bool(files)
+            continue
         for name in files:
             if Path(name).suffix.lower() not in LEFTOVERS and name.lower() not in ("desktop.ini", ".ds_store", "thumbs.db"):
                 return False

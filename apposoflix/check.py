@@ -263,6 +263,17 @@ def look(p: Pair, what: What = What(), roots: list[Path] = ()) -> tuple[list[Fou
                 data.insert(0, note)
     masked = unmask_full(info, tracks) or masked            # as que ganharam idioma agora
     kind, reason = classify(tracks)
+    if kind in ("sem", "outro"):
+        from . import burned
+        try:
+            shown = burned.cached(info)
+        except Exception as e:  # noqa: BLE001 — OCR não é essencial aqui
+            problem("ver se a legenda está na imagem", e)
+            shown = None
+        if shown is not None and is_main(shown.language):
+            kind, reason = "ok", f"legenda em {in_text(PREFERRED[0])} já na imagem (queimada)"
+        elif shown is not None:
+            reason += f"; na imagem, legenda em {in_text(shown.language) or 'outro idioma'}"
     out: list[Found] = []
     main, listen = best_main(tracks), None
     if what.deep and main is not None and not main.image and kind in ("ok", "solta"):

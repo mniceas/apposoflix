@@ -124,6 +124,28 @@ class ApplyTest(unittest.TestCase):
         apply_to(modelo, alvo)
         self.assertFalse(alvo[1].keep)
 
+    def test_outra_temporada_com_outras_legendas(self):
+        """Relato do usuário: 1ª temporada com 28 legendas, deixou só a em português; a 2ª tem legendas que a 1ª não tem
+        (tcheco, húngaro, malaio, SDH) e elas ficavam marcadas."""
+        def season(subs):
+            streams = [Stream(0, "video", "h264"), Stream(1, "audio", "aac", "kor", default=True)]
+            streams += [Stream(2 + i, "subtitle", "subrip", lang, title) for i, (lang, title) in enumerate(subs)]
+            return tracks_from(MediaInfo(Path("/x/k.mkv"), streams=streams))
+        modelo = season([("eng", ""), ("kor", ""), ("swe", ""), ("por", "Brazilian"), ("por", ""), ("spa", ""), ("chi", "")])
+        for t in modelo:
+            t.keep = t.kind == "audio" or t.language == "pt-br"
+        alvo = season([("eng", "SDH"), ("eng", ""), ("cze", ""), ("hun", ""), ("may", ""), ("kor", "SDH"), ("por", ""),
+                       ("por", "Brazilian"), ("chi", "Simplified")])
+        apply_to(modelo, alvo)
+        kept = [(t.kind, t.language) for t in alvo if t.keep]
+        self.assertEqual(kept, [("audio", "kor"), ("subtitle", "pt-br")])
+        # o modelo tirou poucas: legenda num idioma que ele não tem fica como estava
+        for t in modelo:
+            t.keep = t.language != "swe"
+        alvo = season([("cze", ""), ("swe", "")])
+        apply_to(modelo, alvo)
+        self.assertEqual({t.language: t.keep for t in alvo if t.kind == "subtitle"}, {"cze": True, "swe": False})
+
     def test_mesmas_faixas(self):
         from apposoflix.plan import layout
         self.assertEqual(layout(self.kazemori(*self.FULL)), layout(self.kazemori(*self.FULL)))

@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__, naming
@@ -32,7 +32,9 @@ OS_LANG = {"pt-br": "pt-br", "por": "pt-br", "pt-pt": "pt-pt", "eng": "en", "spa
            "jpn": "ja", "fre": "fr", "ger": "de", "ita": "it", "kor": "ko", "chi": "zh-cn", "rus": "ru"}
 # código do OpenSubtitles → chave da interface
 FROM_OS = {"pt-br": "pt-br", "pb": "pt-br", "pt-pt": "pt-pt", "pt": "pt-pt", "en": "eng", "es": "spa", "ja": "jpn",
-           "fr": "fre", "de": "ger", "it": "ita", "ko": "kor", "zh-cn": "chi", "zh-tw": "chi", "ru": "rus"}
+           "fr": "fre", "de": "ger", "it": "ita", "ko": "kor", "zh-cn": "chi", "zh-tw": "chi", "ru": "rus",
+           "ea": "es-419", "ze": "chi", "ar": "ara", "tr": "tur", "pl": "pol", "nl": "dut", "sv": "swe", "uk": "ukr",
+           "th": "tha", "vi": "vie", "id": "ind", "hi": "hin"}
 
 
 class OSError_(RuntimeError):
@@ -62,6 +64,8 @@ class Result:
     why: str = ""           # por que combina ("mesma release 1080p WEB", "23,976 fps"…)
     tmdb_id: int = 0        # obra da legenda (na série, o número da série), segundo o OpenSubtitles
     year: int = 0
+    source: str = "OpenSubtitles"   # de que site veio ("SubDL")
+    url: str = ""           # SubDL: o link (sem a chave) do arquivo
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -173,6 +177,20 @@ def same_work(results: list[Result], tmdb_id: int | None = None, year: int | Non
 
 
 @dataclass
+class Catalog:
+    """O que o site tem de uma obra, em qualquer idioma (para dizer por que não achou nada no seu)."""
+    name: str                                          # como o site chama a obra ("" = não sabe)
+    total: int = 0                                     # legendas da obra no site, todas as línguas
+    episodes: dict[str, set] = field(default_factory=dict)   # idioma (chave da interface) → episódios ((temporada, ep.) ou 0 no filme)
+
+    def languages(self, season: int | None = None, episode: int | None = None) -> list[str]:
+        """Idiomas que existem: da obra toda ou só deste episódio."""
+        if episode is None:
+            return sorted(self.episodes, key=lambda k: -len(self.episodes[k]))
+        return [k for k, eps in self.episodes.items() if (season, episode) in eps]
+
+
+@dataclass
 class Alias:
     """A mesma obra com outro nome no site ("The Lighthouse Band" está lá como "Letters from the Lighthouse", temporada 3)."""
     feature: int
@@ -181,6 +199,14 @@ class Alias:
 
     def __str__(self) -> str:
         return f"{self.title}, temporada {self.season}"
+
+
+def _title_case(text: str) -> str:
+    """O catálogo do site às vezes vem todo em minúsculas: "the all-x: y" → "The All-X: Y"."""
+    small = {"a", "an", "and", "of", "the", "in", "on", "at", "to", "for", "de", "da", "do", "e"}
+    words = text.split(" ")
+    return " ".join(w if i and w in small else "-".join(p[:1].upper() + p[1:] for p in w.split("-"))
+                    for i, w in enumerate(words))
 
 
 def _plain(text: str) -> str:
@@ -232,7 +258,9 @@ class OpenSubtitles:
         except urllib.error.HTTPError as e:
             code = e.code
             if code == 401:
-                raise OSError_("OpenSubtitles recusou o login (usuário ou senha errados, ou chave da API inválida).") from e
+                err = OSError_("OpenSubtitles recusou o login (usuário ou senha errados, ou chave da API inválida).")
+                err.refused = True
+                raise err from e
             if code == 400 and path == "login":
                 raise OSError_("Login recusado: use o NOME DE USUÁRIO do OpenSubtitles, não o e-mail.") from e
             if code == 406:
@@ -242,7 +270,9 @@ class OpenSubtitles:
                 after = e.headers.get("Retry-After", "10") if e.headers else "10"
                 raise OSError_(f"Muitas buscas seguidas no OpenSubtitles: espere {after} s e tente de novo.") from e
             if code == 403:
-                raise OSError_("OpenSubtitles recusou a chave da API (403).") from e
+                err = OSError_("OpenSubtitles recusou a chave da API (403).")
+                err.refused = True
+                raise err from e
             if 500 <= code < 600:
                 raise OSError_(f"OpenSubtitles fora do ar no momento (erro {code}).") from e
             raise OSError_(f"OpenSubtitles respondeu com erro {code}.") from e
@@ -307,6 +337,33 @@ class OpenSubtitles:
                     if matching(other, parent_feature_id=alias.feature, season_number=alias.season):
                         return alias
         return None
+
+    def catalog(self, tmdb_id: int, series: bool) -> Catalog:
+        """Tudo o que o site tem desta obra (todas as línguas, até 3 páginas): o nome que ele usa e quais episódios têm legenda
+        em quê. Uma consulta por obra, não por episódio; não gasta download."""
+        out = Catalog("")
+        for page in (1, 2, 3):
+            r = self._request("GET", "subtitles", params={("parent_tmdb_id" if series else "tmdb_id"): tmdb_id, "page": page})
+            out.total = int(r.get("total_count") or out.total)
+            for item in r.get("data") or []:
+                a = item.get("attributes") or {}
+                f = a.get("feature_details") or {}
+                if int((f.get("parent_tmdb_id") if series else f.get("tmdb_id")) or 0) != tmdb_id:
+                    continue
+                out.name = out.name or (f.get("parent_title") if series else f.get("title")) or ""
+                code = str(a.get("language") or "").lower()
+                key = FROM_OS.get(code, code)
+                where = (int(f.get("season_number") or 0), int(f.get("episode_number") or 0)) if series else 0
+                out.episodes.setdefault(key, set()).add(where)
+            if page >= int(r.get("total_pages") or 1):
+                break
+        if not out.name:                               # sem nenhuma legenda: o nome pelo catálogo de obras do site
+            for item in self._request("GET", "features", params={"tmdb_id": tmdb_id}).get("data") or []:
+                title = (item.get("attributes") or {}).get("title") or ""
+                if title:
+                    out.name = title if title != title.lower() else _title_case(title)
+                    break
+        return out
 
     def search(self, video: Path, languages: list[str], query: str = "", season: int | None = None,
                episode: int | None = None, quality: str = "", fps: float = 0.0,

@@ -380,11 +380,13 @@ class SettingsDialog(QDialog):
 
     ROWS = (("opensubtitles", "OpenSubtitles (legendas na internet)", "contas"),
             ("tmdb", "TMDB (pôster e informações)", "contas"),
+            ("subdl", "SubDL (mais legendas na internet)", "contas"),
             ("ollama", "Ollama (tradução no computador)", "traducao"),
             ("modelo", "Modelo de tradução", "traducao"),
             ("whisper", "Transcrição do áudio", "traducao"),
             ("ocr", "Leitura de legenda de imagem", None),
-            ("ffmpeg", "ffmpeg (gera os vídeos)", None))
+            ("ffmpeg", "ffmpeg (gera os vídeos)", None),
+            ("atualizacoes", "GitHub (versões novas do app)", "geral"))
 
     def _page_status(self, lay):
         lay.addWidget(note("O que está pronto para usar. Só o ffmpeg é obrigatório; o resto liga recursos extras."))
@@ -445,16 +447,32 @@ class SettingsDialog(QDialog):
             self.set_status("tmdb", "ok", f"chave válida · conferida {when}")
         else:
             self.set_status("tmdb", "falta", "chave ainda não conferida")
+        subdl, when = self.subdl.text().strip(), str(s.value("subdl/conferido", "") or "")
+        error = str(s.value("subdl/erro", "") or "")
+        same = subdl == str(s.value("subdl/chave", "") or "").strip()
+        if not subdl:
+            self.set_status("subdl", "falta", "sem chave")
+        elif same and error:
+            self.set_status("subdl", "erro", error)
+        elif same and when:
+            self.set_status("subdl", "ok", f"chave válida · conferida {when}")
+        else:
+            self.set_status("subdl", "falta", "chave ainda não conferida")
+        if hasattr(self, "subdl_status"):
+            self._show_subdl(error if same else "", bool(subdl and same and when and not error))
+        self.set_status("atualizacoes", *config.update_status(s))
 
     def check(self, online: bool, only: str = ""):
         """only: confere só essa conta ("tmdb"), sem mexer na outra."""
         values = {"model": self.in_use}
         key, user, password, tmdb = (self.key.text().strip(), self.user.text().strip(), self.password.text(),
                                      self.tmdb.text().strip())
-        logbook.hide_secret(key, user, password, tmdb)
+        subdl = self.subdl.text().strip()
+        logbook.hide_secret(key, user, password, tmdb, subdl)
         self._stored_accounts()
         self.check_btn.setEnabled(False)
         self.tmdb_btn.setEnabled(False)
+        self.subdl_btn.setEnabled(False)
 
         def work():
             out = check_local(values)
@@ -471,7 +489,21 @@ class SettingsDialog(QDialog):
                 except Exception as e:  # noqa: BLE001
                     logbook.problem("conectar ao OpenSubtitles", e)
                     out["_opensubtitles"] = e
-            if online and tmdb:
+            if online and subdl and only in ("", "subdl"):
+                from .subdl import SubDL
+                try:
+                    SubDL(subdl).check_key()
+                    out["_subdl"] = subdl
+                except Exception as e:  # noqa: BLE001
+                    logbook.problem("conferir a chave do SubDL", e)
+                    out["_subdl"] = e
+            if online and not only:
+                from .updates import UpdateError, latest
+                try:
+                    out["_atualizacoes"] = latest()
+                except UpdateError as e:
+                    out["_atualizacoes"] = e
+            if online and tmdb and only in ("", "tmdb"):
                 from .tmdb import TMDB
                 try:
                     TMDB(tmdb).check_key()
@@ -481,7 +513,10 @@ class SettingsDialog(QDialog):
                     out["_tmdb"] = e
             return out
         if online:
-            for k, filled in (("opensubtitles", key and not only), ("tmdb", tmdb)):
+            if not only:
+                self.set_status("atualizacoes", "conferindo", "conferindo…")
+            for k, filled in (("opensubtitles", key and not only), ("tmdb", tmdb and only in ("", "tmdb")),
+                              ("subdl", subdl and only in ("", "subdl"))):
                 if filled:
                     self.set_status(k, "conferindo", "conferindo…")
         self.checking = Check(work)
@@ -491,6 +526,7 @@ class SettingsDialog(QDialog):
     def _checked(self, out):
         self.check_btn.setEnabled(True)
         self.tmdb_btn.setEnabled(True)
+        self.subdl_btn.setEnabled(True)
         if isinstance(out, Exception):
             return
         self._stored_accounts()
@@ -513,6 +549,21 @@ class SettingsDialog(QDialog):
             self.settings.setValue("tmdb/conferido", datetime.now().strftime("%d/%m %H:%M"))
             self._show_tmdb()
             self._stored_accounts()
+        r = out.get("_atualizacoes")
+        if r is not None:
+            config.store_update_check(self.settings, r, str(r) if isinstance(r, Exception) else "")
+            self.set_status("atualizacoes", *config.update_status(self.settings))
+        r = out.get("_subdl")
+        if isinstance(r, Exception):
+            self.settings.setValue("subdl/conferido", "")
+            self.settings.setValue("subdl/chave", self.subdl.text().strip())
+            self.settings.setValue("subdl/erro", str(r))
+            self._stored_accounts()
+        elif r is not None:
+            self.settings.setValue("subdl/chave", r)
+            self.settings.setValue("subdl/conferido", datetime.now().strftime("%d/%m %H:%M"))
+            self.settings.setValue("subdl/erro", "")
+            self._stored_accounts()
 
     # ---------------------------------------------------------------- geral
 
@@ -533,6 +584,11 @@ class SettingsDialog(QDialog):
                                    "pela placa) ou do processador (compressão pelo processador) e espera a sua resposta.\n"
                                    "Funciona com placas AMD; nas outras, só o processador é medido.")
         f.addRow(self.busy_check)
+        self.updates_check = QCheckBox("Procurar uma versão nova do app toda vez que ele abre")
+        self.updates_check.setChecked(config.check_updates(s))
+        self.updates_check.setToolTip("Uma pergunta ao GitHub, sem nada seu. Achando uma versão nova, o botão de atualização\n"
+                                      "(no canto direito da barra de cima) avisa; nada é instalado sem você pedir. Clicado, ele confere na hora.")
+        f.addRow(self.updates_check)
         lay.addWidget(box)
         box = QGroupBox("Levar as configurações para outro computador")
         v = QVBoxLayout(box)
@@ -615,6 +671,12 @@ class SettingsDialog(QDialog):
         self.audio.setToolTip("Nos vídeos com mais de um áudio, qual começa tocando. Vale para os vídeos abertos a partir "
                               "de agora;\nsem áudio nesse idioma, fica o que já era padrão.")
         f.addRow("Áudio padrão:", self.audio)
+        self.hear = QCheckBox("Descobrir pelo som o idioma dos áudios sem idioma marcado")
+        self.hear.setChecked(config.detect_language(s))
+        self.hear.setToolTip("Ao abrir os vídeos, ouve 6 trechos de cada áudio sem idioma (uns 6 s por vídeo na placa de vídeo,\n"
+                             "em segundo plano) e marca o idioma quando tem certeza. Precisa do modelo de transcrição.\n"
+                             "Com um jogo aberto, pula. Dá para pedir de novo com o botão direito no áudio.")
+        f.addRow("", self.hear)
         self.meta = QComboBox()
         self.meta.addItem("O mesmo do aplicativo (Português do Brasil)", "")
         for code, name in config.METADATA_CHOICES:
@@ -788,6 +850,36 @@ class SettingsDialog(QDialog):
         lay.addWidget(box)
         self._show_account()
 
+        box = QGroupBox("SubDL (mais legendas na internet)")
+        outer_subdl = QVBoxLayout(box)
+        self._subdl_intro = QWidget()
+        v = QVBoxLayout(self._subdl_intro)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(note("Opcional: “Buscar legendas” procura também no SubDL, que tem legendas que o OpenSubtitles não tem "
+                         "(e pacotes da temporada inteira). Chave grátis com uma conta em <a href='https://subdl.com'>subdl.com</a> "
+                         "(a senha do site nunca é pedida).", links=True))
+        self.subdl = QLineEdit(str(s.value("subdl/chave", "") or ""))
+        self.subdl.setPlaceholderText("cole aqui a chave da API do SubDL")
+        self.subdl.setEchoMode(QLineEdit.PasswordEchoOnEdit)
+        f = QFormLayout()
+        f.addRow("Chave da API:", self.subdl)
+        v.addLayout(f)
+        outer_subdl.addWidget(self._subdl_intro)
+        self.subdl_status = QLabel()
+        self.subdl_status.setWordWrap(True)
+        outer_subdl.addWidget(self.subdl_status)
+        row = QHBoxLayout()
+        self.subdl_btn = QPushButton(QIcon.fromTheme("network-connect"), "Conectar")
+        self.subdl_btn.setToolTip("Confere a chave agora")
+        self.subdl_btn.clicked.connect(self._test_subdl)
+        self.subdl_change = QPushButton("Trocar chave…")
+        self.subdl_change.clicked.connect(lambda: self._show_subdl_fields(True))
+        row.addWidget(self.subdl_btn)
+        row.addWidget(self.subdl_change)
+        row.addStretch()
+        outer_subdl.addLayout(row)
+        lay.addWidget(box)
+
         from .tmdb import NOTICE
         box = QGroupBox("TMDB (pôster e informações, o mesmo que o Jellyfin e outros usam)")
         v = QVBoxLayout(box)
@@ -820,6 +912,27 @@ class SettingsDialog(QDialog):
         outer_tmdb.addWidget(note(f"<small>{NOTICE}</small>"))
         lay.addWidget(box)
         self._show_tmdb()
+
+    def _test_subdl(self):
+        if not self.subdl.text().strip():
+            self._stored_accounts()
+            return
+        self.subdl_status.setText("Conferindo…")
+        self.check(online=True, only="subdl")
+
+    def _show_subdl_fields(self, on: bool):
+        self._subdl_intro.setVisible(on)
+        self.subdl_change.setVisible(not on)
+        self.subdl_btn.setText("Conectar" if on else "Conferir de novo")
+
+    def _show_subdl(self, error: str, ok: bool):
+        when = str(self.settings.value("subdl/conferido", "") or "")
+        self.subdl_status.setText(
+            f"<b><span style='color:{RED}'>✘</span> Não conectou:</b> {html.escape(error)}" if error else
+            f"<b><span style='color:{GREEN}'>✔</span> Conectado</b><br>Chave válida · conferida {when}" if ok else
+            "Ainda não conferido. Clique em Conectar." if self.subdl.text().strip() else
+            "Não conectado. Cole a chave e clique em Conectar.")
+        self._show_subdl_fields(not ok)
 
     def _show_tmdb_fields(self, on: bool):
         self._tmdb_intro.setVisible(on)
@@ -1135,10 +1248,12 @@ class SettingsDialog(QDialog):
         s.setValue("idiomas/legendas", ", ".join(self.langs.languages()))
         s.setValue("idiomas/audio", self.audio.currentData())
         s.setValue("idiomas/sdh", self.sdh.isChecked())
+        s.setValue("idiomas/descobrir_audio", self.hear.isChecked())
         s.setValue("legendas/sincronizar", self.sync_new.isChecked())
         s.setValue("legendas/so_meus_idiomas", self.only_mine.isChecked())
         s.setValue("avisos/fim", self.notify.currentData())
         s.setValue("avisos/ocupado", self.busy_check.isChecked())
+        s.setValue("avisos/atualizacoes", self.updates_check.isChecked())
         s.setValue("idiomas/metadados", self.meta.currentData())
         s.setValue("pastas/programa", self.media.currentData())
         config.save_libraries(s, self.shelves.shelves())
@@ -1156,6 +1271,10 @@ class SettingsDialog(QDialog):
         if self.tmdb.text().strip() != tmdb_key(s):
             s.setValue("tmdb/conferido", "")
         s.setValue("tmdb/chave", self.tmdb.text().strip())
+        if self.subdl.text().strip() != str(s.value("subdl/chave", "") or "").strip():
+            s.setValue("subdl/conferido", "")     # chave nova: conferir de novo
+            s.setValue("subdl/erro", "")
+        s.setValue("subdl/chave", self.subdl.text().strip())
         s.setValue("opensubtitles/chave", self.key.text().strip())
         s.setValue("opensubtitles/usuario", self.user.text().strip())
         SESSION["password"] = self.password.text()

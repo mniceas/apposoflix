@@ -83,6 +83,21 @@ class FakeOS(BaseHTTPRequestHandler):
         self._send(200, {"token": "t", "user": {"allowed_downloads": 20}})
 
 
+class FakeOSOther(FakeOS):
+    """Site sem nada nos seus idiomas: a obra só tem 2 legendas, em espanhol da América Latina ("ea"), episódios 7 e 8."""
+    def do_GET(self):
+        FakeOS.seen.append(self.path)
+        if "/subtitles" in self.path:
+            if "languages=" in self.path:
+                return self._send(200, {"data": [], "total_count": 0, "total_pages": 1})
+            item = lambda fid, ep: {"attributes": {  # noqa: E731
+                "language": "ea", "release": f"Mirante.E0{ep}", "files": [{"file_id": fid, "file_name": "x.srt"}],
+                "feature_details": {"parent_tmdb_id": 9001, "parent_title": "Lighthouse Watch", "season_number": 1,
+                                    "episode_number": ep}}}
+            return self._send(200, {"data": [item(21, 7), item(22, 8)], "total_count": 2, "total_pages": 1})
+        return super().do_GET()
+
+
 class Fluxos2Test(unittest.TestCase):
     def setUp(self):
         self.b = Bench(self)
@@ -149,6 +164,105 @@ class Fluxos2Test(unittest.TestCase):
         self.assertAlmostEqual(got[0].offset, -2.5, delta=0.15, msg="baixada sem hash: sincronizada")
         self.assertTrue(ep.checked)
         self.assertTrue(any(s.endswith("/download") for s in FakeOS.seen))
+
+    def test_busca_e_download_pelo_subdl(self):
+        """Só com a chave do SubDL (sem OpenSubtitles): a busca acha a legenda do episódio dentro do pacote da temporada,
+        baixa, sincroniza e põe no vídeo. Com as duas chaves, os resultados vêm juntos."""
+        from apposoflix import opensubs, subdl
+        from tests.test_contas import GOOD, FakeSubDL
+        srv = HTTPServer(("127.0.0.1", 0), FakeSubDL)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        base = f"http://127.0.0.1:{srv.server_address[1]}/"
+        for p in (mock.patch.object(subdl.SubDL.__init__, "__defaults__", (base, 15)),
+                  mock.patch.object(subdl, "DL", base.rstrip("/"))):
+            p.start()
+            self.addCleanup(p.stop)
+        folder = self.b.root / "Mirante" / "Season 01"
+        long_video(folder / "Mirante S01E03.mkv")
+        ws = self.ws_with(folder)
+        ws.settings.setValue("subdl/chave", GOOD)
+        ws.settings.setValue("idiomas/legendas", "pt-br")
+        seen = {}
+
+        def accept(dlg):
+            seen["title"] = dlg.windowTitle()
+            seen["chosen"] = dlg.chosen()
+            dlg.accept()
+        self.b.answer(accept)
+        ws.search_online()
+        self.b.idle(ws, 60)
+        self.assertEqual(seen.get("title"), "Legendas encontradas na internet")
+        (ep, res), = seen["chosen"]
+        self.assertEqual((res.source, res.language), ("SubDL", "pt-br"))
+        got = [t for t in ep.tracks if t.external]
+        self.assertEqual(len(got), 1, ep.status)
+        self.assertIn("[SubDL ", got[0].path.name)
+        self.assertEqual(got[0].language, "pt-br")
+        self.assertTrue(any(s.startswith("/subtitle/pk/ep3") for s in FakeSubDL.seen), "baixou só o arquivo do episódio")
+        from PySide6.QtCore import QStandardPaths
+        cached = list((Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "buscas").glob("*.json"))
+        self.assertTrue(cached)
+        for f in cached:
+            self.assertNotIn(GOOD, f.read_text(), "a chave do SubDL não vai para o cache")
+
+        # com as duas chaves: OpenSubtitles e SubDL juntos na mesma janela
+        os_srv = HTTPServer(("127.0.0.1", 0), FakeOS)
+        threading.Thread(target=os_srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (os_srv.shutdown(), os_srv.server_close()))
+        p = mock.patch.object(opensubs.OpenSubtitles.__init__, "__defaults__",
+                              (f"http://127.0.0.1:{os_srv.server_address[1]}/api/v1/", opensubs.USER_AGENT))
+        p.start()
+        self.addCleanup(p.stop)
+        ws.settings.setValue("opensubtitles/chave", "chave-de-teste")
+        sources = []
+
+        def look(dlg):
+            from PySide6.QtWidgets import QTreeWidgetItemIterator
+            it = QTreeWidgetItemIterator(dlg.tree)
+            while it.value():
+                sources.append(it.value().text(0))
+                it += 1
+            dlg.reject()
+        self.b.answer(look)
+        ws.search_online(force=True)
+        self.b.idle(ws, 60)
+        text = " | ".join(sources)
+        self.assertIn("SubDL", text)
+        self.assertIn("downloads", text, "as do OpenSubtitles também")
+
+    def test_busca_sem_nada_diz_o_que_o_site_tem(self):
+        """Série chinesa: nada em português nem inglês. A janela diz o que existe e põe no campo o nome que o site usa."""
+        from PySide6.QtWidgets import QLabel
+        from apposoflix import opensubs
+        srv = HTTPServer(("127.0.0.1", 0), FakeOSOther)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        base = f"http://127.0.0.1:{srv.server_address[1]}/api/v1/"
+        p = mock.patch.object(opensubs.OpenSubtitles.__init__, "__defaults__", (base, opensubs.USER_AGENT))
+        p.start()
+        self.addCleanup(p.stop)
+        folder = self.b.root / "Mirante" / "Season 01"
+        long_video(folder / "Mirante S01E01.mkv")
+        long_video(folder / "Mirante S01E08.mkv")
+        ws = self.ws_with(folder)
+        ws.settings.setValue("opensubtitles/chave", "chave-de-teste")
+        ws.settings.setValue("idiomas/legendas", "pt-br,eng")
+        seen = {}
+
+        def look(dlg):
+            seen["name"] = dlg.name.text()
+            seen["labels"] = " | ".join(l.text() for l in dlg.findChildren(QLabel))
+            seen["tree"] = [dlg.tree.topLevelItem(i).child(0).text(0) for i in range(dlg.tree.topLevelItemCount())]
+            dlg.reject()
+        self.b.answer(look)
+        ws.search_online()
+        self.b.idle(ws, 60)
+        self.assertEqual(seen.get("name"), "Lighthouse Watch", "o nome que o site usa, não o título em português")
+        self.assertIn("só 2 legendas, em: espanhol (episódios 7 e 8)", seen["labels"])
+        self.assertIn("o site não tem nenhuma legenda deste episódio", seen["tree"][0])
+        self.assertIn("o site tem deste episódio em espanhol", seen["tree"][1])
+        self.assertEqual(sum("parent_tmdb_id" in s and "languages=" not in s for s in FakeOS.seen), 1, "uma consulta por obra")
 
     # ------------------------------------------------------------------ tradução e transcrição
 

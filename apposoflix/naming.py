@@ -74,7 +74,10 @@ def is_season_dir(name: str) -> bool:
 _RELEASE = re.compile(r"[\s._-]*(?:\bS\d{1,2}(?:E\d+)?\b|\b\d{1,2}x\d{2}\b|\b\d{3,4}p\b|\bWEB(?:-?DL|-?Rip)?\b|"
                       r"\bBlu-?Ray\b|\b(?:BD|BR|DVD|HD|WEB|TV)-?Rip\b|\bB[DR]-?Remux\b|\bHDTV\b|\bDual[ ._-]?Audio\b|\b\d{1,2}CH\b|"
                       r"\bE?AC-?3\b|\bDTS\b|\b[xh]\.?26[45]\b|\bHEVC\b|\bDUAL\b|\bDublado\b|"
-                      r"\bTemporada\s*\d|\bSeason\s*\d|\[).*$", re.I)
+                      r"\bTemporada\s*\d|\bSeason\s*\d|\bComplete\b|\[).*$", re.I)
+
+
+_GROUP = re.compile(r"^\s*(?:\[[^\]]*\]\s*)+(?=\S)")
 
 
 def clean_release_name(name: str) -> str:
@@ -82,7 +85,8 @@ def clean_release_name(name: str) -> str:
     if name.count(".") >= 2 and " " not in name:
         name = name.replace(".", " ")
     name = name.replace("_", " ")
-    cleaned = _RELEASE.sub("", name).strip(" -.")
+    name = _GROUP.sub("", name)          # "[KoreanOPPA] Série (2019) S01…": a marca do grupo na frente
+    cleaned = _RELEASE.sub("", name).strip(" -.([")
     return cleaned or name.strip()
 
 
@@ -156,6 +160,16 @@ LANGUAGES = {
     "kor": Language("kor", "한국어"),
     "chi": Language("chi", "中文"),
     "rus": Language("rus", "Русский"),
+    "hin": Language("hin", "हिन्दी"),
+    "ara": Language("ara", "العربية"),
+    "tur": Language("tur", "Türkçe"),
+    "pol": Language("pol", "Polski"),
+    "dut": Language("dut", "Nederlands"),
+    "swe": Language("swe", "Svenska"),
+    "ukr": Language("ukr", "Українська"),
+    "tha": Language("tha", "ไทย"),
+    "vie": Language("vie", "Tiếng Việt"),
+    "ind": Language("ind", "Bahasa Indonesia"),
     "und": Language("und", ""),
 }
 # Idiomas de legenda preferidos (Configurações → Idiomas); o primeiro é o principal
@@ -164,7 +178,9 @@ _PREFER_SDH = False
 _SAME = {"pt-br": ("pt-br", "por"), "pt-pt": ("pt-pt", "por"), "es-419": ("es-419", "spa")}     # variante não escrita
 _IN_TEXT = {"pt-br": "português", "pt-pt": "português de Portugal", "eng": "inglês", "spa": "espanhol",
             "es-419": "espanhol", "jpn": "japonês", "fre": "francês", "ger": "alemão", "ita": "italiano",
-            "kor": "coreano", "chi": "chinês", "rus": "russo"}
+            "kor": "coreano", "chi": "chinês", "rus": "russo", "hin": "hindi", "ara": "árabe", "tur": "turco",
+            "pol": "polonês", "dut": "holandês", "swe": "sueco", "ukr": "ucraniano", "tha": "tailandês",
+            "vie": "vietnamita", "ind": "indonésio"}
 
 
 def set_preferred(languages: list[str], sdh: bool = False) -> None:
@@ -189,7 +205,19 @@ def is_main(key: str) -> bool:
 
 def in_text(key: str) -> str:
     """Nome do idioma no meio de uma frase em português."""
-    return _IN_TEXT.get(key) or (LANGUAGES[key].name if key in LANGUAGES else key)
+    return _IN_TEXT.get(key) or (OTHER_NAMES[key].lower() if key in OTHER_NAMES else
+                                 LANGUAGES[key].name if key in LANGUAGES else key)
+
+
+_TITLE_NAMES = {"pt-br": "Português Brasileiro", "pt-pt": "Português de Portugal", "es-419": "Espanhol Latino"}
+
+
+def title_name(key: str) -> str:
+    """Nome do idioma para o nome da faixa, em português ("Coreano", "Português Brasileiro"); "" sem idioma."""
+    if not key or key == "und":
+        return ""
+    name = _TITLE_NAMES.get(key) or in_text(key)
+    return name[:1].upper() + name[1:]
 
 
 # Palavras no nome do arquivo → chave em LANGUAGES
@@ -206,6 +234,10 @@ _LANG_TOKENS = {
     "ko": "kor", "kor": "kor", "korean": "kor",
     "zh": "chi", "chi": "chi", "zho": "chi", "chinese": "chi",
     "ru": "rus", "rus": "rus", "russian": "rus",
+    "hin": "hin", "hindi": "hin", "ara": "ara", "arabic": "ara", "tur": "tur", "turkish": "tur", "pol": "pol",
+    "polish": "pol", "dut": "dut", "nld": "dut", "dutch": "dut", "swe": "swe", "swedish": "swe", "ukr": "ukr",
+    "ukrainian": "ukr", "tha": "tha", "thai": "tha", "vie": "vie", "vietnamese": "vie", "ind": "ind",
+    "indonesian": "ind",
 }
 _FORCED = {"forced", "forcada", "forçada", "forcado", "forçado", "signs", "foreign"}
 _SDH = {"sdh", "cc", "hi"}
@@ -291,6 +323,36 @@ def guess_language(path: str | Path) -> str | None:
     if ranked[0] < 10 or ranked[0] < 1.5 * ranked[1]:
         return None
     return best
+
+
+# Português do Brasil ou de Portugal, pelo texto (legenda marcada só "por"; numa série coreana real cada episódio tinha as duas)
+_PT_PT = re.compile(r"\b(?:est(?:ou|ás|á|amos|ão|ava|avas|ávamos|avam)|and(?:o|as|a|amos|am)|fic(?:o|as|a|amos|am))\s+a\s+"
+                    r"[a-zà-ú]+(?:r|-lo|-la|-me|-te|-se)\b|\b(?:estás|tens|queres|podes|sabes|vais|fazes|és|foste|consegues|connosco|"
+                    r"equipa|facto|rapariga|miúdos?|telemóvel|autocarro|comboio|ecrã|vós|fixe|gajos?|pequeno-almoço|casa de banho)\b", re.I)
+_PT_BR = re.compile(r"\b(?:você|vocês|ônibus|trem|garotas?|moleques?|tá|tô|pra|né|banheiro|celular|legal|cara)\b", re.I)
+_GERUND = re.compile(r"\b[a-zà-ú]{2,}(?:ando|endo|indo)\b", re.I)        # "fazendo": no Brasil; em Portugal "a fazer"
+_NOT_GERUND = set("""quando comando segundo mundo fundo profundo entendo arrependo pretendo defendo ofendo compreendo aprendo
+surpreendo dependo estendo prendo rendo vendo lindo bando brando miserando venerando""".split())
+
+
+def portuguese_variant(text: str) -> str | None:
+    """"pt-br", "pt-pt" ou None (pouco texto, ou sem vantagem clara). Gerúndio e "você" × "estar a fazer", "tu" e o vocabulário."""
+    pt = len(_PT_PT.findall(text))
+    br = len(_PT_BR.findall(text)) + sum(w.lower() not in _NOT_GERUND for w in _GERUND.findall(text))
+    if pt + br < 8:
+        return None
+    if br >= 3 * max(pt, 1):
+        return "pt-br"
+    if pt >= 2 * max(br, 1):
+        return "pt-pt"
+    return None
+
+
+def subtitle_variant(path: str | Path) -> str | None:
+    try:
+        return portuguese_variant(_TAGS.sub(" ", read_text(path)))
+    except OSError:
+        return None
 
 
 # Bandeiras para o resumo compacto da lista de vídeos (o nome completo fica na dica e no editor).

@@ -9,6 +9,8 @@ Vale para séries, filmes, animes e qualquer outro vídeo. O exemplo é uma temp
 7. **Escolha onde salvar**, em *Saída desta aba*. Veja [[Organizar a biblioteca]].
 8. **Processar vídeos marcados.**
 
+Cada vídeo pronto fica com a linha **verde** e um ✔ verde. Quando todos os vídeos da aba ficam prontos, a aba também fica verde.
+
 ## Várias coisas ao mesmo tempo
 - **Abas:** uma série numa, um filme na outra. Cada aba tem as suas opções e elas processam ao mesmo tempo.
 - **Várias pastas:** na seta do botão *Abrir*; escolha com Ctrl ou Shift, ou arraste todas juntas.

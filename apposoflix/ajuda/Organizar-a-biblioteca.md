@@ -41,9 +41,9 @@ Evite renomear a pasta depois que ela já está na biblioteca: o programa pode t
 ## Bibliotecas
 ![Bibliotecas em Configurações, Pastas](pastas.jpg)
 
-Cadastre as suas em *Configurações → Pastas*. O app procura as pastas, sugere o tipo de cada uma (séries, filmes, animes, doramas) e você confirma. Com *Biblioteca: Automática*:
+Na primeira vez que você salva *Na biblioteca*, o app procura sozinho as bibliotecas (discos montados, a pasta Vídeos, pastas com nome de servidor de mídia) e mostra o que achou, com o tipo de cada uma: *Usar estas*, *Mudar…* (abre *Configurações → Pastas*) ou *Escolher uma pasta só*. Depois, é lá em *Configurações → Pastas* que você muda o tipo, tira ou põe bibliotecas. Com *Biblioteca: Automática*:
 1. se a obra já está numa biblioteca, o vídeo vai para lá;
-2. se é nova, vai para a do tipo dela. Anime e dorama são reconhecidos pelo TMDB.
+2. se é nova, vai para a do tipo dela. Anime e dorama são reconhecidos pelo TMDB: anime é série animada do Japão, da China, da Coreia ou de outro país do leste da Ásia (filme animado de lá vai para Filmes); dorama é série de lá que não é animação.
 
 Uma biblioteca do tipo *Só quando eu escolher* nunca recebe nada sozinha.
 

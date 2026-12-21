@@ -24,17 +24,32 @@ MODEL_NAME = "ggml-large-v3-turbo.bin"
 MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + MODEL_NAME
 MODEL_SIZE = 1_624_555_275
 
-# chave da interface → código de idioma do Whisper
-WHISPER_LANG = {"eng": "en", "jpn": "ja", "pt-br": "pt", "pt-pt": "pt", "por": "pt", "spa": "es", "es-419": "es",
-                "fre": "fr", "ger": "de", "ita": "it", "kor": "ko", "chi": "zh", "rus": "ru", "ara": "ar",
-                "pol": "pl", "tur": "tr", "dut": "nl", "swe": "sv", "hin": "hi", "tha": "th", "vie": "vi"}
+from .spoken import TO_WHISPER as WHISPER_LANG      # chave da interface → código de idioma do Whisper
 
-# Frases que o Whisper inventa em música, silêncio e créditos
+# Código no nome do arquivo da transcrição ("… [transcrição].ja.srt"); onde o código de 2 letras do whisper confundiria
+# (".hi" é SDH no nome de legenda), vai a chave do app (".hin").
+_SHORT_OK = {"eng", "jpn", "pt-br", "pt-pt", "por", "spa", "es-419", "fre", "ger", "ita", "kor", "chi", "rus"}
+
+
+def transcript_code(key: str) -> str:
+    return WHISPER_LANG.get(key, "und") if key in _SHORT_OK or key == "und" else key
+
+
+# Frases que o Whisper inventa em música, silêncio e créditos: só saem quando se repetem ou estão nos créditos
 HALLUCINATIONS = {
     "thank you", "thank you very much", "thanks for watching", "thank you for watching", "please subscribe",
     "subtitles by the amara org community", "you", "bye", "obrigado", "obrigada", "legendas pela comunidade amara org",
-    "ご視聴ありがとうございました", "お疲れ様でした",
+    "ご視聴ありがとうございました", "お疲れ様でした", "次回予告", "谢谢观看", "谢谢", "감사합니다", "시청해주셔서 감사합니다",
+    "gracias", "merci", "danke", "grazie", "спасибо",
 }
+# ... e estas nunca são fala de verdade num filme (agradecimento de canal, crédito de legendador): saem sempre
+ALWAYS_FAKE = re.compile(
+    r"amara\W*org|thanks? (?:you )?for watching|please subscribe|like and subscribe|ご視聴ありがとうございました|"
+    r"チャンネル登録|字幕由|字幕提供|请不吝点赞|點贊|시청해\s*주셔서|"
+    r"优优独播剧场|YoYo Television Series|Television Series Exclusive|"     # marca d'água de site chinês, em música e silêncio
+    r"sous-titr|untertitel (?:im auftrag|der|von)|sottotitoli (?:creati|a cura)|subt[ií]tulos (?:realizados|por)|"
+    r"gracias por ver|merci d.avoir regard|danke f[üu]rs zuschauen|grazie per la visione|"
+    r"субтитры (?:сделал|создавал|подготовил)|редактор субтитров", re.I)
 
 
 class TranscribeError(RuntimeError):
@@ -154,6 +169,14 @@ def _norm(text: str) -> str:
     return re.sub(r"[^\w]+", " ", text.lower()).strip()
 
 
+def _one_word(text: str) -> bool:
+    words = _norm(text).split()
+    if len(words) != 1:
+        return False
+    w = words[0]
+    return len(w) <= 6 if re.search(r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]", w) else True
+
+
 def clean(cues: list[Cue], duration: float = 0.0) -> list[Cue]:
     # 1. vazias e só pontuação
     cues = [Cue(c.start, c.end, re.sub(r"^\s*-\s*", "", c.text).strip()) for c in cues]
@@ -173,6 +196,9 @@ def clean(cues: list[Cue], duration: float = 0.0) -> list[Cue]:
         count[_norm(c.text)] = count.get(_norm(c.text), 0) + 1
     end_zone = duration * 0.95 if duration else float("inf")
     out = [c for c in out if not (_norm(c.text) in HALLUCINATIONS and (count[_norm(c.text)] > 1 or c.start >= end_zone))]
+    out = [c for c in out if not ALWAYS_FAKE.search(c.text)]
+    # um "trecho" de 15 s ou mais com uma palavra só é o Whisper dando nome à música ("次回予告", "Music")
+    out = [c for c in out if not (c.end - c.start >= 15 and _one_word(c.text))]
     # 4. pedaços curtos sem maiúscula ("it.", "with") emendados na fala anterior
     merged: list[Cue] = []
     for c in out:
@@ -191,15 +217,30 @@ def clean(cues: list[Cue], duration: float = 0.0) -> list[Cue]:
 
 # ---------------------------------------------------------------- transcrição
 
+def spoken_language(info: MediaInfo, audio: Track, should_stop=lambda: False) -> str:
+    """Idioma a pedir ao whisper: o marcado no áudio; sem marca, o que já se ouviu nele ou, se não, ouve agora (~6 s).
+    O "auto" do whisper decide pelos primeiros 30 s, que costumam ser a abertura com música; "" = não deu para saber."""
+    if audio.language in WHISPER_LANG:
+        return audio.language
+    if audio.heard:
+        return audio.heard
+    from .spoken import detect
+    try:
+        guess = detect(info, audio, should_stop=should_stop)
+    except Exception:  # noqa: BLE001 — sem o idioma, o whisper tenta sozinho ("auto")
+        return ""
+    return guess.language if guess else ""
+
+
 def transcribe(info: MediaInfo, audio: Track, dest: Path, progress=None, should_stop=lambda: False,
-               whisper: Path | None = None, model: Path | None = None) -> Path:
+               whisper: Path | None = None, model: Path | None = None, language: str = "") -> Path:
     whisper = whisper or find_whisper()
     model = model or find_model()
     if whisper is None:
         raise TranscribeError("o whisper.cpp (whisper-cli) não foi encontrado")
     if model is None:
         raise TranscribeError("falta o modelo de transcrição (large-v3-turbo)")
-    lang = WHISPER_LANG.get(audio.language, "auto")
+    lang = WHISPER_LANG.get(language or audio.language, "auto")
     with tempfile.TemporaryDirectory(prefix="apposoflix-whisper-") as d:
         wav = Path(d) / "audio.wav"
         af = "pan=mono|c0=FC," if audio.channels >= 6 else ""

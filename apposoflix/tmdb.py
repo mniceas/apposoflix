@@ -152,7 +152,9 @@ class TMDB:
     def _fail(e: Exception):
         if isinstance(e, urllib.error.HTTPError):
             if e.code == 401:
-                raise TMDBError("O TMDB recusou a chave (confira em Configurações).") from e
+                err = TMDBError("O TMDB recusou a chave (confira em Configurações).")
+                err.refused = True
+                raise err from e
             if e.code == 404:
                 raise TMDBError("O TMDB não achou esse título.") from e
             if e.code == 429:
@@ -205,6 +207,21 @@ class TMDB:
                 n = int(x.get("season_number") or 0)
                 if n > 0 and x.get("name"):
                     out.setdefault(n, []).append(x["name"])
+        return out
+
+    def season_translations(self, show_id: int, seasons) -> dict[int, list[str]]:
+        """Nomes de cada temporada em todos os idiomas que o TMDB tem ("Vento Meridionale", "南の風", "Gió Nam"…).
+        Uma pergunta por temporada (guardada no cache): só quando o nome em pt e inglês não bastou."""
+        out: dict[int, list[str]] = {}
+        for n in seasons:
+            if n <= 0:
+                continue
+            try:
+                data = self._get(f"tv/{show_id}/season/{n}/translations")
+            except TMDBError:
+                continue
+            names = [((t.get("data") or {}).get("name") or "").strip() for t in data.get("translations") or []]
+            out[n] = list(dict.fromkeys(x for x in names if x))
         return out
 
     def episode_groups(self, show_id: int) -> list[dict[int, list[tuple[int, int]]]]:
@@ -323,17 +340,54 @@ def search_names(title: str) -> list[str]:
 
 
 def season_by_name(work: Work, names: dict[int, list[str]], text: str) -> int | None:
-    """Temporada cujo nome (em pt ou inglês) aparece no nome do arquivo ou da pasta ("… - Vento Sul - 05" → 4).
-    Só com uma temporada que bate, e nunca pelo nome da própria obra."""
+    """Temporada cujo nome aparece no nome do arquivo ou da pasta ("… - Vento Sul - 05" → 4). Vale em qualquer língua
+    que o TMDB tenha e, no japonês, também escrito em letras latinas ("南の風" = "Minami no Kaze", se o pykakasi
+    estiver instalado). Só com uma temporada que bate, e nunca pelo nome da própria obra."""
     mine = _words(text)
+    flat = _flat(text)
     show = _words(work.title) | _words(work.original_title)
     hits = set()
     for n, titles in names.items():
         for t in titles:
+            if re.fullmatch(r"(?:temporada|season|parte|part|staffel|saison|stagione)?\s*\d+", t.strip().lower()):
+                continue
             words = _words(t) - show
-            if words and words <= mine and not re.fullmatch(r"(?:temporada|season|parte|part)?\s*\d+", t.strip().lower()):
+            if words and words <= mine:
                 hits.add(n)
+                continue
+            for latin in romaji(t):
+                if len(latin) >= 6 and latin in flat and latin not in _flat(work.title + " " + work.original_title):
+                    hits.add(n)
     return hits.pop() if len(hits) == 1 else None
+
+
+def _flat(text: str) -> str:
+    """Só letras e números, sem acento, sem espaço, com as vogais longas do romaji juntas ("Ōkami", "Ookami" → "okami")."""
+    text = re.sub(r"[^\w]+|_", "", _plain(text))
+    return re.sub(r"(?<=[aeiou])[uoh](?![aeiou])|(?<=o)u|(?<=u)u|(?<=a)a|(?<=e)e|(?<=i)i", "", text)
+
+
+_KAKASI = None
+
+
+def romaji(name: str) -> list[str]:
+    """O nome japonês em letras latinas, nas grafias de costume (Hepburn e a de passaporte), já achatado por _flat.
+    Precisa do pykakasi; sem ele, [] (o casamento fica com os nomes que o TMDB tem)."""
+    global _KAKASI
+    if not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", name):
+        return []
+    if _KAKASI is None:
+        try:
+            import pykakasi
+            _KAKASI = pykakasi.kakasi()
+        except Exception:  # noqa: BLE001 — não instalado (é opcional)
+            _KAKASI = False
+    if not _KAKASI:
+        return []
+    parts = _KAKASI.convert(name)
+    out = {_flat(" ".join(x[k] for x in parts)) for k in ("hepburn", "passport", "kunrei")}
+    out |= {o.replace("ha", "wa") for o in out}          # partícula は lida "wa" ("Daiyamondo wa Kudakenai")
+    return sorted(out)
 
 
 def season_by_number(work: Work, episode: int) -> tuple[int, int] | None:
@@ -360,9 +414,19 @@ def renumber(groups: list[dict], keys: list[tuple[int, int]], known: set[tuple[i
     return None
 
 
-def _words(text: str) -> set[str]:
+def _plain(text: str) -> str:
+    """Minúsculas sem acento nas letras latinas; o japonês fica como está (o ゛ de ジ não é acento)."""
     import unicodedata
-    text = "".join(c for c in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(c))
+    out = []
+    for c in unicodedata.normalize("NFD", text.lower()):
+        if unicodedata.combining(c) and out and ord(out[-1]) < 0x250:
+            continue
+        out.append(c)
+    return unicodedata.normalize("NFC", "".join(out))
+
+
+def _words(text: str) -> set[str]:
+    text = _plain(text)
     return set(re.findall(r"[^\W_]+", text)) - {"the", "a", "o", "as", "os", "de", "do", "da", "and", "e", "of"}
 
 

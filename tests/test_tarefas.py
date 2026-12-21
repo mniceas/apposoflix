@@ -270,6 +270,30 @@ class TarefasTest(unittest.TestCase):
             th = ws.tracks.horizontalHeader()
             self.assertGreaterEqual(th.sectionSize(self.A.T_TITLE), th.sectionSizeHint(self.A.T_TITLE))
 
+    def test_marcar_uma_faixa_nao_volta_a_rolagem(self):
+        """Relato do usuário: com 30 legendas, marcar uma lá embaixo fazia a lista de faixas voltar ao começo."""
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QCheckBox
+        ws = self.ws
+        ep = ws.current
+        from apposoflix.plan import Track
+        ep.tracks += [Track("subtitle", stream=10 + i, language="swe", codec="subrip", keep=False) for i in range(30)]
+        ws.resize(1200, 700)
+        ws.show()
+        ws._show_tracks()
+        QTest.qWait(50)
+        bar = ws.tracks.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        ws.tracks.setCurrentCell(0, self.A.T_KIND)          # a linha escolhida é a de cima
+        bar.setValue(bar.maximum())
+        before = bar.value()
+        self.assertGreater(before, 0)
+        row = len(ep.tracks) - 2
+        ws.tracks.cellWidget(row, self.A.T_KEEP).findChild(QCheckBox).setChecked(True)      # centered(): a caixa fica dentro
+        QTest.qWait(50)
+        self.assertTrue(ep.tracks[row].keep)
+        self.assertEqual(bar.value(), before)
+
     def test_nome_editado_aparece_como_personalizado_so_neste_video(self):
         from PySide6.QtTest import QTest
         ws, (a, b, c) = self.ws, self.ws.episodes

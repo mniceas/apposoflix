@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 PAGES_DIR = Path(__file__).parent / "ajuda"
 WIKI_URL = "https://github.com/mniceas/apposoflix/wiki"
-ORDER = ("Home", "Instalação", "Primeiros passos", "Faixas e idiomas", "Buscar e sincronizar legendas",
+ORDER = ("Home", "Novidades", "Instalação", "Primeiros passos", "Faixas e idiomas", "Buscar e sincronizar legendas",
          "Traduzir e transcrever", "Organizar a biblioteca", "Verificar os vídeos", "Formatos e compressão", "Configurações",
          "Atalhos de teclado", "Dúvidas e problemas", "Desenvolvimento")
 _LINK = re.compile(r"\[\[(.+?)\]\]")

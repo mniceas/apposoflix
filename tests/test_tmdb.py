@@ -105,8 +105,8 @@ class TermosTest(unittest.TestCase):
         ep = SimpleNamespace(pair=Pair(Path("/v/Minha Serie (2020)/S1/Minha Serie S01E01.mkv"), EpisodeKey(1, 1)),
                              ident=Identity("serie", "Título do TMDB", 2020, 9), work=SimpleNamespace(overview="sinopse", original_title="X"),
                              ep_info=SimpleNamespace(overview="sinopse"))
-        scene = TranslateWorker.scene(ep)
-        self.assertEqual((scene.title, scene.overview, scene.characters), ("Minha Serie", "", []))
+        scene = TranslateWorker([], Path("/tmp"), "m", None).scene(ep)
+        self.assertEqual((scene.title, scene.overview, scene.characters, scene.glossary), ("Minha Serie", "", [], []))
 
     def test_guardado_por_muito_tempo_e_apagado(self):
         with tempfile.TemporaryDirectory() as d:

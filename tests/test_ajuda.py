@@ -59,9 +59,9 @@ class AjudaTest(unittest.TestCase):
             with mock.patch.object(A, "QSettings", lambda *_: s):
                 w = A.MainWindow()
             self.addCleanup(w.deleteLater)
-            texts = [a.text() for a in w.help_btn.menu().actions() if not a.isSeparator()]
-            self.assertEqual(texts, ["Documentação", "Atalhos de teclado", "Wiki na internet", "Relatar um erro…",
-                                     "Sobre o ApposoFlix"])
+            texts = [a.text() for a in w.help_btn.menu().actions() if not a.isSeparator() and a.isVisible()]
+            self.assertEqual(texts, ["Documentação", "Atalhos de teclado", "Wiki na internet", "Novidades desta versão",
+                                     "Relatar um erro…", "Sobre o ApposoFlix"])
             self.assertIsNone(w.tabs.cornerWidget())           # "Nova aba" só na barra (e Ctrl+T)
             w.actions_by_name["nova_aba"].trigger()
             self.assertEqual(w.tabs.count(), 2)

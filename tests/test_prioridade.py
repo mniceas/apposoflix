@@ -85,7 +85,7 @@ class CompararTest(Base):
         self.patch(autosync, "sync_with_transcript", lambda *_: next(got))
         self.patch(self.A.SyncWorker, "AT_ONCE", 1)
         for name, fake in (("find_whisper", lambda: Path("w")), ("find_model", lambda: Path("m")),
-                           ("transcribe", lambda info, audio, path, *_: (path.parent.mkdir(parents=True, exist_ok=True),
+                           ("transcribe", lambda info, audio, path, *_, **__: (path.parent.mkdir(parents=True, exist_ok=True),
                                                                          path.write_text(SRT)))):
             p = mock.patch(f"apposoflix.transcribe.{name}", fake)
             p.start()

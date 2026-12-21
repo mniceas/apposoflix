@@ -102,6 +102,9 @@ class FakeTMDB:
     def episode_groups(self, show_id):
         return []
 
+    def season_translations(self, show_id, seasons):
+        return {}
+
     def details(self, kind, id_):
         return next(w for (k, _), w in self.works.items() if w.id == id_)
 
@@ -153,7 +156,8 @@ class Bench:
 
         def popen(cmd, *a, **k):
             name = os.path.basename(str(cmd[0] if isinstance(cmd, (list, tuple)) else str(cmd).split()[0]))
-            if name not in ALLOWED:
+            own = str(cmd[0] if isinstance(cmd, (list, tuple)) else "").startswith(str(self.root))   # programa falso do teste
+            if name not in ALLOWED and not own:
                 self.blocked.append(name)
                 raise FileNotFoundError(2, "barrado na bancada", name)
             return _REAL_POPEN(cmd, *a, **k)
@@ -181,7 +185,27 @@ class Bench:
         def problem(what, error):
             self.problems.append(f"{what}: {type(error).__name__}: {error}")
 
-        patches = [mock.patch("subprocess.Popen", popen), mock.patch("urllib.request.urlopen", urlopen),
+        real_single = QTimer.singleShot
+        self.scheduled: dict[int, float] = {}       # QTimer.singleShot ainda não disparados: id → quando dispara
+
+        def single_shot(ms, *rest):
+            """Anota os passos agendados, para idle() saber que ainda vem coisa (em vez de esperar um tempo fixo)."""
+            fn = rest[-1] if rest else None
+            if len(rest) != 1 or not callable(fn):
+                return real_single(ms, *rest)
+            key = id(object())
+            self.scheduled[key] = time.time() + ms / 1000
+
+            def run():
+                self.scheduled.pop(key, None)
+                fn()
+            owner = getattr(fn, "__self__", None)
+            if owner is not None and hasattr(owner, "metaObject"):
+                return real_single(ms, owner, run)          # morre junto com o dono, como o original
+            return real_single(ms, run)
+
+        patches = [mock.patch.object(QTimer, "singleShot", staticmethod(single_shot)),
+                   mock.patch("subprocess.Popen", popen), mock.patch("urllib.request.urlopen", urlopen),
                    mock.patch.object(runner, "trash", trash), mock.patch.object(A, "trash", trash),
                    mock.patch.object(logbook, "captured", captured), mock.patch.object(logbook, "problem", problem),
                    mock.patch.object(A, "tmdb_client", lambda *_: self.tmdb),
@@ -249,21 +273,39 @@ class Bench:
             time.sleep(0.01)
         raise AssertionError(f"{what} não terminou em {timeout} s")
 
+    SOON = 1.0      # temporizador que dispara em até 1 s conta como tarefa por vir (os do app: 0–400 ms)
+    CALM = 0.08     # e, sem nada agendado, mais este tanto de calma (o fecha-janelas roda a cada 30 ms)
+
+    def pending(self) -> bool:
+        """Algo agendado para logo: QTimer.singleShot, temporizador de disparo único ativo ou janela/menu por fechar."""
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication, QDialog, QMenu
+        now = time.time()
+        if any(now - 0.5 < at for at in self.scheduled.values()):
+            return True
+        for top in QApplication.topLevelWidgets():
+            if top.isVisible() and (isinstance(top, QMenu) or isinstance(top, QDialog) and top.isModal()):
+                return True
+            for t in top.findChildren(QTimer):
+                if t.isActive() and t.isSingleShot() and 0 <= t.remainingTime() <= self.SOON * 1000:
+                    return True
+        return False
+
     def idle(self, ws, timeout=30.0):
-        """Até a aba não ter nenhuma tarefa (ler, identificar, processar, sincronizar)."""
+        """Até a aba não ter nenhuma tarefa (ler, identificar, processar, sincronizar) nem passo agendado."""
         def quiet():
-            return not (ws.busy() or ws.busy_ai() or ws.auto.running() or ws.auto_queue
-                        or any(ep.info is None and not ep.error for ep in ws.episodes))
+            return not (ws.busy() or ws.busy_ai() or ws.auto.running() or ws.auto_queue or ws.listen_queue or ws.burn_queue
+                        or any(ep.info is None and not ep.error for ep in ws.episodes) or self.pending())
         end = time.time() + timeout
         calm = None
-        while True:                        # calma por 0,4 s seguidos: passos agendados (QTimer) começam nesse meio-tempo
+        while True:
             self.wait(quiet, max(0.1, end - time.time()), "a aba")
             calm = calm or time.time()
             self.app.processEvents()
             time.sleep(0.01)
             if not quiet():
                 calm = None
-            elif time.time() - calm > 0.4:
+            elif time.time() - calm > self.CALM:
                 return
 
     def window(self):

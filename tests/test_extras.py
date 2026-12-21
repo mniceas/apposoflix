@@ -78,6 +78,10 @@ class ReleaseNameTest(unittest.TestCase):
         self.assertEqual(c("Nora Vidal and the Lanterns S03E01-02.1080p.WEB-DL.DUAL.5.1"), "Nora Vidal and the Lanterns")
         self.assertEqual(c("Nora.Vidal.and.the.Lanterns.S03E03-04.1080p.WEB-DL.x264.DUAL.5.1"), "Nora Vidal and the Lanterns")
         self.assertEqual(c("Nora Vidal e os Lampiões S03E05-06 WEB-DL 1080p x264 DUAL 5.1"), "Nora Vidal e os Lampiões")
+        # marca do grupo na frente (relato do usuário: o TMDB não achava nada)
+        self.assertEqual(c("[OppaSubs] Reino Sombrio (2019) S01 + S02 Complete1080p WEB-DL.x264 ENG Subbed"), "Reino Sombrio (2019)")
+        self.assertEqual(c("[Grupo] Mirante S01 Complete 1080p WEB-DL"), "Mirante")
+        self.assertEqual(c("[Só colchete]"), "[Só colchete]")
 
     def test_nao_mexe_em_nome_normal(self):
         from apposoflix.naming import clean_release_name as c

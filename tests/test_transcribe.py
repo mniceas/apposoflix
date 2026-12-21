@@ -17,6 +17,12 @@ class CleanTest(unittest.TestCase):
         # um "Thank you." de verdade no meio do episódio fica
         self.assertEqual(len(clean([Cue(5, 6, "Thank you."), Cue(8, 9, "You're welcome.")], 2700)), 2)
 
+    def test_marca_dagua_de_site_chines(self):
+        # o whisper escreve a marca d'água de um site de vídeos chinês na abertura com música
+        cues = [Cue(0, 4.2, "优优独播剧场——YoYo Television Series Exclusive"), Cue(60, 62, "爹 娘"),
+                Cue(89, 91, "一步步走到了现在")]
+        self.assertEqual([c.text for c in clean(cues, 2100)], ["爹 娘", "一步步走到了现在"])
+
     def test_emenda_pedacos_e_limita_duracao(self):
         cues = [Cue(1, 4, "Athena became obsessed with"), Cue(4.1, 4.5, "it."), Cue(10, 40, "Long one.")]
         out = clean(cues)

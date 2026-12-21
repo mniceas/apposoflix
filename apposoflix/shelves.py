@@ -147,21 +147,29 @@ def suggest(where: list[Path] | None = None) -> list[Shelf]:
 _LISTED: dict[Path, tuple[float, dict]] = {}
 
 
+def _title_key(text: str) -> str:
+    """"Obra: Subtítulo" e a pasta "Obra - Subtítulo" (o ":" não vale no NTFS) são o mesmo nome."""
+    return " ".join(_plain(text).replace("-", " ").split())
+
+
 def _works(folder: Path) -> dict[str, set]:
     """{nome da obra: anos} que já estão na biblioteca. Guardado por 30 s: a janela pergunta a toda hora."""
     when, names = _LISTED.get(folder, (0.0, {}))
     if not when or time.monotonic() - when > 30:
         names = {}
         for e in _entries(folder):
-            names.setdefault(_plain(strip_year(e.name)), set()).add(guess_year(e.name))
+            names.setdefault(_title_key(strip_year(e.name)), set()).add(guess_year(e.name))
         _LISTED[folder] = (time.monotonic(), names)
     return names
 
 
 def _has(shelf: Shelf, ident: Identity, work) -> bool:
+    from .library import existing_folder
+    if existing_folder(shelf.folder, ident):         # a pasta com o código do TMDB, em qualquer idioma
+        return True
     names = _works(shelf.folder)
     for title in {ident.title, getattr(work, "title", ""), getattr(work, "original_title", "")} - {""}:
-        years = names.get(_plain(title))
+        years = names.get(_title_key(title))
         if years and (not ident.year or None in years or ident.year in years):
             return True
     return False
@@ -170,11 +178,13 @@ def _has(shelf: Shelf, ident: Identity, work) -> bool:
 def kind_of(ident: Identity, work=None) -> str:
     if work is None:
         return ident.kind
+    # série animada do Japão, da China, da Coreia… é anime (pedido do usuário: um desenho chinês ia para Séries); filme animado
+    # desses países vai para Filmes (pedido dele); só o japonês vai para "Filmes de anime", e só se existir essa biblioteca
     if ident.kind == "filme":
         return "filme_anime" if work.animation and "JP" in set(work.countries) else "filme"
     countries = set(work.countries)
     if work.animation:
-        return "anime" if "JP" in countries else "serie"
+        return "anime" if countries & ASIA else "serie"
     return "dorama" if countries & ASIA else "serie"
 
 

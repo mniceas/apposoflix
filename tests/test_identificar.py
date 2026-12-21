@@ -34,6 +34,9 @@ class FakeTMDB:
     def episode_groups(self, show_id):
         return []
 
+    def season_translations(self, show_id, seasons):
+        return {}
+
     def details(self, kind, id_):
         return next(w for w in SERIES + MOVIES if w.id == id_ and w.kind == kind)
 
@@ -213,6 +216,7 @@ class TemporadaPeloTMDBTest(unittest.TestCase):
                 season_list=[(1, "Primeira Viagem", 26), (2, "As Ilhas", 48), (3, "O Farol", 39), (4, "Vento Sul", 39)])
     NAMES = {1: ["Primeira Viagem", "Old Blood"], 2: ["As Ilhas", "Crusaders"], 3: ["Diamante", "Diamond"],
              4: ["Vento Sul", "South Wind"]}
+    OTHERS = {1: ["Premier Voyage"], 2: ["Le Isole"], 3: ["ダイヤモンド"], 4: ["Vento Meridionale", "南の風", "Viento del Sur"]}
 
     def keys(self, *names):
         from apposoflix.app import Episode, MetadataWorker
@@ -221,6 +225,7 @@ class TemporadaPeloTMDBTest(unittest.TestCase):
         from apposoflix.tmdb import season_by_name, season_by_number
         client = FakeTMDB()
         client.season_names = lambda _id: self.NAMES
+        client.season_translations = lambda _id, _n: self.OTHERS
         eps = [Episode(Pair(Path(n), episode_key(Path(n)))) for n in names]
         got = MetadataWorker(client, [eps])._seasons(self.WORK, eps, season_by_name, season_by_number)
         return [got[id(e)].label() if got.get(id(e)) else ("?" if id(e) in got else None) for e in eps]
@@ -228,6 +233,18 @@ class TemporadaPeloTMDBTest(unittest.TestCase):
     def test_pelo_nome_da_parte(self):
         self.assertEqual(self.keys("/a/Aventuras de Kazemori - South Wind/Kazemori - South Wind - 05.mkv",
                                    "/a/Aventuras de Kazemori/Kazemori Vento Sul - 06.mkv"), ["S04E05", "S04E06"])
+
+    def test_pelo_nome_em_outra_lingua(self):
+        self.assertEqual(self.keys("/a/Kazemori - Vento Meridionale/Kazemori - Vento Meridionale - 05.mkv",
+                                   "/a/風森の冒険 南の風/風森の冒険 南の風 06.mkv"), ["S04E05", "S04E06"])
+
+    def test_pelo_nome_japones_em_letras_latinas(self):
+        try:
+            import pykakasi  # noqa: F401
+        except ImportError:
+            self.skipTest("pykakasi não instalado (é opcional)")
+        self.assertEqual(self.keys("/a/Kazemori no Bouken - Minami no Kaze/Kazemori no Bouken - Minami no Kaze - 07.mkv"),
+                         ["S04E07"])
 
     def test_numeracao_corrida(self):
         self.assertEqual(self.keys("/a/Aventuras de Kazemori/Aventuras de Kazemori - 118.mkv"), ["S04E05"])

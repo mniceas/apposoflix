@@ -63,5 +63,58 @@ class ElencoTest(unittest.TestCase):
         self.assertTrue(user.endswith("7: You send for me, Emily?"))
 
 
+class PeloInglesTest(unittest.TestCase):
+    """Japonês, chinês, coreano… passam pelo inglês; espanhol e inglês vão direto."""
+
+    def run_with(self, lang, cues):
+        import re
+        from unittest import mock
+        from apposoflix import translate
+        asked = []
+
+        def fake_chat(model, system, user, base="", think=False):
+            asked.append("en" if "into English" in user else "pt")
+            body = user.rsplit("\n\n", 1)[-1]
+            tag = "EN~" if asked[-1] == "en" else "PT~"          # sem colchetes: [isto] é tirado como efeito sonoro
+            return "\n".join(re.sub(r"^(\d+): ", rf"\1: {tag} ", line) for line in body.splitlines() if re.match(r"\d+: ", line))
+        with mock.patch.object(translate, "chat", fake_chat), mock.patch.object(translate, "unload", lambda *a, **k: None):
+            out = translate.translate_cues(cues, lang, translate.model_for(translate.FAST))
+        return asked, out
+
+    def test_japones_vai_pelo_ingles(self):
+        from apposoflix.transcribe import Cue
+        cues = [Cue(1, 2, "これで二度目だ"), Cue(2.1, 3, "お前が問題を起こすのは"), Cue(5, 6, "行くぞ")]
+        asked, out = self.run_with("jpn", cues)
+        self.assertEqual(asked, ["en", "pt"])
+        self.assertEqual([round(c.start, 1) for c in out], [1.0, 2.1, 5.0])          # os tempos ficam
+        self.assertTrue(all("EN~" in c.text for c in out), [c.text for c in out])        # tudo passou pelo inglês
+        self.assertTrue(out[0].text.startswith("PT~") and out[2].text.startswith("PT~"))  # e depois pelo português
+
+    def test_espanhol_vai_direto(self):
+        from apposoflix.transcribe import Cue
+        asked, _ = self.run_with("spa", [Cue(1, 2, "Hola."), Cue(3, 4, "¿Cómo estás?")])
+        self.assertEqual(asked, ["pt"])
+
+
+class LotesTest(unittest.TestCase):
+    def test_modelo_que_pula_numeros_nao_vira_centenas_de_chamadas(self):
+        """O modelo devolve no máximo 5 linhas numeradas (junta as outras). Antes: cada lote de 20 era refeito pela metade,
+        sempre; agora os lotes seguintes já vão menores."""
+        import re
+        from unittest import mock
+        from apposoflix import translate
+        calls = []
+
+        def fake_chat(model, system, user, base=None):
+            calls.append(1)
+            body = [l for l in user.rsplit("\n\n", 1)[-1].splitlines() if re.match(r"\d+: ", l)]
+            return "\n".join(re.sub(r"^(\d+): ", r"\1: pt ", l) for l in body[:5])
+        lines = [f"fala {n}" for n in range(200)]
+        with mock.patch.object(translate, "chat", fake_chat):
+            out = translate.translate_lines(lines, "eng", translate.model_for(translate.FAST))
+        self.assertEqual(out, [f"pt fala {n}" for n in range(200)])
+        self.assertLess(len(calls), 60, "com lotes de 20 fixos eram 70 chamadas; agora 50 (o mínimo, lotes de 5, seria 40)")
+
+
 if __name__ == "__main__":
     unittest.main()

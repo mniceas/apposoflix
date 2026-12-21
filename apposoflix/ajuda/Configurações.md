@@ -5,11 +5,11 @@
 | Seção | O que tem |
 |---|---|
 | **Status** | O que está pronto e o que falta |
-| **Geral** | Notificação ao terminar, aviso de placa ou processador ocupado, exportar e importar |
-| **Idiomas e legendas** | Ordem dos idiomas, SDH, sincronia sozinha, áudio padrão, idioma dos metadados |
+| **Geral** | Notificação ao terminar, aviso de placa ou processador ocupado, procurar versão nova ao abrir, exportar e importar |
+| **Idiomas e legendas** | Ordem dos idiomas, SDH, sincronia sozinha, áudio padrão, descobrir o idioma do áudio pelo som, idioma dos metadados |
 | **Pastas** | Programa de mídia, bibliotecas, pasta inicial, espaço usado pelo app |
 | **Novas abas** | Com que opções de saída uma aba começa |
-| **Contas e chaves (API)** | OpenSubtitles e TMDB |
+| **Contas e chaves (API)** | OpenSubtitles, TMDB e SubDL |
 | **Tradução e transcrição** | Modelos |
 | **Atalhos de teclado** | Todos podem ser trocados |
 
@@ -22,6 +22,13 @@
 1. Crie uma conta em [opensubtitles.com](https://www.opensubtitles.com).
 2. Em [consumers](https://www.opensubtitles.com/consumers), crie uma chave.
 3. Cole a chave e clique em **Conectar**. Usuário e senha são opcionais e aumentam a cota do dia. Use o **nome de usuário**, não o e-mail.
+
+## Chave do SubDL (opcional, mais legendas)
+Com ela, *Buscar legendas* procura também no SubDL. O app nunca pede a senha do site.
+1. Crie uma conta em [subdl.com](https://subdl.com) e gere a chave da API.
+2. Cole em *Contas e chaves (API)* e clique em **Conectar**.
+
+Ao abrir, o app confere sozinho as contas pela internet, em segundo plano e no máximo a cada 6 horas. Se alguma chave for recusada, o botão **Configurações** fica com um alerta e o *Status* mostra qual. Sem internet, nada muda.
 
 As chaves ficam no arquivo de configurações, legível só pela sua conta, sem criptografia. A senha só é gravada se você marcar *Lembrar a senha*.
 

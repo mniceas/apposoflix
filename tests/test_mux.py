@@ -100,7 +100,7 @@ class MuxTest(unittest.TestCase):
         self.assertEqual((audio["tags"]["language"], audio["disposition"]["default"]), ("por", 1))
         subs = streams[2:]
         titles = [s["tags"].get("title") for s in subs]
-        self.assertEqual(titles, ["Inglês (original)", "English", "Português (Brasil) (forçada)", "Português (Brasil)"])
+        self.assertEqual(titles, ["Inglês (original)", "Inglês", "Português Brasileiro (forçada)", "Português Brasileiro"])
         pt = subs[3]
         self.assertEqual((pt["tags"]["language"], pt["disposition"]["default"], pt["disposition"]["forced"]), ("por", 1, 0))
         self.assertEqual((subs[2]["disposition"]["default"], subs[2]["disposition"]["forced"]), (0, 1))
@@ -131,7 +131,7 @@ class MuxTest(unittest.TestCase):
         self.assertTrue(all(s["codec_name"] == "mov_text" for s in subs))
         pt = subs[3]
         self.assertEqual((pt["tags"]["language"], pt["disposition"]["default"]), ("por", 1))
-        self.assertEqual(pt["tags"].get("handler_name"), "Português (Brasil)")
+        self.assertEqual(pt["tags"].get("handler_name"), "Português Brasileiro")
         self.assertIn("Ação! Você está aí?", self.sub_text(final, 3))
 
     def test_atrasar_legenda(self):
@@ -249,6 +249,10 @@ class MuxTest(unittest.TestCase):
         shutil.copy(self.video, video)
         (old / "poster.jpg").write_bytes(b"x")
         (old / "Kazemori.pt-BR.srt").write_text("1\n", encoding="utf-8")
+        trick = old / "trickplay"                          # prévias da barra de tempo que o servidor de mídia cria
+        trick.mkdir()
+        for name in ("Kazemori.2017.1080p-320.bif", "Kazemori.2017.1080p-manifest.json", ".ignore"):
+            (trick / name).write_bytes(b"x")
         keep = lib / "Outro (2020)"
         keep.mkdir()
         (keep / "Outro (2020).mkv").write_bytes(b"x")
@@ -292,6 +296,19 @@ class MuxTest(unittest.TestCase):
         plan = build(info, [], Options(container="mkv"))
         self.assertNotEqual(plan.output, self.video)
         self.assertIn("[ApposoFlix]", plan.output.name)
+
+
+class NomeDaFaixaTest(unittest.TestCase):
+    """Faixa sem nome vai com o nome do idioma em português (pedido do usuário)."""
+
+    def test_nome_pelo_idioma(self):
+        from apposoflix.plan import Track
+        self.assertEqual(Track("audio", stream=1, language="kor").final_title(), "Coreano")
+        self.assertEqual(Track("subtitle", stream=2, language="pt-br").final_title(), "Português Brasileiro")
+        self.assertEqual(Track("subtitle", stream=3, language="swe", forced=True).final_title(), "Sueco (forçada)")
+        self.assertEqual(Track("audio", stream=1, language="eng", forced=True).final_title(), "Inglês", "áudio não leva (forçada)")
+        self.assertEqual(Track("audio", stream=1, language="und").final_title(), "", "sem idioma, sem nome")
+        self.assertEqual(Track("audio", stream=1, language="kor", title="Original").final_title(), "Original", "nome que já tem fica")
 
 
 if __name__ == "__main__":

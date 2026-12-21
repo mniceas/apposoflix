@@ -47,6 +47,7 @@ class MediaInfo:
     streams: list[Stream] = field(default_factory=list)
     title: str = ""                # título interno do arquivo
     start: float = 0.0             # em que tempo o arquivo começa (o ffmpeg desconta ao extrair)
+    variants: dict = field(default_factory=dict)   # faixa → "pt-br"/"pt-pt" pelo texto (legenda marcada só "por")
 
     def of(self, kind: str) -> list[Stream]:
         return [s for s in self.streams if s.kind == kind]

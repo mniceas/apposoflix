@@ -1,5 +1,5 @@
 Name:           apposoflix
-Version:        0.6.3
+Version:        0.6.4
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
 License:        GPL-3.0-only
@@ -61,6 +61,20 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 %{_metainfodir}/io.github.mniceas.ApposoFlix.metainfo.xml
 
 %changelog
+* Mon Dec 21 2026 Matheus Nicéas - 0.6.4-1
+- Idioma do áudio descoberto pelo som (6 trechos, conferidos pelo texto); áudio marcado errado avisa
+- Transcrição no idioma ouvido; tradução de japonês, chinês, coreano e afins passando pelo inglês
+- Sincronia por trechos quando o atraso muda no meio do episódio; trechos falsos na abertura saem
+- Temporada pelo nome da parte em qualquer língua do TMDB (e em romaji, com o pykakasi)
+- Na primeira vez salvando na biblioteca, o app procura as bibliotecas e oferece as que achou
+- Legenda já queimada na imagem reconhecida: o app avisa que não precisa de outra
+- SubDL na busca de legendas; a busca mostra o que o site tem quando nada sai nos seus idiomas
+- Sincronia pelo texto da transcrição traduzida e nomes da série na tradução (das legendas dos outros episódios)
+- Variante do português (Brasil ou Portugal) pelo texto; faixa sem nome ganha o nome do idioma
+- Série animada asiática vai para Animes; pasta "[Grupo] Série (Ano)…" reconhecida
+- Vídeos processados em verde; contas conferidas sozinhas ao abrir
+- Atualização dentro do app (botão no canto da barra) e página de novidades na Ajuda
+
 * Mon Dec 21 2026 Matheus Nicéas - 0.6.3-1
 - Telas pequenas: a janela se adapta ao tamanho, sem barras de rolagem nos painéis
 - Nomes de download (BrRip, 6CH, Dual Audio…) não viram mais número de episódio; filme não é tratado como série

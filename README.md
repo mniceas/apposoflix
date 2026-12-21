@@ -29,11 +29,11 @@ Baixe em [releases](https://github.com/mniceas/apposoflix/releases/latest).
 
 **Flatpak** (qualquer distribuição):
 
-    flatpak install --user ApposoFlix-0.6.3.flatpak
+    flatpak install --user ApposoFlix-0.6.4.flatpak
 
 **RPM** (Fedora; o segundo pacote é opcional, para gerar legenda pelo áudio):
 
-    sudo dnf install ./apposoflix-0.6.3-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
+    sudo dnf install ./apposoflix-0.6.4-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
 
 ## Aprender a usar
 
