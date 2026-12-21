@@ -8,6 +8,8 @@ Exigência do TMDB: mostrar "Este produto usa a API do TMDB, mas não é endossa
 from __future__ import annotations
 
 import hashlib
+import http.client
+import math
 import json
 import re
 import time
@@ -22,6 +24,7 @@ from . import __version__
 API = "https://api.themoviedb.org/3/"
 IMAGES = "https://image.tmdb.org/t/p/"
 TIMEOUT = 20
+RETRIES = (0.7, 2.0)          # espera antes da 2ª e da 3ª tentativa
 CACHE_DAYS = 7
 KEEP_DAYS = 150                    # os termos do TMDB não deixam guardar nada por mais de 6 meses
 NOTICE = "Este produto usa o TMDB e as APIs do TMDB, mas não é endossado, certificado nem aprovado de outra forma pelo TMDB."
@@ -52,6 +55,7 @@ class Work:
     tvdb_id: int | None = None
     countries: list[str] = field(default_factory=list)      # "JP", "KR"… (com animation, diz se é anime ou dorama)
     animation: bool = False
+    season_list: list = field(default_factory=list)          # [(número, nome, episódios)], sem os especiais (0)
 
     @property
     def url(self) -> str:
@@ -124,10 +128,29 @@ class TMDB:
         headers = {"Accept": "application/json", "User-Agent": f"ApposoFlix/{__version__}"}
         if bearer:
             headers["Authorization"] = f"Bearer {self.key}"
-        try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=TIMEOUT) as r:
-                raw = r.read()
-        except urllib.error.HTTPError as e:
+        for wait in (*RETRIES, None):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=TIMEOUT) as r:
+                    raw = r.read()
+                break
+            except urllib.error.HTTPError as e:
+                if wait is None or e.code not in (429, 500, 502, 503, 504):
+                    self._fail(e)
+                retry = e.headers.get("Retry-After") if e.headers else None
+                time.sleep(min(5.0, float(retry)) if retry and retry.replace(".", "").isdigit() else wait)
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
+                why = getattr(e, "reason", e)
+                dropped = isinstance(why, (ConnectionResetError, ConnectionAbortedError, TimeoutError,
+                                           http.client.RemoteDisconnected, http.client.IncompleteRead))
+                if wait is None or not dropped:     # caiu no meio (muitos pedidos juntos): tenta de novo; sem rede, desiste já
+                    self._fail(e)
+                time.sleep(wait)
+        self._store(name, raw)
+        return json.loads(raw)
+
+    @staticmethod
+    def _fail(e: Exception):
+        if isinstance(e, urllib.error.HTTPError):
             if e.code == 401:
                 raise TMDBError("O TMDB recusou a chave (confira em Configurações).") from e
             if e.code == 404:
@@ -135,10 +158,7 @@ class TMDB:
             if e.code == 429:
                 raise TMDBError("Muitos pedidos seguidos ao TMDB; tente de novo em alguns segundos.") from e
             raise TMDBError(f"O TMDB respondeu com erro {e.code}.") from e
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise TMDBError(f"Sem conexão com o TMDB ({getattr(e, 'reason', e)}).") from e
-        self._store(name, raw)
-        return json.loads(raw)
+        raise TMDBError(f"Sem conexão com o TMDB ({getattr(e, 'reason', e)}).") from e
 
     # ------------------------------------------------------------ API
 
@@ -158,6 +178,56 @@ class TMDB:
         out = [self._work(kind, item) for item in data.get("results") or []]
         if not out and year:          # ano do arquivo errado (ex.: ano da temporada, não da estreia)
             return self.search(kind, query, None)
+        return out
+
+    def find(self, kind: str, title: str, year: int | None = None) -> tuple[list[Work], str]:
+        """search() que, sem resultado, tenta o nome sem "OVA"/"Especial" e sem a parte depois de " - "
+        ("Obra - Parte Dourada - 05" → "Obra"). Devolve (resultados, nome que achou)."""
+        tried = set()
+        for name in search_names(title):
+            if name.lower() in tried:
+                continue
+            tried.add(name.lower())
+            found = self.search(kind, name, year)
+            if found:
+                return found, name
+        return [], title
+
+    def season_names(self, show_id: int) -> dict[int, list[str]]:
+        """Nomes de cada temporada em português e em inglês ("Vento Sul", "South Wind")."""
+        out: dict[int, list[str]] = {}
+        for lang in (self.language, "en-US"):
+            try:
+                data = self._get(f"tv/{show_id}", language=lang)
+            except TMDBError:
+                continue
+            for x in data.get("seasons") or []:
+                n = int(x.get("season_number") or 0)
+                if n > 0 and x.get("name"):
+                    out.setdefault(n, []).append(x["name"])
+        return out
+
+    def episode_groups(self, show_id: int) -> list[dict[int, list[tuple[int, int]]]]:
+        """Outras numerações da série ("Seasons", "DVD"…): para cada uma, {temporada nela: [(temporada, episódio) do TMDB]}."""
+        try:
+            listed = self._get(f"tv/{show_id}/episode_groups").get("results") or []
+        except TMDBError:
+            return []
+        out = []
+        for g in sorted(listed, key=lambda g: (g.get("type") != 6, -int(g.get("group_count") or 0))):
+            try:
+                data = self._get(f"tv/episode_group/{g['id']}")
+            except (TMDBError, KeyError):
+                continue
+            seasons = {}
+            for grp in data.get("groups") or []:
+                m = re.search(r"(\d+)\s*$", grp.get("name") or "")
+                n = int(m.group(1)) if m else int(grp.get("order") or 0)
+                eps = sorted(grp.get("episodes") or [], key=lambda e: int(e.get("order") or 0))
+                if n > 0 and eps:
+                    seasons[n] = [(int(e.get("season_number") or 0), int(e.get("episode_number") or 0)) for e in eps]
+            if seasons:
+                out.append(seasons)
         return out
 
     def details(self, kind: str, id_: int) -> Work:
@@ -212,7 +282,9 @@ class TMDB:
             seasons=int(d.get("number_of_seasons") or 0), runtime=int(d.get("runtime") or 0),
             imdb_id=ext.get("imdb_id") or d.get("imdb_id") or "", tvdb_id=ext.get("tvdb_id"),
             countries=list(d.get("origin_country") or [c.get("iso_3166_1") for c in d.get("production_countries") or []]),
-            animation=any(g.get("id") == 16 for g in d.get("genres") or []) or 16 in (d.get("genre_ids") or []))
+            animation=any(g.get("id") == 16 for g in d.get("genres") or []) or 16 in (d.get("genre_ids") or []),
+            season_list=[(int(x.get("season_number") or 0), x.get("name") or "", int(x.get("episode_count") or 0))
+                         for x in d.get("seasons") or [] if int(x.get("season_number") or 0) > 0])
 
 
 def best_match(results: list[Work], title: str, year: int | None) -> Work | None:
@@ -228,6 +300,77 @@ def best_match(results: list[Work], title: str, year: int | None) -> Work | None
             s += 10
         if year and w.year:
             s += 8 if w.year == year else (3 if abs(w.year - year) <= 1 else 0)
-        s += min(w.votes, 5000) / 1000
+        s += min(5.0, math.log10(w.votes + 1) * 1.5)          # 1.600 votos ≈ +4,8; nenhum = 0
+        if _EXTRAS.search(f"{w.title} {w.original_title}"):
+            s += 8 if _EXTRAS.search(title) else -15  # "The Making of …", bastidores: só quando o arquivo é isso
         return s
     return max(enumerate(results), key=lambda x: score(x[1], x[0]))[1]
+
+
+_EXTRAS = re.compile(r"\bmaking[ -]of\b|\bbehind the scenes\b|\bbastidores\b|\bfeaturette\b|\bthe making\b", re.I)
+_MARKS = re.compile(r"[\s._-]*[\[(]?\b(?:ova|oad|ona|especial|special|sp|movie|the movie|filme)\b[\])]?[\s._-]*$", re.I)
+
+
+def search_names(title: str) -> list[str]:
+    """Nomes para tentar no TMDB, do mais exato ao mais solto."""
+    names = [title]
+    bare = _MARKS.sub("", title).strip(" -")
+    names.append(bare)
+    for sep in (" - ", ": ", " – "):
+        if sep in bare:
+            names.append(bare.split(sep)[0].strip())
+    return [n for n in names if n]
+
+
+def season_by_name(work: Work, names: dict[int, list[str]], text: str) -> int | None:
+    """Temporada cujo nome (em pt ou inglês) aparece no nome do arquivo ou da pasta ("… - Vento Sul - 05" → 4).
+    Só com uma temporada que bate, e nunca pelo nome da própria obra."""
+    mine = _words(text)
+    show = _words(work.title) | _words(work.original_title)
+    hits = set()
+    for n, titles in names.items():
+        for t in titles:
+            words = _words(t) - show
+            if words and words <= mine and not re.fullmatch(r"(?:temporada|season|parte|part)?\s*\d+", t.strip().lower()):
+                hits.add(n)
+    return hits.pop() if len(hits) == 1 else None
+
+
+def season_by_number(work: Work, episode: int) -> tuple[int, int] | None:
+    """Numeração corrida ("Obra - 118"): em que temporada cai, pelo número de episódios de cada uma."""
+    seasons = sorted((n, c) for n, _, c in work.season_list if c > 0)
+    if len(seasons) < 2 or episode <= seasons[0][1]:
+        return None
+    left = episode
+    for n, count in seasons:
+        if left <= count:
+            return n, left
+        left -= count
+    return None
+
+
+def renumber(groups: list[dict], keys: list[tuple[int, int]], known: set[tuple[int, int]]) -> dict | None:
+    """Episódios dos arquivos (temporada, episódio) que o TMDB não tem na numeração dele: a primeira numeração alternativa
+    que explica TODOS os arquivos e deixa no lugar os que ele já tem. Devolve {do arquivo: do TMDB} ou None."""
+    for seasons in groups:
+        table = {(n, i + 1): pair for n, eps in seasons.items() for i, pair in enumerate(eps)}
+        if all(k in table for k in keys) and all(table[k] == k for k in keys if k in known) \
+                and all(table[k] in known for k in keys):
+            return {k: table[k] for k in keys if table[k] != k}
+    return None
+
+
+def _words(text: str) -> set[str]:
+    import unicodedata
+    text = "".join(c for c in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(c))
+    return set(re.findall(r"[^\W_]+", text)) - {"the", "a", "o", "as", "os", "de", "do", "da", "and", "e", "of"}
+
+
+def looks_like(w: Work | None, title: str) -> bool:
+    """O resultado tem o nome parecido com o do arquivo? (pelo menos metade das palavras, em pt ou no original)"""
+    if w is None:
+        return False
+    mine = _words(title)
+    if not mine:
+        return True
+    return any(len(mine & _words(t)) >= max(1, len(mine) / 2) for t in (w.title, w.original_title) if t)

@@ -26,4 +26,4 @@ Para **séries, filmes, animes, doramas, desenhos** e o que mais você tiver em 
 
 > As telas desta wiki usam títulos fictícios, vídeos de teste e um pôster desenhado.
 
-Esta wiki descreve a versão **0.6.2**. Este produto usa o TMDB e as APIs do TMDB, mas não é endossado, certificado nem aprovado de outra forma pelo TMDB.
+Esta wiki descreve a versão **0.6.3**. Este produto usa o TMDB e as APIs do TMDB, mas não é endossado, certificado nem aprovado de outra forma pelo TMDB.

@@ -94,7 +94,7 @@ class CompararTest(Base):
         return ws
 
     def test_resposta_de_cada_video(self):
-        ws = self.open([SyncResult(0.2, 1.0, 4.5, "transcrição", 5.5), SyncResult(80.0, 1.0, 3.0, "transcrição", 5.5)])
+        ws = self.open([SyncResult(0.2, 1.0, 4.5, "transcrição", 5.5), SyncResult(80.0, 1.0, 5.0, "transcrição", 5.5)])  # 5,0: sem certeza (abaixo de 4,5 seria outro episódio)
         first, second = ws.episodes[:2]
         ws._fix_action("comparar", [first, second])
         self.wait(lambda: not ws.busy())

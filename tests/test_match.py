@@ -25,6 +25,21 @@ class PairTest(unittest.TestCase):
                for p in pairs}
         return got, sorted(str(s.path.relative_to(self.root)) for s in left)
 
+    def test_filmes_soltos_na_pasta_de_downloads(self):
+        """Vários filmes na mesma pasta: a legenda vai para o de mesmo nome (o vídeo pode ter um ".TV" a mais)."""
+        self.make("Downloads/Kazemori.1996.1080p.BluRay.x264.DUAL-WWW.SITE.TV.mkv",
+                  "Downloads/Kazemori.1996.1080p.BluRay.x264.DUAL-WWW.SITE.srt",
+                  "Downloads/Harbor.Street.2019.1080p.WEB-DL.mkv",
+                  "Downloads/Nora Vidal (2001).mkv",
+                  "Downloads/Nora Vidal (2001).pt-BR.forced.srt",
+                  "Downloads/Outro.Filme.2010.srt")
+        got, left = self.result()
+        self.assertEqual(got["Downloads/Kazemori.1996.1080p.BluRay.x264.DUAL-WWW.SITE.TV.mkv"],
+                         ["Downloads/Kazemori.1996.1080p.BluRay.x264.DUAL-WWW.SITE.srt"])
+        self.assertEqual(got["Downloads/Nora Vidal (2001).mkv"], ["Downloads/Nora Vidal (2001).pt-BR.forced.srt"])
+        self.assertEqual(got["Downloads/Harbor.Street.2019.1080p.WEB-DL.mkv"], [])
+        self.assertEqual(left, ["Downloads/Outro.Filme.2010.srt"], "sem vídeo de mesmo nome, não chuta")
+
     def test_colecao_de_filmes(self):
         self.make("Filmes/Cajueiro (2019)/Cajueiro (2019).mkv",
                   "Filmes/Cajueiro (2019)/Cajueiro.2019.1080p.pt-BR.srt",

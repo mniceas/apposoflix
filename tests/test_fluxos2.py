@@ -1,0 +1,298 @@
+"""Fluxos completos das partes "inteligentes": Verificar, buscar legendas, sincronizar, traduzir, transcrever,
+comprimir, corrigir a identificação e as configurações. Vídeos sintéticos, serviços de mentira, nomes inventados."""
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest import mock
+
+from tests.harness import Bench, ffmpeg, sub, video
+
+from apposoflix.probe import probe
+
+
+def srt(lines, shift=0.0, text="Fala {n}"):
+    """lines falas com intervalos irregulares (como numa legenda de verdade), deslocadas de shift segundos."""
+    import random
+    rnd = random.Random(7)
+    def ts(t):
+        ms = int(round(t * 1000))
+        return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
+    out, t = [], 1.0
+    for n in range(1, lines + 1):
+        dur = rnd.uniform(0.8, 2.5)
+        out.append(f"{n}\n{ts(t + shift)} --> {ts(t + dur + shift)}\n{text.format(n=n)}\n\n")
+        t += dur + rnd.uniform(0.3, 3.5)
+    return "".join(out)
+
+
+def long_video(path: Path, lines=40):
+    """Vídeo de 2 min com legenda inglesa embutida de verdade (para a sincronia ter o que comparar)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ref = path.parent / "_ref.srt"
+    ref.write_text(srt(lines, text="Line {n} here"))
+    ffmpeg("-f", "lavfi", "-i", "color=s=64x36:r=2:d=130", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono:d=130", "-i", ref,
+           "-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg4", "-c:a", "aac", "-b:a", "16k", "-c:s", "srt",
+           "-metadata:s:a:0", "language=eng", "-metadata:s:s:0", "language=eng", "-shortest", path)
+    ref.unlink()
+    return path
+
+
+# ------------------------------------------------------------------ OpenSubtitles de mentira
+
+class FakeOS(BaseHTTPRequestHandler):
+    seen = []
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body):
+        raw = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        FakeOS.seen.append(self.path)
+        if "/subtitles" in self.path:
+            item = lambda fid, lang, rel, dl: {"attributes": {  # noqa: E731
+                "language": lang, "release": rel, "moviehash_match": False, "download_count": dl, "fps": 0,
+                "hearing_impaired": False, "foreign_parts_only": False, "files": [{"file_id": fid, "file_name": rel + ".srt"}]}}
+            return self._send(200, {"data": [item(11, "pt-BR", "Mirante.S01E01.1080p.WEB", 500),
+                                             item(12, "en", "Mirante.S01E01.1080p.WEB", 900)]})
+        if "/infos/user" in self.path:
+            return self._send(200, {"data": {"allowed_downloads": 20, "remaining_downloads": 19}})
+        if self.path.startswith("/arquivo"):
+            raw = srt(40, shift=2.5, text="Fala {n} aqui").encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        self._send(404, {})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+        FakeOS.seen.append(self.path)
+        if self.path.endswith("/download"):
+            port = self.server.server_address[1]
+            return self._send(200, {"link": f"http://127.0.0.1:{port}/arquivo/{body.get('file_id')}.srt", "remaining": 18})
+        self._send(200, {"token": "t", "user": {"allowed_downloads": 20}})
+
+
+class Fluxos2Test(unittest.TestCase):
+    def setUp(self):
+        self.b = Bench(self)
+
+    def ws_with(self, *paths):
+        ws = self.b.workspace()
+        ws.add_paths([str(p) for p in paths])
+        self.b.idle(ws)
+        return ws
+
+    def process(self, ws, mode="same"):
+        ws.out_mode.setCurrentIndex(ws.out_mode.findData(mode))
+        ws._refresh_output_rows()
+        ws.start()
+        self.b.idle(ws, 90)
+
+    # ------------------------------------------------------------------ sincronia
+
+    def test_legenda_atrasada_e_sincronizada_pela_outra(self):
+        folder = self.b.root / "Mirante" / "Season 01"
+        long_video(folder / "Mirante S01E01.mkv")
+        sub(folder / "Mirante S01E01.pt-BR.srt", srt(40, shift=2.5, text="Fala {n} aqui"))
+        ws = self.ws_with(folder)
+        ep = ws.episodes[0]
+        t = next(t for t in ep.tracks if t.external)
+        self.assertAlmostEqual(t.offset, -2.5, delta=0.15, msg="a legenda nova é sincronizada sozinha ao entrar")
+        self.process(ws)
+        self.assertTrue(Path(ep.done_output).is_file(), ep.status)
+        cues = [(c.start, c.text) for c in __import__("apposoflix.transcribe", fromlist=["x"]).parse_srt(
+            __import__("subprocess").run(["ffmpeg", "-v", "error", "-i", ep.done_output, "-map", "0:s:1", "-f", "srt", "-"],
+                                         capture_output=True, text=True).stdout)]
+        first = next(c for c in cues if c[1] == "Fala 1 aqui")
+        self.assertAlmostEqual(first[0], 1.0, delta=0.1, msg="no vídeo novo a legenda já sai no tempo certo")
+
+    # ------------------------------------------------------------------ busca de legendas
+
+    def test_buscar_baixar_e_sincronizar(self):
+        from apposoflix import opensubs
+        srv = HTTPServer(("127.0.0.1", 0), FakeOS)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        base = f"http://127.0.0.1:{srv.server_address[1]}/api/v1/"
+        p = mock.patch.object(opensubs.OpenSubtitles.__init__, "__defaults__", (base, opensubs.USER_AGENT))
+        p.start()
+        self.addCleanup(p.stop)
+        folder = self.b.root / "Mirante" / "Season 01"
+        long_video(folder / "Mirante S01E01.mkv")
+        ws = self.ws_with(folder)
+        ws.settings.setValue("opensubtitles/chave", "chave-de-teste")
+        ws.settings.setValue("idiomas/legendas", "pt-br")
+        chosen = []
+
+        def accept(dlg):
+            chosen.append(dlg.chosen())
+            dlg.accept()
+        self.b.answer(accept)
+        ws.search_online()
+        self.b.idle(ws, 60)
+        self.assertTrue(chosen and chosen[0], f"a janela da busca não veio com uma escolhida: {self.b.dialogs}")
+        ep = ws.episodes[0]
+        got = [t for t in ep.tracks if t.external]
+        self.assertEqual(len(got), 1, ep.status)
+        self.assertEqual(got[0].language, "pt-br")
+        self.assertAlmostEqual(got[0].offset, -2.5, delta=0.15, msg="baixada sem hash: sincronizada")
+        self.assertTrue(ep.checked)
+        self.assertTrue(any(s.endswith("/download") for s in FakeOS.seen))
+
+    # ------------------------------------------------------------------ tradução e transcrição
+
+    def fake_ai(self):
+        from apposoflix import transcribe, translate
+        from apposoflix.transcribe import Cue
+
+        def fake_translate(cues, *a, progress=None, **k):
+            return [Cue(c.start, c.end, "[pt] " + c.text) for c in cues]
+
+        def fake_transcribe(info, audio, dest, *a, **k):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(srt(30, text="Heard {n}"))
+            return dest
+        whisper = self.b.root / "whisper-cli"
+        for p in (mock.patch.object(translate, "translate_cues", fake_translate),
+                  mock.patch.object(translate, "installed_models", lambda *a, **k: ["translategemma:4b"]),
+                  mock.patch.object(transcribe, "transcribe", fake_transcribe),
+                  mock.patch.object(transcribe, "find_whisper", lambda: whisper),
+                  mock.patch.object(transcribe, "find_model", lambda: whisper)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def yes(self, box):
+        from PySide6.QtWidgets import QMessageBox
+        if isinstance(box, QMessageBox) and box.button(QMessageBox.Yes):
+            box.button(QMessageBox.Yes).click()
+        elif isinstance(box, QMessageBox) and box.defaultButton():
+            box.defaultButton().click()
+        else:
+            box.accept()
+
+    def test_traduzir_a_legenda_inglesa_e_processar(self):
+        self.fake_ai()
+        folder = self.b.root / "Mirante" / "Season 01"
+        long_video(folder / "Mirante S01E01.mkv")
+        ws = self.ws_with(folder)
+        ep = ws.episodes[0]
+        eng = next(t for t in ep.tracks if t.kind == "subtitle")
+        self.b.answer(self.yes, self.yes, self.yes)
+        ws.translate([ep], eng)
+        self.b.idle(ws, 60)
+        pt = [t for t in ep.tracks if t.external and t.language.startswith("pt")]
+        self.assertEqual(len(pt), 1, f"{ep.status} {self.b.dialogs}")
+        self.assertIn("[pt] Line 1 here", pt[0].path.read_text())
+        self.assertTrue(ep.checked)
+        self.process(ws)
+        langs = [s.language for s in probe(Path(ep.done_output)).streams if s.kind == "subtitle"]
+        self.assertIn("por", langs)
+
+    def test_gerar_legenda_pelo_audio_e_traduzir(self):
+        self.fake_ai()
+        folder = self.b.root / "Filmes"
+        v = video(folder / "Nora.Vidal.2001.1080p.WEB-DL.mkv", subs=False)
+        ws = self.ws_with(v)
+        ep = ws.episodes[0]
+        self.b.answer(self.yes, self.yes, self.yes)
+        ws.transcribe([ep], then_translate=True)
+        self.b.idle(ws, 60)
+        kinds = [(t.language, t.keep) for t in ep.tracks if t.external]
+        self.assertTrue(any(lang.startswith("pt") and keep for lang, keep in kinds), f"{kinds} {ep.status} {self.b.dialogs}")
+        self.assertTrue(any(not keep for lang, keep in kinds), "a transcrição fica, desmarcada")
+
+    # ------------------------------------------------------------------ Verificar
+
+    def test_verificar_pasta_corrigir_e_reprocessar(self):
+        from apposoflix.app import MainWindow
+        lib = self.b.root / "JELLY" / "Séries" / "Mirante (2024) [tmdbid-9001]" / "Season 01"
+        for n in (1, 2):
+            video(lib / f"Mirante S01E0{n}.mkv", audio=("eng",))   # só legenda inglesa: falta a em português
+        w = self.b.window()
+        self.assertIsInstance(w, MainWindow)
+        w._checker().run([lib])
+        self.b.wait(lambda: w.checker.scan is None and len(w.workspaces()) and w.ws.episodes, 60, "a verificação")
+        ws = w.ws
+        self.b.idle(ws, 60)
+        self.assertEqual(len(ws.episodes), 2, w.checker.note.text())
+        self.assertTrue(ws.findings, "a aba abre no modo de correção")
+        self.assertFalse(any(ep.checked for ep in ws.episodes), "nada pronto: nada marcado")
+        subs = [sub(self.b.root / "Downloads" / f"mirante.s01e0{n}.pt-br.srt", srt(1, text="Oi")) for n in (1, 2)]
+        ws.add_paths([str(s) for s in subs])
+        self.b.idle(ws)
+        self.assertTrue(all(ep.checked for ep in ws.episodes), "ganharam a legenda que faltava: prontos")
+        self.b.answer(self.b.button("Substituir os originais"))
+        ws.start()
+        self.b.idle(ws, 90)
+        for n in (1, 2):
+            f = lib / f"Mirante S01E0{n}.mkv"
+            self.assertIn("por", [s.language for s in probe(f).streams if s.kind == "subtitle"], f)
+        self.assertEqual(len(self.b.trashed), 2 + 0, self.b.trashed)
+
+    # ------------------------------------------------------------------ comprimir
+
+    def test_comprimir_av1_no_processador(self):
+        v = video(self.b.root / "Filmes" / "Nora.Vidal.2001.1080p.WEB-DL.mkv")
+        ws = self.ws_with(v)
+        ws.compress.setCurrentIndex(ws.compress.findData("compact"))
+        if hasattr(ws, "encoder"):
+            ws.encoder.setCurrentIndex(ws.encoder.findData("libsvtav1"))
+        ws.episodes[0].checked = True
+        self.process(ws)
+        out = Path(ws.episodes[0].done_output)
+        self.assertEqual([s.codec for s in probe(out).streams if s.kind == "video"], ["av1"], ws.episodes[0].status)
+        self.assertEqual([s.codec for s in probe(out).streams if s.kind == "audio"], ["aac", "aac"], "áudio copiado")
+
+    # ------------------------------------------------------------------ identificação errada, corrigida à mão
+
+    def test_corrigir_serie_para_filme(self):
+        from apposoflix.app import IdentifyDialog
+        v = video(self.b.root / "Downloads" / "Kazemori 2 (1996).mkv")
+        ws = self.ws_with(v)
+        ep = ws.episodes[0]
+
+        def pick(dlg):
+            self.assertIsInstance(dlg, IdentifyDialog)
+            dlg.kind.setCurrentIndex(dlg.kind.findData("filme"))
+            self.b.wait(lambda: dlg.list.count() > 0, 5, "a busca do filme")
+            dlg.list.setCurrentRow(0)
+            dlg.accept()
+        self.b.answer(pick)
+        ws.table.selectRow(0)
+        ws.identify_dialog()
+        self.b.idle(ws)
+        self.assertEqual(ep.ident.kind, "filme")
+        self.assertIsNone(ep.pair.key)
+        ws.out_mode.setCurrentIndex(ws.out_mode.findData("library_here"))
+        ws._refresh_output_rows()
+        out = ws.planned_output(ep)
+        self.assertEqual((out.parent.name, out.name), ("Kazemori (1996) [tmdbid-9002]", "Kazemori (1996).mkv"))
+
+    # ------------------------------------------------------------------ configurações
+
+    def test_exportar_e_importar_configuracoes(self):
+        from apposoflix import config
+        from PySide6.QtCore import QSettings
+        s = QSettings(str(self.b.root / "cfg" / "a.conf"), QSettings.IniFormat)
+        s.setValue("idiomas/legendas", "pt-br,eng")
+        s.setValue("opensubtitles/chave", "segredo")
+        data = config.export_settings(s)
+        self.assertNotIn("segredo", json.dumps(data), "chave não sai no arquivo exportado")
+        t = QSettings(str(self.b.root / "cfg" / "b.conf"), QSettings.IniFormat)
+        config.import_settings(t, data)
+        self.assertEqual(config.subtitle_languages(t), ["pt-br", "eng"])
+
+
+if __name__ == "__main__":
+    unittest.main()

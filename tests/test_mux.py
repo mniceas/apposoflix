@@ -183,6 +183,110 @@ class MuxTest(unittest.TestCase):
             runner.trash = original
         self.assertEqual(lixeira, [])
 
+    def _copy_video(self, name):
+        work = self.tmp / name
+        work.mkdir()
+        video = work / self.video.name
+        shutil.copy(self.video, video)
+        return video
+
+    def _failing_trash(self, *_):
+        raise subprocess.CalledProcessError(1, ["gio"], stderr=b"gio: Unable to find or create trash directory")
+
+    def test_lixeira_falha_mas_o_video_novo_fica_pronto(self):
+        """O novo vai para o lugar ANTES do original sair: falha da lixeira vira aviso, nunca um ".apposoflix-tmp" largado."""
+        import apposoflix.runner as runner
+        video = self._copy_video("lixeira-falha")
+        original, runner.trash = runner.trash, self._failing_trash
+        try:
+            i = probe(video); plan = build(i, tracks_from(i), Options(container="mkv", output_mode="custom",
+                                                   output_dir=video.parent / "saida", replace_original=True))
+            final = run(plan)
+        finally:
+            runner.trash = original
+        self.assertTrue(final.exists())
+        self.assertFalse(plan.temp_output.exists())
+        self.assertTrue(video.exists(), "o original continua, já que a lixeira falhou")
+        self.assertIn("não foi para a lixeira", plan.warnings[0])
+        self.assertIn("Unable to find or create trash", plan.warnings[0])
+
+    def test_lixeira_falha_com_o_mesmo_nome(self):
+        import apposoflix.runner as runner
+        video = self._copy_video("mesmo-nome")
+        original, runner.trash = runner.trash, self._failing_trash
+        try:
+            i = probe(video); plan = build(i, tracks_from(i), Options(container="mkv", output_mode="same", name_template="{name}",
+                                                   replace_original=True))
+            self.assertEqual(plan.output, video)
+            with self.assertRaisesRegex(RuntimeError, r"ficou ao lado: .* \(novo\)\.mkv"):
+                run(plan)
+        finally:
+            runner.trash = original
+        self.assertTrue(video.exists())
+        self.assertTrue(video.with_name(f"{video.stem} (novo).mkv").exists())
+        self.assertFalse(plan.temp_output.exists())
+
+    def test_temporario_largado_e_achado(self):
+        import os
+        import time
+        from apposoflix.match import stale_temps
+        work = self.tmp / "largado"
+        work.mkdir()
+        old = work / "Filme (2019).apposoflix-tmp.mkv"
+        new = work / "Outro (2020).apposoflix-tmp.mkv"
+        old.write_bytes(b"x")
+        new.write_bytes(b"x")
+        os.utime(old, (time.time() - 3600, time.time() - 3600))
+        self.assertEqual(stale_temps([work]), [old], "o recente pode ser de outra aba trabalhando")
+
+    def test_pasta_antiga_so_com_sobras_vai_para_a_lixeira(self):
+        """Relatório da 0.6.3: a pasta antiga com pôster e legenda ficava e o Jellyfin mostrava a obra duas vezes."""
+        import apposoflix.runner as runner
+        lib = self.tmp / "biblio"
+        old = lib / "Kazemori 2017 (1080p)"
+        old.mkdir(parents=True)
+        video = old / "Kazemori.2017.1080p.mkv"
+        shutil.copy(self.video, video)
+        (old / "poster.jpg").write_bytes(b"x")
+        (old / "Kazemori.pt-BR.srt").write_text("1\n", encoding="utf-8")
+        keep = lib / "Outro (2020)"
+        keep.mkdir()
+        (keep / "Outro (2020).mkv").write_bytes(b"x")
+        lixeira = []
+        original, runner.trash = runner.trash, lambda p: (lixeira.append(Path(p)), Path(p).unlink() if Path(p).is_file() else None)
+        try:
+            i = probe(video)
+            plan = build(i, tracks_from(i), Options(container="mkv", replace_original=True),
+                         output=lib / "Kazemori (2016) [tmdbid-1]" / "Kazemori (2016).mkv")
+            plan.tidy_root = lib
+            run(plan)
+        finally:
+            runner.trash = original
+        self.assertEqual(lixeira, [video, old])
+        self.assertIn("pasta antiga", plan.warnings[0])
+        self.assertTrue(keep.exists())
+
+    def test_pasta_antiga_com_outro_video_fica(self):
+        import apposoflix.runner as runner
+        lib = self.tmp / "biblio2"
+        old = lib / "Kazemori"
+        old.mkdir(parents=True)
+        video = old / "Kazemori 1.mkv"
+        shutil.copy(self.video, video)
+        (old / "Kazemori 2.mkv").write_bytes(b"x")
+        lixeira = []
+        original, runner.trash = runner.trash, lambda p: (lixeira.append(Path(p)), Path(p).unlink())
+        try:
+            i = probe(video)
+            plan = build(i, tracks_from(i), Options(container="mkv", replace_original=True),
+                         output=lib / "Kazemori (2016) [tmdbid-1]" / "Kazemori (2016).mkv")
+            plan.tidy_root = lib
+            run(plan)
+        finally:
+            runner.trash = original
+        self.assertEqual(lixeira, [video])
+        self.assertTrue(old.exists())
+
     def test_original_nao_e_sobrescrito_sem_pedir(self):
         info = probe(self.video)
         plan = build(info, [], Options(container="mkv"))

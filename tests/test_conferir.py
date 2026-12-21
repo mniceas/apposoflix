@@ -245,9 +245,9 @@ class ConferirTest(unittest.TestCase):
     def bar(self, ws):
         from PySide6.QtWidgets import QLabel, QPushButton
         self.assertFalse(ws.fix_bar.isHidden())
-        widgets = [ws.fix_bar.lay.itemAt(i).widget() for i in range(ws.fix_bar.lay.count())]
-        text = "\n".join(x.text() for w in widgets for x in ([w] if isinstance(w, QLabel) else w.findChildren(QLabel)))
-        return text, {b.text(): b for w in widgets for b in w.findChildren(QPushButton)}
+        bar = ws.fix_bar                       # os detalhes podem estar no painel ou no quadro de “Ver o que falta”
+        text = "\n".join([bar.head.text()] + [x.text() for x in bar.detail.findChildren(QLabel)])
+        return text, {b.text(): b for b in bar.detail.findChildren(QPushButton)}
 
     def status(self, ws, name):
         return next(ws._info_cell(ep)[0] for ep in ws.episodes if name in ep.pair.video.name)

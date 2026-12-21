@@ -1,5 +1,5 @@
 Name:           apposoflix
-Version:        0.6.2
+Version:        0.6.3
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
 License:        GPL-3.0-only
@@ -61,6 +61,15 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 %{_metainfodir}/io.github.mniceas.ApposoFlix.metainfo.xml
 
 %changelog
+* Mon Dec 21 2026 Matheus Nicéas - 0.6.3-1
+- Telas pequenas: a janela se adapta ao tamanho, sem barras de rolagem nos painéis
+- Nomes de download (BrRip, 6CH, Dual Audio…) não viram mais número de episódio; filme não é tratado como série
+- Bibliotecas escolhidas pelo conteúdo (Desenhos, Infantil, Filmes de Anime…); filme não vai mais para a pasta de séries
+- O arquivo novo entra no lugar antes de o original ir para a lixeira; temporários parados podem ir para a lixeira
+- Legendas ao lado de um vídeo aberto sozinho e legendas arrastadas de outra pasta entram no vídeo certo
+- TMDB: temporada pelo nome da parte ou pela numeração corrida, numeração do TMDB quando ele junta temporadas, aviso de episódio que não existe
+- Verificar: avisa áudio de comentários e legenda de outro episódio
+- Mais de 300 testes, com uma bancada que clica em todos os botões e processa vídeos de ponta a ponta
 * Sun Dec 20 2026 Matheus Nicéas - 0.6.2-1
 - Verificação muito mais rápida: lê as legendas pelo índice do MKV e mostra o resultado em segundos, com o tempo que falta
 - Uma aba por temporada; idioma descoberto pelo nome da faixa

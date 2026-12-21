@@ -26,6 +26,7 @@ class Base(unittest.TestCase):
             p.touch()
         (self.root / "Doramas").mkdir()
         shelves._LISTED.clear()
+        shelves._NAMED.clear()
 
 
 class AcharTest(Base):
@@ -42,6 +43,43 @@ class AcharTest(Base):
         for name, kind in (("TV Shows", "serie"), ("Movies", "filme"), ("K-Dramas", "dorama"), ("Drama", ""), ("The Truman Show", ""),
                            ("Filmes e Séries", ""), ("Meus filmes 4K", "filme"), ("Documentos", "")):
             self.assertEqual(shelves.kind_by_name(name), kind, name)
+
+    def test_lugares_incluem_pasta_de_servidor_na_pasta_pessoal(self):
+        home = self.root.parent
+        for d in ("Jellyfin Server Media/SÉRIE", "Jellyfin Server Media/FILMES", "Documentos"):
+            (home / d).mkdir(parents=True)
+        with mock.patch.object(Path, "home", return_value=home):
+            places = shelves.places()
+        self.assertIn(home / "Jellyfin Server Media", places)
+        self.assertNotIn(home / "Documentos", places)
+        self.assertEqual([s.name for s in shelves.suggest([home / "Jellyfin Server Media"])], ["FILMES", "SÉRIE"])
+
+    def test_variacoes_de_nome(self):
+        for name, kind in (("Doramas Coreanos", "dorama"), ("Asian Dramas", "dorama"), ("Animes Antigos", "anime"),
+                           ("Novelas", "serie"), ("TV Shows", "serie"), ("Filmes Infantis", "filme"),
+                           ("Filmes de Anime", "filme_anime"), ("Anime Movies", "filme_anime"),
+                           ("Desenhos", shelves.CONTENT), ("Animações", shelves.CONTENT), ("Kids", shelves.CONTENT),
+                           ("Documentários", shelves.CONTENT), ("Filmes e Séries", ""), ("Documentos", ""), ("Mangá", "")):
+            self.assertEqual(shelves.library_name(name), kind, name)
+
+    def test_desenhos_pelo_conteudo(self):
+        main = self.root.parent / "Servidor"
+        for f in ("SÉRIE/x", "FILMES/y", "Desenhos/Farolito/Season 01/Farolito S01E01.mkv", "Desenhos/Farolito/Season 01/Farolito S01E02.mkv",
+                  "Documentários/Mares (2001)/Mares (2001).mkv"):
+            (main / f).parent.mkdir(parents=True, exist_ok=True)
+            (main / f).touch()
+        got = {s.name: s.kind for s in shelves.find(main)}
+        self.assertEqual(got, {"SÉRIE": "serie", "FILMES": "filme", "Desenhos": "serie", "Documentários": "filme"})
+        self.assertEqual(shelves.refine(main, Identity("serie", "Farolito")), main / "Desenhos", "a obra já está lá")
+
+    def test_filme_de_anime(self):
+        libs = [Shelf(self.root / "Filmes", "filme"), Shelf(self.root / "Animes", "filme_anime"), Shelf(self.root / "Séries", "serie")]
+        anime = Work("filme", 1, "Nuvens", countries=["JP"], animation=True)
+        other = Work("filme", 2, "Ventos", countries=["US"], animation=True)
+        self.assertEqual(shelves.route(libs, Identity("filme", "Nuvens"), anime), self.root / "Animes")
+        self.assertEqual(shelves.route(libs, Identity("filme", "Ventos"), other), self.root / "Filmes")
+        self.assertTrue(shelves.fits("filme_anime", Identity("filme", "x")))
+        self.assertFalse(shelves.fits("filme_anime", Identity("serie", "x")))
 
     def test_sugestao(self):
         self.assertEqual([s.name for s in shelves.suggest([self.root.parent, self.root])], ["Animes", "Doramas", "Filmes", "Séries"])
@@ -71,6 +109,17 @@ class EscolherTest(Base):
         (self.root / "Animes" / "Breu (1999)").mkdir()
         self.assertEqual(self.go("Breu", year=2019), "Coisas")
         self.assertEqual(self.go("Breu", year=1999), "Animes")
+
+    def test_pasta_escolhida_com_series_e_filmes_dentro(self):
+        """Relatório da 0.6.3: escolheu a pasta principal ("Jellyfin Server Media" com SÉRIE e FILMES) e a série caiu nela."""
+        main = self.root.parent / "Media Server"
+        for d in ("SÉRIE", "FILMES"):
+            (main / d).mkdir(parents=True)
+        self.assertEqual(shelves.refine(main, Identity("serie", "Cofre")), main / "SÉRIE")
+        self.assertEqual(shelves.refine(main, Identity("filme", "Kazemori")), main / "FILMES")
+        self.assertEqual(shelves.refine(main / "FILMES", Identity("serie", "Cofre")), main / "SÉRIE", "escolheu FILMES, mas é série")
+        self.assertEqual(shelves.refine(main / "FILMES", Identity("filme", "Kazemori")), main / "FILMES")
+        self.assertEqual(shelves.refine(self.root / "Papéis", Identity("serie", "Cofre")), self.root / "Papéis")
 
     def test_sem_biblioteca_do_tipo(self):
         only = [Shelf(self.root / "Séries", "serie"), Shelf(self.root / "Coisas", "manual")]

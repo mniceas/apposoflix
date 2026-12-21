@@ -17,7 +17,11 @@ BUTTONS = {"legenda": (SEARCH, MAKE), "traduzir": (("Traduzir", "translate", "tr
            "incerta": (("Testar vídeo + legenda", "media-playback-start", "testar"), RIGHT),
            "idioma_legenda": (("Dizer o idioma…", "preferences-desktop-locale", "idioma_legenda"),),
            "idioma_audio": (("Dizer o idioma…", "preferences-desktop-locale", "idioma_audio"),),
-           "obra": (("Identificar a obra…", "edit-find", "identificar"),)}
+           "obra": (("Identificar a obra…", "edit-find", "identificar"),),
+           "episodio": (("Testar vídeo + legenda", "media-playback-start", "testar"), SEARCH, MAKE, RIGHT),
+           "comentario": (("Ouvir 20 s", "media-playback-start", "ouvir"), ("Tirar este áudio", "list-remove", "tirar_audio"),
+                          ("Já ouvi: pode manter", "dialog-ok-apply", "manter_audio"))}
+OTHER_EPISODE = "a legenda parece ser de outro episódio (as falas não batem com o áudio em nenhum ponto)"
 
 
 def buttons(need: str) -> tuple:
@@ -50,7 +54,7 @@ def complete(t: Track, duration: float) -> bool:
 
 
 def state(found: list[Found], tracks: list[Track], identified: bool, confirmed: bool = False, duration: float = 0,
-          compared: str = "") -> tuple[list[str], list[tuple[str, str]]]:
+          compared: str = "", audio_ok: bool = False) -> tuple[list[str], list[tuple[str, str]]]:
     """(já resolvido, [(o que falta, explicação)]) deste vídeo, com as faixas como estão agora.
     compared: o que a comparação com a transcrição respondeu, quando não deu certeza."""
     main = in_text(PREFERRED[0])
@@ -77,6 +81,8 @@ def state(found: list[Found], tracks: list[Track], identified: bool, confirmed: 
         elif f.kind == "duvida":
             if confirmed:
                 done.append("sincronia conferida")
+            elif compared == OTHER_EPISODE:
+                todo.append(("episodio", "trocar a legenda: " + OTHER_EPISODE))
             elif compared:
                 todo.append(("incerta", f"você confirmar a sincronia: {compared}"))
             else:
@@ -95,6 +101,14 @@ def state(found: list[Found], tracks: list[Track], identified: bool, confirmed: 
                 done.append("idioma do áudio marcado")
             if "título" in f.reason:
                 done.append("título interno")
+        elif f.kind == "comentario":
+            t = next((t for t in tracks if t.kind == "audio" and f.fix is not None and t.stream == f.fix.stream), None)
+            if t is None or not t.keep:
+                done.append("áudio de comentários fica de fora")
+            elif audio_ok or f.changes:
+                done.append("áudio de comentários mantido (você escolheu)" if f.changes else "áudios conferidos")
+            else:
+                todo.append(("comentario", f.reason))
         elif f.kind == "nomes":
             if identified:
                 done.append("nome e pasta no padrão")

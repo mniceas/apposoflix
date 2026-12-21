@@ -23,6 +23,17 @@ class EpisodeKeyTest(unittest.TestCase):
         self.check("Show (2019) - 04 [1080p x265 10bit AAC5.1].mkv", None, 4)
         self.check("Show 2160p - 08.mkv", None, 8)
 
+    def test_filme_de_release_nao_vira_episodio(self):
+        """"6CH" (áudio), número de quem subiu no fim e continuação de filme não são episódio (relatório da 0.6.3)."""
+        for name in ("Harbor.Street.2017.1080p.BluRay.6CH.x264.DUAL-GRUPO.mkv",
+                     "Kazemori.2019.1080p.WEB-DL.2CH.x264.DUAL-WWW.SITE.TV.mkv",
+                     "Kazemori (2001) BrRip 1080p Dual Audio - 1046.mkv",
+                     "NeonSete.2.2004.1080p.mkv",
+                     "NeonSete 2 (2025).mkv",
+                     "Nora Vidal 1080p AC3 DTS-HD.mkv"):
+            self.assertIsNone(episode_key(name), name)
+        self.check("[Grupo] Show - 1046 [1080p].mkv", None, 1046)     # numeração corrida de anime continua valendo
+
     def test_kishibe_rohan(self):
         # "Episode 5" é o título; vale o S01E01
         self.check("Thus Spoke Kishibe Rohan S01 E01 Episode 5 Millionaire Village.mkv", 1, 1)

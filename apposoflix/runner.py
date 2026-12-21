@@ -24,6 +24,58 @@ def trash(path: Path) -> None:
     subprocess.run([gio, "trash", str(path)], check=True, capture_output=True, timeout=60)
 
 
+def _short(e: BaseException) -> str:
+    """Motivo curto de uma falha da lixeira (o gio diz o motivo no stderr)."""
+    err = getattr(e, "stderr", None)
+    text = (err.decode(errors="replace") if isinstance(err, bytes) else err or str(e)).strip()
+    return text.splitlines()[-1][-160:] if text else type(e).__name__
+
+
+def _free_name(path: Path) -> Path:
+    n = 2
+    out = path
+    while out.exists():
+        out = path.with_name(f"{path.stem} {n}{path.suffix}")
+        n += 1
+    return out
+
+
+# O que o Jellyfin/Plex e quem baixou deixam junto do vídeo: sem vídeo nenhum, a pasta é só sobra.
+LEFTOVERS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tbn", ".nfo", ".txt", ".url", ".xml", ".db",
+             ".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt", ".md5", ".sfv", ".torrent"}
+
+
+def _only_leftovers(folder: Path) -> bool:
+    found = False
+    for dirpath, _dirs, files in os.walk(folder):
+        for name in files:
+            if Path(name).suffix.lower() not in LEFTOVERS and name.lower() not in ("desktop.ini", ".ds_store", "thumbs.db"):
+                return False
+            found = True
+    return found
+
+
+def _tidy(plan: Plan, src: Path, final: Path) -> None:
+    """O vídeo mudou de pasta: a pasta antiga sai se ficou vazia, ou vai para a lixeira se só sobraram pôsteres,
+    .nfo e legendas (senão o programa de mídia mostra a obra duas vezes). Nunca a pasta para onde o vídeo foi."""
+    for folder in (src.parent, *src.parent.parents):
+        if folder == plan.tidy_root or not folder.is_relative_to(plan.tidy_root) or final.is_relative_to(folder):
+            break
+        try:
+            folder.rmdir()                # vazia: sai
+            continue
+        except OSError:
+            pass
+        if not _only_leftovers(folder):
+            break
+        try:
+            trash(folder)
+            plan.warnings.append(f"a pasta antiga “{folder.name}” foi para a lixeira (só tinha imagens, legendas ou .nfo)")
+        except (OSError, subprocess.SubprocessError) as e:
+            plan.warnings.append(f"a pasta antiga “{folder.name}” ficou ({_short(e)})")
+            break
+
+
 def run(plan: Plan, replace_original: bool | None = None,
         progress: Callable[[float], None] | None = None,
         should_stop: Callable[[], bool] | None = None) -> Path:
@@ -83,19 +135,30 @@ def _mux(plan: Plan, replace_original: bool, progress, should_stop) -> Path:
         raise RuntimeError(stderr.strip().splitlines()[-1] if stderr.strip() else f"ffmpeg saiu com código {code}")
 
     src, final = plan.source.path, plan.output
-    if replace_original:
-        trash(src)  # se falhar, o original continua e o temporário fica para o usuário ver
-    elif final.exists() and final != src:
-        final.unlink()  # o usuário escolheu esse nome de saída: sobrescreve a saída antiga
-    os.replace(plan.temp_output, final)
-    if replace_original and plan.tidy_root is not None:
-        for folder in (src.parent, *src.parent.parents):
-            if folder == plan.tidy_root or not folder.is_relative_to(plan.tidy_root):
-                break
+    if final == src:
+        # Mesmo nome do original: ele precisa sair antes. Se a lixeira falhar, o novo fica ao lado com outro nome
+        # (nunca apaga o original sem lixeira, nunca deixa o ".apposoflix-tmp" escondido).
+        try:
+            trash(src)
+        except (OSError, subprocess.SubprocessError) as e:
+            beside = _free_name(final.with_name(f"{final.stem} (novo){final.suffix}"))
+            os.replace(plan.temp_output, beside)
+            log.warning("lixeira falhou: %s", e)
+            raise RuntimeError(f"o original não foi para a lixeira ({_short(e)}); o arquivo novo ficou ao lado: "
+                               f"{beside.name}") from e
+        os.replace(plan.temp_output, final)
+    else:
+        # Primeiro o arquivo novo no lugar (substitui uma saída antiga com o mesmo nome); o original sai depois.
+        os.replace(plan.temp_output, final)
+        if replace_original:
             try:
-                folder.rmdir()                # só sai se estiver vazia
-            except OSError:
-                break
+                trash(src)
+            except (OSError, subprocess.SubprocessError) as e:
+                log.warning("lixeira falhou: %s", e)
+                plan.warnings.append(f"o original não foi para a lixeira ({_short(e)}): ele continua em {src.parent.name}")
+                replace_original = False      # o original ficou: nada de apagar a pasta dele
+    if replace_original and plan.tidy_root is not None:
+        _tidy(plan, src, final)
     if plan.trash_subtitles:
         # Só depois do vídeo pronto. Falha aqui não desfaz nada: vira aviso.
         for sub in plan.used_subtitles:

@@ -38,6 +38,8 @@ A aba traz todos os vídeos com problema. O painel em cima da lista diz quantos 
 | Sem legenda | *Buscar legendas* ou *Gerar pelo áudio* |
 | Legenda só em outro idioma | *Traduzir* ou *Buscar legendas* |
 | Sincronia que não deu para confirmar | *Comparar com a transcrição* (cerca de 1 minuto por vídeo). Se nem assim der certeza, veja um trecho em *Testar vídeo + legenda* e clique em *Já conferi: está certa* |
+| Legenda de outro episódio (as falas não batem com o áudio em nenhum ponto) | Aparece depois de *Comparar com a transcrição*. *Buscar legendas* ou *Gerar pelo áudio*; se você conferiu e ela está certa, *Já conferi: está certa* |
+| Áudio de comentários (dois áudios no mesmo idioma com conteúdo diferente) | Se a legenda mostra qual é o do filme, o de comentários já vem desmarcado (marque de volta se quiser). Se não dá para ter certeza, *Ouvir 20 s* e escolha *Tirar este áudio* ou *Já ouvi: pode manter* |
 | Áudio sem idioma | O app descobre pelo nome da faixa (“BR”, “JP”…); se não der, o painel pergunta |
 | Arquivo que não abre | Baixe de novo; daqui não dá para consertar |
 
@@ -51,7 +53,8 @@ Nessa aba o botão fica verde: *Reprocessar vídeos marcados*. Antes de começar
 - **Manter os originais**: os dois ficam no disco.
 
 - Não precisa esperar todos: os que ainda têm algo faltando ficam desmarcados.
-- Se o nome do arquivo não diz a temporada, o app usa a 1. *Mudar a temporada…* troca.
+- Se o nome do arquivo não diz a temporada, o app procura pelo nome da temporada no TMDB (“Parte 4 – …”) ou pela numeração corrida (episódio 118 = temporada 4, episódio 5). Se nem assim der, usa a 1 e avisa no *Status*: botão direito → *Mudar a temporada…* troca.
+- Quando o TMDB junta ou divide as temporadas de outro jeito (2 temporadas de 12 no arquivo, 1 de 24 no TMDB), o app usa a numeração do TMDB, que é a que o programa de mídia entende, e diz isso no *Status*.
 - A pasta antiga só é apagada se ficar vazia. Capas e arquivos `.nfo` antigos não são movidos, e o programa de mídia pode esquecer o que já foi assistido.
 - As opções dessa aba não mudam as suas preferências.
 

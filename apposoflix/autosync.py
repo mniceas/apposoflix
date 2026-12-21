@@ -51,6 +51,15 @@ class SyncResult:
         return self.confidence >= self.threshold
 
 
+# Pela transcrição, abaixo disto a legenda não bate com o áudio em ponto nenhum: é de outro episódio.
+# Medido numa série animada real (12 pares legenda × episódio errado: 2,8–3,7; certos: 5,8–6,3). Entre isto e 5,5: sem certeza.
+OTHER_EPISODE = 4.5
+
+
+def other_episode(r: "SyncResult") -> bool:
+    return (not r.segments and r.reference.startswith("transcrição") and r.confidence < OTHER_EPISODE)
+
+
 class SyncError(RuntimeError):
     pass
 
@@ -133,6 +142,19 @@ def _read_speech(info: MediaInfo, audio: Track, ffmpeg: str) -> np.ndarray:
     sig = np.clip((energy - (low + 0.35 * (high - low))) / max(high - low, 1e-6) * 4, 0, 1)
     kernel = np.ones(10, dtype=np.float32) / 10
     return np.convolve(sig, kernel, mode="same").astype(np.float32)
+
+
+def voice_energy(info: MediaInfo, stream: int, seconds: int = 600, ffmpeg: str = "ffmpeg") -> np.ndarray:
+    """Energia na faixa da voz a cada 10 ms, dos primeiros `seconds` segundos (para comparar faixas de áudio entre si)."""
+    cmd = [ffmpeg, "-v", "error", "-nostdin", "-t", str(seconds), "-i", str(info.path), "-map", f"0:{stream}",
+           "-af", "highpass=f=250,lowpass=f=3000", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"]
+    with _DECODERS:
+        r = subprocess.run(cmd, capture_output=True, timeout=600)
+    x = np.frombuffer(r.stdout, dtype=np.int16).astype(np.float32)
+    n = len(x) // 80
+    if r.returncode != 0 or n < RATE * 30:
+        raise SyncError("não deu para ler o áudio")
+    return np.log10((x[: n * 80].reshape(n, 80) ** 2).mean(axis=1) + 1.0)
 
 
 def _fft_size(n: int) -> int:

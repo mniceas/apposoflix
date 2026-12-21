@@ -53,7 +53,14 @@ _PATTERNS = [
 # Números que nunca são episódio: resolução, codecs, anos, áudio 5.1 etc.
 _NOISE = re.compile(
     r"\[[^\]]*\]|\((?:19|20)\d\d\)|\b(?:2160|1080|720|576|480|360)[pi]\b|\b[xh]\.?26[45]\b|\bhevc\b|\bav1\b"
-    r"|\b\d\.\d\b|\b(?:19|20)\d\d\b|\b10bit\b|\b8bit\b|\bddp?\d\.\d\b|\baac\d?\.?\d?\b",
+    r"|\b\d\.\d\b|\b(?:19|20)\d\d\b|\b10bit\b|\b8bit\b|\bddp?\d\.\d\b|\baac\d?\.?\d?\b"
+    r"|\b\d{1,2}ch\b|\be?ac-?3\b|\bdts(?:-?hd)?\b|\bdd\+?\d?\b|\bopus\b|\bflac\b",          # áudio: "6CH", "AC3"
+    re.I,
+)
+_YEARISH = re.compile(r"(?<![0-9])(?:19|20)\d\d(?![0-9])")
+# Onde começa a parte "técnica" do nome de release (resolução, origem): número depois disso não é episódio.
+_RELEASE_TAG = re.compile(
+    r"\b(?:2160|1080|720|576|480)[pi]\b|\b(?:blu-?ray|br-?rip|bd-?rip|web-?dl|web-?rip|hdtv|dvd-?rip|hd-?rip|remux|dual|dublado)\b",
     re.I,
 )
 # "S1", "Season 3", "Temporada 2", "Season 3 (AAC 5.1)"
@@ -65,7 +72,8 @@ def is_season_dir(name: str) -> bool:
 
 
 _RELEASE = re.compile(r"[\s._-]*(?:\bS\d{1,2}(?:E\d+)?\b|\b\d{1,2}x\d{2}\b|\b\d{3,4}p\b|\bWEB(?:-?DL|-?Rip)?\b|"
-                      r"\bBlu-?Ray\b|\bBD-?Rip\b|\bHDTV\b|\b[xh]\.?26[45]\b|\bHEVC\b|\bDUAL\b|\bDublado\b|"
+                      r"\bBlu-?Ray\b|\b(?:BD|BR|DVD|HD|WEB|TV)-?Rip\b|\bB[DR]-?Remux\b|\bHDTV\b|\bDual[ ._-]?Audio\b|\b\d{1,2}CH\b|"
+                      r"\bE?AC-?3\b|\bDTS\b|\b[xh]\.?26[45]\b|\bHEVC\b|\bDUAL\b|\bDublado\b|"
                       r"\bTemporada\s*\d|\bSeason\s*\d|\[).*$", re.I)
 
 
@@ -95,21 +103,30 @@ def episode_key(path: str | Path) -> EpisodeKey | None:
     name = p.stem
     season = None
     ep = None
+    quiet = _NOISE.sub(lambda m: " " * len(m.group()), name)     # mesmo tamanho: as posições continuam valendo
+    tag = _RELEASE_TAG.search(name)
     for i, pat in enumerate(_PATTERNS):
-        target = name if i < 2 else _NOISE.sub(" ", name)
-        m = pat.search(target)
+        m = pat.search(name if i < 2 else quiet)
         if m:
             if i < 2:
                 season, ep = int(m.group(1)), int(m.group(2))
+            elif i == 3 and tag and m.start(1) > tag.start() and _YEARISH.search(name[:tag.start()]):
+                return None          # "Filme (2001) BrRip 1080p Dual Audio - 1046": número de quem subiu, não episódio
             else:
                 ep = int(m.group(1))
             break
     if ep is None:
-        # Último recurso: um número solto (sem resolução, ano, codecs) — o último do nome.
-        nums = re.findall(r"(?<![a-z0-9])(\d{1,3})(?![0-9])", _NOISE.sub(" ", name), re.I)
+        # Último recurso: um número solto (sem resolução, ano, codecs) — o último do nome. Não vale se vem depois
+        # da parte técnica ("…1080p.x264.6CH") nem se vem antes de um ano ("Filme.2.2004.1080p": continuação de filme).
+        nums = list(re.finditer(r"(?<![a-z0-9])(\d{1,3})(?![0-9])", quiet, re.I))
         if not nums:
             return None
-        ep = int(nums[-1])
+        last = nums[-1]
+        if tag and last.start() > tag.start():
+            return None
+        if _YEARISH.search(name[last.end():]):
+            return None
+        ep = int(last.group(1))
     if season is None:
         m = _SEASON_DIR.match(p.parent.name.strip())
         if m:

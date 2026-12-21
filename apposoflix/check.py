@@ -121,6 +121,52 @@ def machine_made(cues: list) -> str:
     return "tempos redondos, sem acompanhar a fala" if whole / len(cues) >= ROUND else ""
 
 
+TWINS = 0.45        # duas faixas do mesmo áudio (outra mixagem, 5.1 × 2.0) andam juntas: 0,84–0,99; dublagem × original: 0,72;
+#                     comentários × filme (série animada real): 0,09–0,31
+LEADS = 1.8         # com legenda: a faixa do filme acompanha as falas pelo menos isto mais que a de comentários (medido: 2–6×)
+_COMMENT = re.compile(r"comment|coment|diretor|director|cast", re.I)
+
+
+def commentary(info: MediaInfo, tracks: list[Track]) -> tuple[Track, bool] | None:
+    """Duas faixas de áudio no mesmo idioma com conteúdo diferente: uma é de comentários (ou de outra versão).
+    Devolve (a que parece ser de comentários, certeza). Certeza = a legenda do vídeo mostra qual acompanha as falas."""
+    import numpy as np
+    from .autosync import SyncError, cue_signal, track_cues, voice_energy
+    audio = [t for t in tracks if t.kind == "audio" and t.keep]
+    pairs = [(a, b) for i, a in enumerate(audio) for b in audio[i + 1:] if a.language == b.language]
+    if not pairs:
+        return None
+    try:
+        energy = {s_: voice_energy(info, s_) for s_ in {x.stream for pair in pairs for x in pair}}
+    except (SyncError, OSError, subprocess.SubprocessError) as e:
+        problem("comparar os áudios", e)
+        return None
+
+    def corr(x, y) -> float:
+        n = min(len(x), len(y))
+        return float(np.corrcoef(x[:n], y[:n])[0, 1]) if n else 1.0
+    a, b = min(pairs, key=lambda ab: corr(energy[ab[0].stream], energy[ab[1].stream]))
+    if corr(energy[a.stream], energy[b.stream]) >= TWINS:
+        return None
+    for t, other in ((a, b), (b, a)):
+        if _COMMENT.search(t.title) and not _COMMENT.search(other.title):
+            return t, True
+    subs = [t for t in tracks if t.kind == "subtitle" and not t.image and not t.forced]
+    for sub in subs:
+        try:
+            cues = [c for c in track_cues(info, sub) if c[0] < 600]
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            continue
+        if len(cues) < 20:
+            continue
+        follow = {t.stream: corr(energy[t.stream], cue_signal(cues, len(energy[t.stream]))) for t in (a, b)}
+        low, high = sorted((a, b), key=lambda t: follow[t.stream])
+        if follow[high.stream] >= 0.05 and follow[high.stream] >= LEADS * max(follow[low.stream], 0.01):
+            return low, True
+        break
+    return b, False                       # sem como saber: a de comentários costuma ser a última
+
+
 def timing(info: MediaInfo, tracks: list[Track], t: Track) -> tuple[str, str]:
     """("ok" | "fora" | "duvida", explicação). Em "fora", t sai com o ajuste achado."""
     from .autosync import longer_than_video, sync
@@ -243,6 +289,26 @@ def look(p: Pair, what: What = What(), roots: list[Path] = ()) -> tuple[list[Fou
             else:
                 def listen():
                     return in_time() + [f for f in out if f.kind != "ok"] or out
+    audio = [t for t in tracks if t.kind == "audio"]
+    if what.deep and len({t.language for t in audio}) < len(audio):
+        heard = listen                                      # dois áudios no mesmo idioma: ouvir os dois (lê ~10 min de cada)
+
+        def listen():
+            base = heard() if heard else out
+            twin = commentary(info, tracks)
+            if twin is None:
+                return base
+            t, sure = twin
+            n = audio.index(t) + 1
+            if sure:
+                note = (f"a faixa de áudio {n} ({in_text(t.language)}) é de comentários: desmarcada "
+                        "(se quiser manter, marque de volta)")
+                change = {t.stream: {"keep": False, "default": False, "title": "Comentários"}}
+            else:
+                note = (f"os áudios em {in_text(t.language)} têm conteúdo diferente: um pode ser de comentários "
+                        f"(provavelmente a faixa {n}); ouça antes de processar")
+                change = {}
+            return [f for f in base if f.kind != "ok"] + [Found(p.video, "comentario", note, subs, t, change)]
     if kind != "ok":
         out.append(Found(p.video, kind, reason, subs, changes=changes))
     if data:
