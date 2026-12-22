@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPlainTextEdit, QPushButton, QVBoxLayout,
 )
-from .dialogos import MessageBox as QMessageBox   # janelas de aviso centralizadas
+from .dialogos import MessageBox as QMessageBox, fit, header   # janelas de aviso centralizadas
 
 from . import logbook
 
@@ -24,13 +24,12 @@ class ReportDialog(QDialog):
         self.info = logbook.system_info()
         self.url = ""
         self.setWindowTitle(f"{APP} — Relatar problema")
-        self.resize(760, 640)
+        fit(self, 760, 720)
         lay = QVBoxLayout(self)
-        intro = QLabel("Abre uma <b>issue</b> no GitHub do ApposoFlix, já preenchida, no seu navegador. Lá você confere e "
+        header(lay, "tools-report-bug", "Relatar um erro",
+                       "Abre uma <b>issue</b> no GitHub do ApposoFlix, já preenchida, no seu navegador. Lá você confere e "
                        "envia (precisa de uma conta grátis do GitHub). <b>Issues são públicas</b>: nomes de vídeos e pastas, "
                        "chaves e senhas são trocados no registro, mas dê uma olhada antes de enviar.")
-        intro.setWordWrap(True)
-        lay.addWidget(intro)
         form = QFormLayout()
         self.title = QLineEdit(logbook.default_title(error))
         self.title.setPlaceholderText("o problema em uma frase")
@@ -60,11 +59,10 @@ class ReportDialog(QDialog):
         self.send.clicked.connect(self.open_issue)
         close = QPushButton("Cancelar")
         close.clicked.connect(self.reject)
-        row.addWidget(folder)
-        row.addWidget(self.copy)
         row.addStretch()
-        row.addWidget(close)
-        row.addWidget(self.send)
+        for b in (folder, self.copy, self.send, close):
+            row.addWidget(b)
+        row.addStretch()
         lay.addLayout(row)
         self.title.textChanged.connect(self._refresh)
         self.story.textChanged.connect(self._refresh)

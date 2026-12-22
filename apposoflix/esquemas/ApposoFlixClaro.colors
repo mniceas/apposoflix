@@ -41,7 +41,7 @@ DecorationFocus=154,95,28
 DecorationHover=154,95,28
 
 [Colors:Button]
-BackgroundNormal=247,240,226
+BackgroundNormal=222,210,187
 BackgroundAlternate=244,237,224
 ForegroundNormal=47,38,33
 ForegroundInactive=118,103,90

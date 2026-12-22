@@ -13,14 +13,16 @@ from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTime, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-    QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QStackedWidget, QTableWidget,
+    QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QTableWidget,
     QMessageBox, QProgressBar, QStyle, QStyledItemDelegate, QTableWidgetItem, QTimeEdit, QToolButton, QVBoxLayout, QWidget,
 )
-from .dialogos import MessageBox as QMessageBox   # janelas de aviso centralizadas
+from .dialogos import MessageBox as QMessageBox, fit   # janelas de aviso centralizadas
 
 from . import config, logbook, storage, tema
+from .cartao import Card, Flow, Pages
 from .config import CONSUMERS_URL, SESSION, online_config, quota_text, remember_quota, tmdb_key, translate_config
+from .galeria import SchemeGallery
 from .mediaserver import PROGRAMS
 from .models import installer
 from .naming import flag
@@ -325,6 +327,7 @@ class FolderField(QWidget):
 # ------------------------------------------------------------------ a janela
 
 class SettingsDialog(QDialog):
+    previewed = Signal(object, str, str)      # Aparência: (modo, destaque, esquema) escolhidos, ainda sem gravar
     applied = Signal()               # botão Aplicar: gravado, com a janela ainda aberta
     PAGES = (("status", "Status", "dialog-ok-apply"), ("geral", "Geral", "configure"),
              ("aparencia", "Aparência", "preferences-desktop-color"),
@@ -339,10 +342,12 @@ class SettingsDialog(QDialog):
         self.settings = settings
         self.setWindowTitle("ApposoFlix — Configurações")
         self.nav = QListWidget()
+        self.nav.setProperty("_kde_side_panel_view", True)     # o estilo do KDE desenha como a lista das Configurações do Sistema
+        self.nav.setFrameShape(QFrame.NoFrame)
         self.nav.setIconSize(QSize(22, 22))
-        self.nav.setFixedWidth(230)
         self.nav.setSpacing(2)
-        self.stack = QStackedWidget()
+        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.stack = Pages()
         for name, title, icon in self.PAGES:
             item = QListWidgetItem(QIcon.fromTheme(icon, QIcon.fromTheme("configure")), title)
             item.setSizeHint(QSize(0, 36))
@@ -351,17 +356,20 @@ class SettingsDialog(QDialog):
             lay = QVBoxLayout(body)
             lay.setContentsMargins(16, 8, 16, 8)
             lay.setSpacing(12)
-            head = QLabel(f"<h3>{title}</h3>")
-            lay.addWidget(head)
             getattr(self, f"_page_{name}")(lay)
             lay.addStretch(1)
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.NoFrame)
-            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             scroll.setWidget(body)
             self.stack.addWidget(scroll)
-        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.page_title = QLabel()             # fixo em cima da seção: não rola com ela
+        f = self.page_title.font()
+        f.setPointSizeF(f.pointSizeF() * 1.35)
+        f.setBold(True)
+        self.page_title.setFont(f)
+        self.page_title.setContentsMargins(16, 12, 16, 4)
+        self.nav.currentRowChanged.connect(self._show_page)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Apply | QDialogButtonBox.Cancel)
         self.apply_btn = bb.button(QDialogButtonBox.Apply)
         self.apply_btn.setText("Aplicar")
@@ -374,19 +382,53 @@ class SettingsDialog(QDialog):
         self.saved_timer.timeout.connect(self.saved_note.clear)
         bb.accepted.connect(self.save)
         bb.rejected.connect(self.reject)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        row.addWidget(self.nav)
-        row.addWidget(self.stack, 1)
-        lay = QVBoxLayout(self)
-        lay.addLayout(row, 1)
+        # como nas Configurações do Sistema: a lista encosta na borda e vai de cima a baixo; o resto fica à direita
+        line = QFrame()
+        line.setFrameShape(QFrame.VLine)
+        right = QVBoxLayout()
+        right.setSpacing(0)
+        right.addWidget(self.page_title)
+        right.addWidget(self.stack, 1)
         bottom = QHBoxLayout()
+        bottom.setContentsMargins(16, 8, 12, 12)
         bottom.addWidget(self.saved_note)
         bottom.addWidget(bb, 1)
-        lay.addLayout(bottom)
-        self.resize(900, 620)
+        right.addLayout(bottom)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.nav)
+        lay.addWidget(line)
+        lay.addLayout(right, 1)
+        self.compact = None
+        self._adapt(940)
+        self.setMinimumWidth(min(680, self.screen().availableGeometry().width() - 40))     # cabe tudo sem rolar para o lado
+        fit(self, 940, 680)
         self.go(page)
         self.check(online=False)
+
+    NAV, NAV_SLIM, NARROW = 230, 54, 860        # largura da lista de seções: com nome, só ícone, e onde ela encolhe
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._adapt(self.width())
+
+    def _adapt(self, width: int):
+        """Janela estreita: a lista de seções fica só com os ícones (nome na dica) para as opções caberem sem corte."""
+        compact = width < self.NARROW
+        if compact == self.compact:
+            return
+        self.compact = compact
+        self.nav.setFixedWidth(self.NAV_SLIM if compact else self.NAV)
+        for i, (_, title, _) in enumerate(self.PAGES):
+            item = self.nav.item(i)
+            item.setText("" if compact else title)
+            item.setToolTip(title if compact else "")
+            item.setData(Qt.AccessibleTextRole, title)
+
+    def _show_page(self, i: int):
+        self.stack.setCurrentIndex(i)
+        self.page_title.setText(self.PAGES[i][1])
 
     def go(self, page: str):
         self.nav.setCurrentRow([p[0] for p in self.PAGES].index(page))
@@ -584,7 +626,7 @@ class SettingsDialog(QDialog):
 
     def _page_aparencia(self, lay):
         mode, light, dark = config.appearance(self.settings)
-        box = QGroupBox("Modo de cor")
+        box = Card("Modo de cor")
         f = QFormLayout(box)
         self.look = QComboBox()
         for data, text in tema.APPEARANCES:
@@ -613,24 +655,24 @@ class SettingsDialog(QDialog):
         self.look.currentIndexChanged.connect(self._show_look)
         self._show_look()
         lay.addWidget(box)
-        box = QGroupBox("Esquema de cores")
-        f = QFormLayout(box)
-        self.scheme_box = QComboBox()
-        for data, text in tema.SCHEMES:
-            self.scheme_box.addItem(text, data)
-        self.scheme_box.setCurrentIndex(max(self.scheme_box.findData(config.color_scheme(self.settings)), 0))
-        self.scheme_box.setToolTip("As cores de fundo, texto e seleção. “Do sistema” usa as do KDE; o do ApposoFlix tem\n"
-                                   "versão clara e escura e segue o modo de cor escolhido acima.")
-        f.addRow("Esquema:", self.scheme_box)
+        box = Card("Esquema de cores")
+        v = QVBoxLayout(box)
+        self.scheme_box = SchemeGallery(config.color_scheme(self.settings))
+        self.scheme_note = note("")
+        self.scheme_box.picked.connect(self._show_scheme)
+        v.addWidget(note("Clique para ver no app. Só fica assim com OK ou Aplicar; Cancelar volta ao que era."))
+        v.addWidget(self.scheme_box)
+        v.addWidget(self.scheme_note)
         lay.addWidget(box)
-        box = QGroupBox("Cor de destaque")
+        box = Card("Cor de destaque")
         v = QVBoxLayout(box)
         v.addWidget(note("A cor da seleção nas listas, do botão Processar e das bordas em foco."))
-        row = QHBoxLayout()
+        row = Flow()
         self.accent_group = QButtonGroup(self)
         self.accent_value = config.accent(self.settings)
         system = QToolButton()
-        system.setText("Igual ao sistema")
+        system.setText("Do esquema")
+        system.setToolTip("A cor de destaque do esquema escolhido acima (ou a do sistema)")
         system.setCheckable(True)
         system.setProperty("cor", "")
         row.addWidget(system)
@@ -653,12 +695,18 @@ class SettingsDialog(QDialog):
         self.accent_other.setProperty("cor", "?")
         row.addWidget(self.accent_other)
         self.accent_group.addButton(self.accent_other)
-        row.addStretch(1)
         v.addLayout(row)
         lay.addWidget(box)
         self._mark_accent()
+        self._show_scheme()
         self.accent_group.buttonClicked.connect(self._pick_accent)
-        box = QGroupBox("Estilo dos controles")
+        self.preview_timer = QTimer(self, singleShot=True, interval=60)        # setas do teclado na galeria: só a última
+        self.preview_timer.timeout.connect(self._preview)
+        self.scheme_box.picked.connect(lambda _k: self.preview_timer.start())
+        self.look.currentIndexChanged.connect(lambda _i: self.preview_timer.start())
+        for edit in (self.light_at, self.dark_at):
+            edit.timeChanged.connect(lambda _t: self.preview_timer.start())
+        box = Card("Estilo dos controles")
         f = QFormLayout(box)
         self.style_box = QComboBox()
         have = tema.available_styles()
@@ -706,6 +754,21 @@ class SettingsDialog(QDialog):
             value = color.name()
         self.accent_value = value
         self._mark_accent()
+        self._preview()
+
+    def _look_choice(self) -> tuple:
+        return ((self.look.currentData(), self.light_at.time().toString("HH:mm"), self.dark_at.time().toString("HH:mm")),
+                self.accent_value, self.scheme_box.currentData() or "")
+
+    def _preview(self):
+        """O app já aparece com as cores escolhidas; só fica assim com OK ou Aplicar."""
+        self.previewed.emit(*self._look_choice())
+
+    def _show_scheme(self, *_):
+        text = f"{self.scheme_box.about()}. "
+        text += ("Na miniatura, a versão clara e a escura: vale a do modo de cor escolhido acima." if self.scheme_box.currentData() else
+                 "O app muda junto com o tema do KDE.")
+        self.scheme_note.setText(text)
 
     def _show_look(self):
         mode = self.look.currentData()
@@ -719,7 +782,7 @@ class SettingsDialog(QDialog):
 
     def _page_geral(self, lay):
         s = self.settings
-        box = QGroupBox("Avisos")
+        box = Card("Avisos")
         f = QFormLayout(box)
         self.notify = QComboBox()
         for text, data in config.NOTIFY_CHOICES:
@@ -740,7 +803,7 @@ class SettingsDialog(QDialog):
                                       "(no canto direito da barra de cima) avisa; nada é instalado sem você pedir. Clicado, ele confere na hora.")
         f.addRow(self.updates_check)
         lay.addWidget(box)
-        box = QGroupBox("Levar as configurações para outro computador")
+        box = Card("Levar as configurações para outro computador")
         v = QVBoxLayout(box)
         v.addWidget(note("O arquivo leva idiomas, pastas, opções de saída, modelo, avisos, aparência e atalhos. Contas, senhas e chaves "
                          "não entram. Exporta o que está gravado: clique em Aplicar antes, se mudou algo agora."))
@@ -788,7 +851,7 @@ class SettingsDialog(QDialog):
 
     def _page_idiomas(self, lay):
         s = self.settings
-        box = QGroupBox("Legendas")
+        box = Card("Legendas")
         v = QVBoxLayout(box)
         v.addWidget(note("O primeiro é o principal: a legenda nele vira a padrão do vídeo, e a busca na internet e a coluna "
                          "Status se guiam por ele. A busca segue a ordem da lista."))
@@ -811,7 +874,7 @@ class SettingsDialog(QDialog):
                                   "nos seus idiomas, ficam todas. Vale para os vídeos abertos a partir de agora.")
         v.addWidget(self.only_mine)
         lay.addWidget(box)
-        box = QGroupBox("Áudio e metadados")
+        box = Card("Áudio e metadados")
         f = QFormLayout(box)
         self.audio = QComboBox()
         self.audio.addItem("O que já é padrão em cada vídeo", "")
@@ -847,7 +910,7 @@ class SettingsDialog(QDialog):
             w = FolderField(str(s.value(f"pastas/{key}", "") or ""), placeholder, label.rstrip(":"))
             self.folders[key] = w
             form.addRow(label, w)
-        box = QGroupBox("Programa de mídia")
+        box = Card("Programa de mídia")
         f = QFormLayout(box)
         found = PROGRAMS.get(str(s.value("janela/programa_achado", "") or ""))
         self.media = QComboBox()
@@ -863,21 +926,21 @@ class SettingsDialog(QDialog):
         f.addRow(self.media_note)
         self._media_example()
         lay.addWidget(box)
-        box = QGroupBox("Bibliotecas")
+        box = Card("Bibliotecas")
         v = QVBoxLayout(box)
         v.addWidget(note("Ao salvar na biblioteca, cada vídeo vai para a biblioteca onde a obra já está ou, se é nova, para "
                          "a do tipo dela. Anime e dorama são reconhecidos pelo TMDB."))
         self.shelves = ShelfList(config.libraries(s))
         v.addWidget(self.shelves)
         lay.addWidget(box)
-        box = QGroupBox("Outras pastas")
+        box = Card("Outras pastas")
         f = QFormLayout(box)
         field(f, "abrir", "Começar a abrir em:", "a última pasta usada")
         field(f, "legendas", "Legendas do app:", "pasta interna do app")
         self.folders["legendas"].edit.setToolTip("Legendas baixadas, traduzidas e geradas pelo áudio, separadas em subpastas.\n"
                                                  "Mudar aqui não move as que já existem.")
         lay.addWidget(box)
-        box = QGroupBox("Espaço usado pelo app")
+        box = Card("Espaço usado pelo app")
         grid = QGridLayout(box)
         grid.setColumnStretch(0, 1)
         grid.setHorizontalSpacing(16)
@@ -929,7 +992,7 @@ class SettingsDialog(QDialog):
         for b in (self.last_used, self.always):
             group.addButton(b)
             lay.addWidget(b)
-        box = QGroupBox()
+        box = Card()
         f = QFormLayout(box)
         self.defaults: dict[str, QComboBox] = {}
         for key, label in (("container", "Formato:"), ("compress", "Comprimir vídeo:"), ("out_mode", "Salvar:"),
@@ -959,7 +1022,7 @@ class SettingsDialog(QDialog):
 
     def _page_contas(self, lay):
         s, cfg = self.settings, online_config(self.settings)
-        box = QGroupBox("OpenSubtitles.com (legendas na internet)")
+        box = Card("OpenSubtitles.com (legendas na internet)")
         outer = QVBoxLayout(box)
         self._intro = note("Acha legendas prontas, de preferência as feitas para o seu arquivo exato. Precisa de uma "
                            f"<b>chave da API</b>, grátis em <a href='{CONSUMERS_URL}'>opensubtitles.com/consumers</a>. "
@@ -1001,7 +1064,7 @@ class SettingsDialog(QDialog):
         lay.addWidget(box)
         self._show_account()
 
-        box = QGroupBox("SubDL (mais legendas na internet)")
+        box = Card("SubDL (mais legendas na internet)")
         outer_subdl = QVBoxLayout(box)
         self._subdl_intro = QWidget()
         v = QVBoxLayout(self._subdl_intro)
@@ -1033,7 +1096,7 @@ class SettingsDialog(QDialog):
         lay.addWidget(box)
 
         from .tmdb import NOTICE
-        box = QGroupBox("TMDB (pôster e informações, o mesmo que o Jellyfin e outros usam)")
+        box = Card("TMDB (pôster e informações, o mesmo que o Jellyfin e outros usam)")
         v = QVBoxLayout(box)
         self._tmdb_intro = QWidget()
         outer_tmdb, v = v, QVBoxLayout(self._tmdb_intro)
@@ -1164,7 +1227,7 @@ class SettingsDialog(QDialog):
         self.cfg_t = translate_config(self.settings)
         self.in_use = self.cfg_t["model"]        # só muda em “Usar este”: clicar na linha é só para ver, instalar ou remover
         self.models: dict[str, int] | None = None
-        box = QGroupBox("Modelo de tradução (Ollama, no seu computador)")
+        box = Card("Modelo de tradução (Ollama, no seu computador)")
         v = QVBoxLayout(box)
         v.addWidget(note("Basta o recomendado, o mais leve e mais rápido. Nenhum modelo é instalado sem você pedir."))
         self.model_table = QTableWidget(0, 4)
@@ -1223,8 +1286,8 @@ class SettingsDialog(QDialog):
         lay.addWidget(self._extras_box())
         self._show_models(None)
 
-    def _extras_box(self) -> QGroupBox:
-        box = QGroupBox("Extras opcionais")
+    def _extras_box(self) -> Card:
+        box = Card("Extras opcionais")
         v = QVBoxLayout(box)
         v.addWidget(note("Baixados só quando você pede (o modelo de transcrição, na primeira transcrição). Todos podem ser "
                          "removidos aqui, e instalados de novo depois."))

@@ -20,23 +20,24 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QObject, QPoint, QSettings, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QRect, QEvent, QItemSelection, QItemSelectionModel, QObject, QPoint, QSettings, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+    QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QFrame, QInputDialog, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-    QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
+    QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStyle, QStyleOptionToolButton, QStylePainter, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolBar, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
-from .dialogos import MessageBox as QMessageBox   # janelas de aviso centralizadas
+from .dialogos import MessageBox as QMessageBox, fit, header   # janelas de aviso centralizadas
 
-from . import __version__, config, fixes, library, logbook, mediaserver, naming, notify, priority, tema
+from . import __version__, cartao, config, fixes, library, logbook, mediaserver, naming, notify, priority, tema
 from .autosync import other_episode
+from .cartao import Card, Splitter
 from .check import SMALL
 from .check_ui import CheckWindow
 from .config import (
-    libraries, online_config, output_choices, output_key, quota_text, remember_quota, start_dir,
+    libraries, online_config, output_key, quota_text, remember_quota, start_dir,
     subtitles_dir, tmdb_client, tmdb_key, translate_config,
 )
 from .library import Identity, identify, jellyfin_stem, library_path, library_root_here
@@ -965,6 +966,44 @@ class Elided(QLabel):
         self._fit()
 
 
+class MenuButton(QToolButton):
+    """Botão da barra que só abre um menu. O Darkly não desenha a setinha nesse tipo de botão: aqui ela é desenhada,
+    como a do botão Abrir; os outros estilos já têm a deles."""
+    ARROW = 20          # largura reservada; a seta tem 14
+
+    def _needs_arrow(self) -> bool:
+        return self.style().name().lower() == "darkly"
+
+    # O espaço da setinha é uma largura mínima, e não um sizeHint() próprio: este derrubava o app ao abrir (Python 3.15 +
+    # PySide 6.12, dentro do shiboken, quando o layout da barra pergunta o tamanho).
+    def showEvent(self, e):
+        self.fit_arrow()
+        super().showEvent(e)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.StyleChange, QEvent.FontChange):
+            self.fit_arrow()
+
+    def fit_arrow(self):
+        self.setMinimumWidth(self.sizeHint().width() + self.ARROW if self._needs_arrow() else 0)
+
+    def paintEvent(self, event):
+        if not self._needs_arrow():
+            return super().paintEvent(event)
+        p = QStylePainter(self)
+        opt = QStyleOptionToolButton()
+        self.initStyleOption(opt)
+        text, icon, rect = opt.text, QIcon(opt.icon), QRect(opt.rect)      # cópias: opt muda logo abaixo
+        opt.text, opt.icon = "", QIcon()
+        p.drawComplexControl(QStyle.CC_ToolButton, opt)               # só o fundo
+        opt.text, opt.icon = text, icon
+        opt.rect = rect.adjusted(0, 0, -self.ARROW, 0)
+        p.drawControl(QStyle.CE_ToolButtonLabel, opt)
+        opt.rect = QRect(rect.right() - 19, rect.top(), 14, rect.height())
+        p.drawPrimitive(QStyle.PE_IndicatorArrowDown, opt)
+
+
 class TabChoice(QComboBox):
     """Opção da aba que um vídeo pode ignorar: se o nome ou a pasta dele foi editado à mão, mostra
     "Personalizado neste vídeo". currentData() continua sendo a opção da aba, que vale para os outros."""
@@ -1418,11 +1457,10 @@ class OnlineDialog(QDialog):
         self.setWindowTitle("Legendas encontradas na internet")
         self.folder = folder
         lay = QVBoxLayout(self)
-        intro = QLabel("★ = recomendada (já marcada): primeiro o seu idioma, depois a que mais combina com o vídeo. "
-                       "Legenda de outra qualidade ou versão serve: a sincronia é acertada depois de baixar, mesmo com "
-                       "cenas cortadas. Marque mais de uma se quiser comparar, ou deixe o app traduzir a inglesa.")
-        intro.setWordWrap(True)
-        lay.addWidget(intro)
+        header(lay, "edit-find", "Escolha as legendas para baixar",
+               "★ = recomendada (já marcada): primeiro o seu idioma, depois a que mais combina com o vídeo. "
+               "Legenda de outra qualidade ou versão serve: a sincronia é acertada depois de baixar, mesmo com "
+               "cenas cortadas. Marque mais de uma se quiser comparar, ou deixe o app traduzir a inglesa.")
         self.tree = QTreeWidget()
         self.tree.setItemDelegateForColumn(0, tema.CheckGap(self.tree))
         self.tree.setHeaderHidden(True)
@@ -1543,6 +1581,7 @@ class OnlineDialog(QDialog):
         foot = QHBoxLayout()
         self.count = QLabel()
         self.count.setWordWrap(True)
+        self.count.setAlignment(Qt.AlignHCenter)
         foot.addWidget(self.count, 1)
         lay.addLayout(foot)
         self.quota = quota
@@ -1556,9 +1595,12 @@ class OnlineDialog(QDialog):
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         if dates:
-            lay.insertWidget(1, QLabel(f"<i>Resultados guardados da busca de {', '.join(sorted(dates))}.</i>"))
+            old = QLabel(f"<i>Resultados guardados da busca de {', '.join(sorted(dates))}.</i>")
+            old.setAlignment(Qt.AlignHCenter)
+            lay.insertWidget(lay.indexOf(self.tree), old)
+        bb.setCenterButtons(True)
         self._count()
-        self.resize(1050, 560)
+        fit(self, 1050, 680)
 
     def other(self) -> tuple[str, int] | None:
         """(nome, temporada) se a pessoa mudou algum dos dois."""
@@ -1598,15 +1640,14 @@ class KeepDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Manter só alguns idiomas")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 16, 16, 16)
+        header(lay, "preferences-desktop-locale", "Quais idiomas ficam?",
+               "Valem todas as faixas do idioma, inclusive forçadas e SDH. As outras saem do vídeo novo.")
         lay.setSpacing(14)
-        intro = QLabel("Marque os idiomas que ficam. Valem todas as faixas do idioma (inclusive forçadas e SDH).")
-        lay.addWidget(intro)
         groups = QHBoxLayout()
         groups.setSpacing(14)
         self.boxes: dict[str, dict[str, QCheckBox]] = {}
         for kind, title, none in (("audio", "Áudios", "nenhum"), ("subtitle", "Legendas", "nenhuma")):
-            group = QGroupBox(title)
+            group = Card(title)
             v = QVBoxLayout(group)
             v.setContentsMargins(14, 10, 14, 12)
             v.setSpacing(10)
@@ -1655,11 +1696,12 @@ class KeepDialog(QDialog):
         group = QButtonGroup(self)
         for b in (self.all, self.only_this):
             group.addButton(b)
-            where.addWidget(b)
+            where.addWidget(b, 0, Qt.AlignHCenter)
         lay.addLayout(where)
         (self.all if len(episodes) > 1 else self.only_this).setChecked(True)
         self.all.setEnabled(len(episodes) > 1)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.setCenterButtons(True)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
@@ -1682,8 +1724,11 @@ class InfoPanel(QScrollArea):
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setMinimumWidth(self.W + 50)
+        self.setFrameShape(QFrame.NoFrame)
         inner = QWidget()
         self.setWidget(inner)
+        for w in (self.viewport(), inner):
+            w.setAutoFillBackground(False)     # quem pinta o fundo é o cartão (paintEvent)
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(12, 12, 12, 12)
         self.poster = QLabel()
@@ -1717,6 +1762,10 @@ class InfoPanel(QScrollArea):
         lay.addWidget(self.fix, 0, Qt.AlignHCenter)
         lay.addStretch(1)
         self.show_episode(None)
+
+    def paintEvent(self, event):
+        cartao.paint(self.viewport(), QPainter(self.viewport()))
+        super().paintEvent(event)
 
     def _poster(self, data: bytes | None):
         self._data = data
@@ -1789,6 +1838,8 @@ class IdentifyDialog(QDialog):
         self.guesses = guesses or {}
         self.setWindowTitle("Qual é este título?")
         lay = QVBoxLayout(self)
+        header(lay, "folder-videos", "Qual é este título?",
+               "Procure pelo nome e escolha na lista. Se trocar entre série e filme, a busca é refeita.")
         row = QHBoxLayout()
         self.kind = QComboBox()
         self.kind.addItem("Série", "serie")
@@ -1809,10 +1860,12 @@ class IdentifyDialog(QDialog):
         self.note = QLabel()
         lay.addWidget(self.note)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.setCenterButtons(True)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
-        self.resize(560, 420)
+        fit(self, 600, 540)
+        self.query.setFocus()
         self.search()
 
     def _kind_changed(self, _i):
@@ -2120,23 +2173,23 @@ class Workspace(QWidget):
         if self.compact:
             lay.setContentsMargins(4, 4, 4, 4)
             lay.setSpacing(4)
-        self.counts = Note()                   # quantos vídeos e legendas (embaixo da lista)
-        self.hint = Note()                     # recados: o que fazer, o que terminou
+        self.counts = Note()                   # quantos vídeos e legendas (barra de status)
+        self.hint = Note()                     # recados: o que fazer, o que terminou (barra de status)
         for label in (self.counts, self.hint):
             label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             label.setWordWrap(True)
-        tema.style(self.counts, "padding: 2px 4px;")
-        tema.style(self.hint, "color: palette(placeholder-text); padding: 2px 4px;")
+        self.counts.setWordWrap(False)
+        tema.style(self.hint, "color: palette(placeholder-text);")
 
         # | lista de vídeos          | informações |
         # | faixas        | saída    | (coluna)    |   todas as divisões podem ser arrastadas
         # Janela pequena: a saída vira uma linha de resumo (“Alterar…”), o painel da verificação uma linha só, a coluna de
         # informações se fecha e os botões ficam só com o ícone. Nenhuma parte rola, só as listas.
-        left = QSplitter(Qt.Vertical)
+        left = Splitter(Qt.Vertical)
         top = QWidget()
         tl = QVBoxLayout(top)
         tl.setContentsMargins(0, 0, 0, 0)
-        self.fix_bar = FixBar()
+        self.fix_bar = FixBar()                # janela baixa: vai para a linha do botão de marcar
         tl.addWidget(self.fix_bar)
         self.message = MessageBar()
         tl.addWidget(self.message)
@@ -2149,31 +2202,26 @@ class Workspace(QWidget):
         self.top_marks.setLayout(self.top_marks_row)
         tl.addWidget(self.top_marks)
         tl.addWidget(self._episode_table(), 1)
-        self.counts_row = QHBoxLayout()        # janela baixa: o botão de marcar e o de informações vêm para cá
-        self.counts_row.setContentsMargins(0, 0, 0, 0)
-        self.counts_row.addWidget(self.counts, 1)
-        tl.addLayout(self.counts_row)
-        tl.addWidget(self.hint)
         left.addWidget(top)
-        self.bottom = bottom = QSplitter(Qt.Horizontal)
+        self.bottom = bottom = Splitter(Qt.Horizontal)
         bottom.addWidget(self._tracks_box())
         self.output_form = self._output_form()
         self.output_form.setAutoFillBackground(False)
         no_wheel(*self.output_form.findChildren(QComboBox), *self.output_form.findChildren(QSpinBox))
-        self.output_box = QGroupBox("Saída desta aba")
+        self.output_box = Card("Saída desta aba")
         QVBoxLayout(self.output_box).addWidget(self.output_form)
         self.output_box.layout().setContentsMargins(4, 4, 4, 4)
         self.output_box.setMinimumWidth(300)
         bottom.addWidget(self.output_box)
         bottom.setStretchFactor(0, 3)
         bottom.setStretchFactor(1, 1)
-        bottom.setSizes([950, 340])
+        bottom.setSizes([940, 350])
         self.output_dialog = None              # “Alterar…”: a mesma caixa de opções, numa janela à parte
         left.addWidget(bottom)
         left.setSizes([380, 460] if self.compact else [420, 420])
         self.info = InfoPanel()
         self.info.identify.connect(self.identify_dialog)
-        across = QSplitter(Qt.Horizontal)
+        self.across = across = Splitter(Qt.Horizontal)
         across.addWidget(left)
         across.addWidget(self.info)
         across.setStretchFactor(0, 1)
@@ -2189,14 +2237,14 @@ class Workspace(QWidget):
         self.total = QProgressBar()
         self.total.setFormat("%v de %m vídeos")
         self.total.hide()
-        lay.addWidget(self.total)
+        self.total.setMinimumWidth(180)
+        self.total.setMaximumWidth(380)
         self.sync_results: list = []
         self.ai_step = None                         # o vídeo da transcrição ou tradução em andamento
         self.steps: dict[int, tuple] = {}           # id(Episode) → (Episode, Step) das etapas demoradas
         self.step_timer = QTimer(self)
         self.step_timer.setInterval(1000)
         self.step_timer.timeout.connect(self._tick_steps)
-        lay.addWidget(self._ai_bar())
         self.out_summary = QWidget()           # janela pequena: a saída numa linha
         srow = QHBoxLayout(self.out_summary)
         srow.setContentsMargins(4, 0, 4, 0)
@@ -2268,6 +2316,16 @@ class Workspace(QWidget):
         run_row.addWidget(self.open_out)
         run_row.addStretch()
         lay.addLayout(run_row)
+        lay.addWidget(self._ai_bar())          # tradução e transcrição: uma linha própria, só enquanto trabalham
+        # barra de status, uma linha só: contagem | recado | andamento. Um recado comprido quebra em duas linhas.
+        self.status_row = QHBoxLayout()
+        self.status_row.setContentsMargins(4, 0, 4, 0)
+        self.status_row.setSpacing(12)
+        self.status_row.addWidget(self.counts)
+        self.status_row.addWidget(self.hint, 1)
+        self.status_row.addStretch()
+        self.status_row.addWidget(self.total)
+        lay.addLayout(self.status_row)
         self.meta_state = ""
 
         self.load_settings()
@@ -2335,16 +2393,12 @@ class Workspace(QWidget):
         self._tracks_title(getattr(self, "tracks_title_text", self.tracks_box.title()))
         self._place_output(summary=narrow or short)
         self.fix_bar.set_compact(short)
-        if short:                              # duas linhas a menos em cima da lista: tudo na linha da contagem
-            self.counts_row.insertWidget(0, self.mark_videos)
-            self.counts_row.addWidget(self.fix_bar, 2)
-            self.counts_row.addWidget(self.info_button)
-            self.top_marks.hide()
+        if short:                              # uma linha a menos em cima da lista
+            self.top_marks_row.insertWidget(1, self.fix_bar, 2)
         else:
             self.top_lay.insertWidget(0, self.fix_bar)
-            self.top_marks_row.insertWidget(0, self.mark_videos)
-            self.top_marks_row.addWidget(self.info_button)
-            self.top_marks.show()
+        self.counts.setWordWrap(narrow)        # a contagem quebra em duas linhas em vez de alargar a janela…
+        self.status_row.setStretchFactor(self.counts, 1 if narrow else 0)      # …mas só se faltar lugar
         if short and narrow:                   # e outra nas faixas: os botões (só ícone) no fim da linha da pasta
             self.where_row.addWidget(self.track_marks)
         else:
@@ -2499,9 +2553,10 @@ class Workspace(QWidget):
         return self.table
 
     def _tracks_box(self):
-        self.tracks_box = QGroupBox("Faixas")
+        self.tracks_box = Card("Faixas")
         v = QVBoxLayout(self.tracks_box)
         self.tracks = QTableWidget(0, len(TRACK_HEADERS))
+        self.tracks.setFrameShape(QFrame.NoFrame)              # o cartão já é a moldura
         self.tracks.setHorizontalHeaderLabels(TRACK_HEADERS)
         self.tracks.verticalHeader().hide()
         self.tracks.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -2615,14 +2670,30 @@ class Workspace(QWidget):
     def _fit_title(self):
         """O nome da faixa ocupa o que sobra, mas nunca fica menor que o próprio cabeçalho (aí a tabela rola)."""
         th = self.tracks.horizontalHeader()
+        combos = [c for c in (self.tracks.cellWidget(r, T_LANG) for r in range(self.tracks.rowCount())) if isinstance(c, QComboBox)]
+        if combos and combos[0].minimumContentsLength() != self._lang_chars():      # a janela mudou de tamanho
+            for c in combos:
+                c.setMinimumContentsLength(self._lang_chars())
+            self.tracks.resizeColumnToContents(T_LANG)
         others = sum(th.sectionSize(c) for c in range(th.count()) if c != T_TITLE)
         need = th.sectionSizeHint(T_TITLE) + 8
         th.resizeSection(T_TITLE, max(need, self.tracks.viewport().width() - others))
+
+    def _lang_chars(self) -> int:
+        return 17 if self.tracks.viewport().width() > 1000 else 10     # “Português (Brasil)” inteiro, se couber
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Resize and obj is self.tracks.viewport():
             self.fit_timer.start()
         return super().eventFilter(obj, event)
+
+    @staticmethod
+    def _fill_choices(combo: QComboBox, key: str):
+        """Nomes curtos, que cabem na coluna; o completo aparece ao passar o mouse na opção."""
+        for i, (text, data, full) in enumerate(config.short_choices(key)):
+            combo.addItem(text, data)
+            if full != text:
+                combo.setItemData(i, full, Qt.ToolTipRole)
 
     def _output_form(self):
         box = QWidget()
@@ -2638,8 +2709,7 @@ class Workspace(QWidget):
         section("Onde salvar")
         self.out_mode = TabChoice("Personalizada neste vídeo")
         self.out_mode.overridden.connect(lambda: self._forget_edit("custom_dir"))
-        for text, data in output_choices("out_mode"):
-            self.out_mode.addItem(text, data)
+        self._fill_choices(self.out_mode, "out_mode")
         layout = ("Séries: Série (Ano)/Season 03/Série S03E05 · Filmes: Filme (Ano)/Filme (Ano).\n"
                   "Os originais ficam onde estão.")
         self.out_mode.setItemData(3, "Cria a pasta da série ou do filme já pronta para o programa de mídia, dentro da pasta onde "
@@ -2681,8 +2751,7 @@ class Workspace(QWidget):
         f.addRow(self.out_dir_label, self.out_dir_row)
         self.name_mode = TabChoice("Personalizado neste vídeo")
         self.name_mode.overridden.connect(lambda: self._forget_edit("custom_name"))
-        for text, data in output_choices("name_mode"):
-            self.name_mode.addItem(text, data)
+        self._fill_choices(self.name_mode, "name_mode")
         self.name_mode.setToolTip("Padrão de biblioteca: série “Nome S01E05”, filme “Nome (Ano)”. Nome e ano vêm do TMDB\n"
                                   "(com a chave em Configurações) ou das pastas e arquivos.")
         self.name_mode.currentIndexChanged.connect(self._refresh_output_rows)
@@ -2696,27 +2765,26 @@ class Workspace(QWidget):
 
         section("Arquivo de vídeo")
         self.container = QComboBox()
-        for text, data in output_choices("container"):
-            self.container.addItem(text, data)
+        self._fill_choices(self.container, "container")
         self.container.currentIndexChanged.connect(self._refresh_warnings)
         f.addRow("Formato:", self.container)
         self.compress = QComboBox()
-        for text, data in output_choices("compress"):
-            self.compress.addItem(text, data)
+        self._fill_choices(self.compress, "compress")
         self.compress.setToolTip("O áudio nunca é recomprimido. Sem compressão é instantâneo;\n"
                                  "AV1 demora, mas o vídeo fica com ~10–15% do tamanho.")
         f.addRow("Comprimir vídeo:", self.compress)
         self.encoder = QComboBox()
-        self.encoder.addItem("Processador (menor, lento)", "libsvtav1")
+        self.encoder.addItem("Processador", "libsvtav1")
+        self.encoder.setItemData(0, "Arquivo menor, mas lento", Qt.ToolTipRole)
         if Path("/dev/dri/renderD128").exists():
-            self.encoder.addItem("Placa de vídeo (≈10× mais rápido)", "av1_vaapi")
+            self.encoder.addItem("Placa de vídeo", "av1_vaapi")
+            self.encoder.setItemData(1, "Cerca de 10 vezes mais rápido, com arquivo maior", Qt.ToolTipRole)
         f.addRow("Comprimir com:", self.encoder)
         self.compress.currentIndexChanged.connect(
             lambda: f.setRowVisible(self.encoder, self.compress.currentData() is not None))
         f.setRowVisible(self.encoder, False)          # só interessa a quem comprime
         self.title_mode = QComboBox()
-        for text, data in output_choices("title_mode"):
-            self.title_mode.addItem(text, data)
+        self._fill_choices(self.title_mode, "title_mode")
         self.title_mode.setToolTip("Título gravado dentro do vídeo (players mostram; releases costumam trazer\n"
                                    "lixo como “[Grupo] Série - Episode 003”). Também limpa o título da faixa de vídeo.")
         f.addRow("Título interno:", self.title_mode)
@@ -2907,7 +2975,7 @@ class Workspace(QWidget):
     def refresh_media_names(self):
         """O programa de mídia mudou: o nome dele aparece nas opções, e o código dele, nas pastas."""
         for box, key in ((self.out_mode, "out_mode"), (self.name_mode, "name_mode")):
-            for i, (text, _data) in enumerate(output_choices(key)):
+            for i, (text, _data, _full) in enumerate(config.short_choices(key)):
                 box.setItemText(i, text)
         self._show_target()
 
@@ -3255,6 +3323,11 @@ class Workspace(QWidget):
         if getattr(self, "_go_role", None) != role:
             self._go_role = role
             tema.style(self.go, lambda: tema.button(role))
+            self._tint_go()
+
+    def _tint_go(self):
+        """O ▶ do botão na cor do texto dele (branco ou escuro, conforme o tema)."""
+        self.go.setIcon(tema.tinted("media-playback-start", tema.button_colors(self._go_role)[1]))
 
     def _ask_replace(self, marked: list, opt: Options) -> bool | None:
         """A pasta foi toda ajustada: diz o que vai ser recriado e pergunta dos originais."""
@@ -3549,7 +3622,7 @@ class Workspace(QWidget):
         main = in_text(naming.PREFERRED[0])
         if any(is_main(t.language) for t in subs):
             new = any(t.external for t in subs)
-            return "pronto para processar" if new else f"já tem legenda em {main}"
+            return "pronto" if new else f"já tem legenda em {main}"
         if ep.burned is not None and is_main(ep.burned.language):
             return f"legenda em {main} já na imagem: não precisa de outra"
         if main == "português" and any(t.language == "eng" for t in subs):
@@ -3935,7 +4008,7 @@ class Workspace(QWidget):
         fmt = QTableWidgetItem(t.describe_format())
         lang = QComboBox()
         lang.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        lang.setMinimumContentsLength(10)
+        lang.setMinimumContentsLength(self._lang_chars())
         for k, label in LANG_CHOICES:
             short = language_name(k) or label
             lang.addItem(f"{flag(k)}  {short}" if flag(k) not in ("?", k) else short, k)
@@ -4546,7 +4619,7 @@ class Workspace(QWidget):
                               "poucos minutos por vídeo e fica guardado: da próxima vez é rápido.")
 
     def _sync_bar(self):
-        """A barra embaixo da lista, durante a sincronia."""
+        """O andamento na barra de status, durante a sincronia."""
         jobs = self.main.worker.jobs
         running = [s.fraction for ep, s in self.steps.values() if s.fraction > 0 and any(ep is j[0] for j in jobs)]
         done = len(self.sync_results) + sum(running)
@@ -5830,6 +5903,8 @@ class MainWindow(QMainWindow):
         self.update_button = b
         tb.addWidget(b)
         self._show_update()
+        from .menus import HoverMenus
+        self.hover_menus = HoverMenus([b for b in tb.findChildren(QToolButton) if b.menu() is not None])
 
         for name, run_ in (                  # sem botão na barra: só o atalho (botão desligado não responde)
                 ("fechar_aba", lambda: self.close_tab(self.tabs.currentIndex())),
@@ -5876,7 +5951,7 @@ class MainWindow(QMainWindow):
                 if name:
                     self.actions_by_name[name] = a
                     self.addAction(a)              # o atalho vale com o menu fechado
-        b = QToolButton()
+        b = MenuButton()
         b.setText("Ajuda")
         b.setAutoRaise(True)
         b.setFocusPolicy(Qt.NoFocus)           # senão a janela abre com ele em destaque
@@ -5932,7 +6007,7 @@ class MainWindow(QMainWindow):
         menu.setToolTipsVisible(True)
         for name in names:
             menu.addAction(self.actions_by_name[name])
-        b = QToolButton()
+        b = MenuButton()
         b.setText(text)
         b.setIcon(QIcon.fromTheme(icon))
         b.setToolTip(tip)
@@ -6048,9 +6123,18 @@ class MainWindow(QMainWindow):
             before = now
         dlg = SettingsDialog(self, self.settings, page)
         dlg.applied.connect(lambda: refresh(True))                  # botão Aplicar: a janela continua aberta
+        dlg.previewed.connect(self._preview_look)
         saved = dlg.exec() == QDialog.Accepted
+        self.look_preview = None
         dlg.deleteLater()
         refresh(saved)
+        if not saved:
+            self.apply_appearance()                                 # Cancelar: volta às cores gravadas
+
+    def _preview_look(self, mode: tuple, accent: str, scheme: str):
+        """Cores escolhidas nas Configurações, ainda sem gravar: já aparecem no app."""
+        self.look_preview = (mode, accent, scheme)
+        self.apply_appearance()
 
     def ai_busy(self) -> bool:
         return any(ws.busy_ai() for ws in self.workspaces())
@@ -6171,7 +6255,8 @@ class MainWindow(QMainWindow):
 
     def apply_appearance(self):
         """Configurações → Aparência: modo de cor (igual ao sistema, claro, escuro, pelo horário) e cor de destaque."""
-        mode, accent, scheme = config.appearance(self.settings), config.accent(self.settings), config.color_scheme(self.settings)
+        mode, accent, scheme = getattr(self, "look_preview", None) or (
+            config.appearance(self.settings), config.accent(self.settings), config.color_scheme(self.settings))
         if mode[0] == "sistema" and not accent and not scheme and not tema.forced():
             return                                   # o caso comum não lê nada a cada minuto
         tema.apply_appearance(*mode, accent=accent, scheme=scheme)
@@ -6185,6 +6270,8 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "tabs"):
             return                                   # ainda montando a janela (estilo/cores aplicados ao abrir)
         for ws in self.workspaces():
+            ws._refresh_go()
+            ws._tint_go()
             for ep in ws.episodes:
                 if ep.row is not None and ep.row < ws.table.rowCount():
                     ws._paint_done(ep)

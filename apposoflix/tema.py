@@ -23,7 +23,7 @@ import weakref
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 
 TEXT = 4.5                       # contraste mínimo para texto (WCAG AA)
@@ -107,7 +107,7 @@ def scheme_file(path: str | os.PathLike) -> dict[str, QColor]:
     return {k: v for k, v in out.items() if v is not None}
 
 
-def _mix(a: QColor, b: QColor, amount: float) -> QColor:
+def mix(a: QColor, b: QColor, amount: float) -> QColor:
     return QColor.fromRgbF(*(x + (y - x) * amount for x, y in zip(a.getRgbF()[:3], b.getRgbF()[:3])))
 
 
@@ -142,9 +142,9 @@ def palette_from_scheme(path: str | os.PathLike) -> QPalette | None:
         QPalette.Highlight: sel_bg, QPalette.HighlightedText: sel_fg,
         QPalette.ToolTipBase: get("Tooltip", "BackgroundNormal", window_bg), QPalette.ToolTipText: get("Tooltip", "ForegroundNormal", window_fg),
         QPalette.Link: get("View", "ForegroundLink", sel_bg), QPalette.LinkVisited: get("View", "ForegroundVisited", sel_bg),
-        QPalette.PlaceholderText: get("View", "ForegroundInactive", _mix(view_fg, view_bg, 0.4)),
+        QPalette.PlaceholderText: get("View", "ForegroundInactive", mix(view_fg, view_bg, 0.4)),
         QPalette.Light: button_bg.lighter(150), QPalette.Midlight: button_bg.lighter(125),
-        QPalette.Mid: _mix(button_bg, button_fg, 0.3), QPalette.Dark: button_bg.darker(170), QPalette.Shadow: QColor(0, 0, 0),
+        QPalette.Mid: mix(button_bg, button_fg, 0.3), QPalette.Dark: button_bg.darker(170), QPalette.Shadow: QColor(0, 0, 0),
         QPalette.Accent: _rgb(cfg["General"].get("AccentColor", "")) if cfg.has_section("General") and
         _rgb(cfg["General"].get("AccentColor", "")) else sel_bg,
     }
@@ -154,8 +154,8 @@ def palette_from_scheme(path: str | os.PathLike) -> QPalette | None:
             pal.setColor(group, role, c)
         dim = {QPalette.WindowText: window_bg, QPalette.Text: view_bg, QPalette.ButtonText: button_bg,
                QPalette.HighlightedText: sel_bg}.get(role)
-        pal.setColor(QPalette.Disabled, role, _mix(c, dim, 0.55) if dim is not None else c)
-    pal.setColor(QPalette.Disabled, QPalette.Highlight, _mix(sel_bg, window_bg, 0.5))
+        pal.setColor(QPalette.Disabled, role, mix(c, dim, 0.55) if dim is not None else c)
+    pal.setColor(QPalette.Disabled, QPalette.Highlight, mix(sel_bg, window_bg, 0.5))
     return pal
 
 
@@ -256,19 +256,49 @@ def css(role: str) -> str:
     return current().css(role)
 
 
+def button_colors(role: str) -> tuple[QColor, QColor, QColor, QColor]:
+    """(fundo, texto, com o mouse em cima, apertado) de um botão pintado."""
+    t = current()
+    raw = t.accent if role == "accent" else t.raw[role]
+    text = t.palette.color(QPalette.HighlightedText)
+    if t.source == "app" and is_dark(text) and contrast(text, raw) >= TEXT:
+        base = raw                                          # tema de tons pastel (Dracula…): a cor do tema, com texto escuro
+        return base, text, base.lighter(108), base.lighter(116)
+    base = fill(raw)
+    return base, QColor("white"), base.darker(112), base.darker(128)     # já está no limite do contraste: só escurece
+
+
+def tinted(icon_name: str, color: QColor):
+    """Ícone do tema pintado de uma cor só (o ícone segue o fundo da janela, não o do botão pintado)."""
+    from PySide6.QtGui import QIcon, QPainter
+    source, out = QIcon.fromTheme(icon_name), QIcon()
+    off = current().palette.color(QPalette.Disabled, QPalette.ButtonText)
+    for size in (16, 22, 32, 44):
+        for mode, paint in ((QIcon.Normal, color), (QIcon.Disabled, off)):
+            pix = source.pixmap(size, size)
+            if pix.isNull():
+                return source
+            p = QPainter(pix)
+            p.setCompositionMode(QPainter.CompositionMode_SourceIn)
+            p.fillRect(pix.rect(), paint)
+            p.end()
+            out.addPixmap(pix, mode)
+    return out
+
+
 def button(role: str) -> str:
     """Folha de estilo de botão pintado. role: "accent" (ação principal), "positive" ou "negative" (apagar/sair)."""
     t = current()
-    base = fill(t.accent if role == "accent" else t.raw[role])
-    hover, pressed = base.darker(112), base.darker(128)     # já está no limite do contraste: só escurece
-    focus = t.palette.color(QPalette.Highlight) if role != "accent" else QColor("white")
+    base, text, hover, pressed = button_colors(role)
+    focus = t.palette.color(QPalette.Highlight) if role != "accent" else t.palette.color(QPalette.WindowText)
     off = t.palette.color(QPalette.Disabled, QPalette.ButtonText).name()
-    return (f"QPushButton {{ background: {base.name()}; color: white; border: 1px solid {pressed.name()};"
+    edge = mix(t.palette.color(QPalette.Window), t.palette.color(QPalette.WindowText), 0.18).name()    # desligado: discreto
+    return (f"QPushButton {{ background: {base.name()}; color: {text.name()}; border: 1px solid {pressed.name()};"
             f" border-radius: 4px; padding: 6px 14px; }}"
             f" QPushButton:hover {{ background: {hover.name()}; }}"
             f" QPushButton:pressed {{ background: {pressed.name()}; }}"
             f" QPushButton:focus {{ border: 2px solid {focus.name()}; }}"
-            f" QPushButton:disabled {{ background: transparent; color: {off}; border: 1px solid {off}; }}")
+            f" QPushButton:disabled {{ background: transparent; color: {off}; border: 1px solid {edge}; }}")
 
 
 # ------------------------------------------------------------------ troca de tema com o app aberto
@@ -389,8 +419,34 @@ LIGHT_SCHEME, DARK_SCHEME = "BreezeLight", "BreezeDark"
 _forced_name = ""
 
 
-SCHEMES = (("", "Do sistema"), ("apposoflix", "ApposoFlix (cores do ícone: creme, café e âmbar)"))
-OWN = {"apposoflix": ("ApposoFlixClaro", "ApposoFlixEscuro")}
+# esquemas do app (apposoflix/esquemas; os outros vêm de tools/gerar_esquemas.py): cada um tem versão clara e escura
+SCHEMES = (("", "Do sistema", "As cores do KDE"),
+           ("apposoflix", "ApposoFlix", "As cores do ícone: creme, café e âmbar"),
+           ("dracula", "Dracula", "Roxo e rosa sobre cinza-azulado; a versão clara é a Alucard"),
+           ("catppuccin", "Catppuccin", "Tons pastel: Latte (claro) e Mocha (escuro)"),
+           ("nord", "Nord", "Azuis frios do Ártico"),
+           ("gruvbox", "Gruvbox", "Retrô, quente, com laranja"),
+           ("solarized", "Solarized", "Creme de dia, azul-petróleo à noite"),
+           ("tokyonight", "Tokyo Night", "Azul da noite de Tóquio; Day na versão clara"),
+           ("rosepine", "Rosé Pine", "Rosa suave; Dawn na versão clara"),
+           ("one", "One (Atom)", "O do editor Atom: neutro, com azul"),
+           ("everforest", "Everforest", "Verdes de floresta, confortável"),
+           ("kanagawa", "Kanagawa", "Tinta e papel japonês: Wave (escuro) e Lotus (claro)"),
+           ("altocontraste", "Alto contraste", "Preto e branco puros, para ler com mais facilidade"),
+           ("negativo", "Negativo", "As cores do Breeze invertidas, como um negativo de foto"))
+OWN = {key: (f"{base}Claro", f"{base}Escuro") for key, base in (
+    ("apposoflix", "ApposoFlix"), ("dracula", "Dracula"), ("catppuccin", "Catppuccin"), ("nord", "Nord"),
+    ("gruvbox", "Gruvbox"), ("solarized", "Solarized"), ("tokyonight", "TokyoNight"), ("rosepine", "RosePine"),
+    ("one", "One"), ("everforest", "Everforest"), ("kanagawa", "Kanagawa"), ("altocontraste", "AltoContraste"),
+    ("negativo", "Negativo"))}
+
+
+def scheme_pair(key: str) -> tuple[str | None, str | None]:
+    """Arquivos (claro, escuro) de um esquema da lista; "" = os do sistema."""
+    if key in OWN:
+        light, dark = OWN[key]
+        return scheme_path(light), scheme_path(dark)
+    return _system_scheme(False), _system_scheme(True)
 
 
 def scheme_path(name: str) -> str | None:
@@ -494,15 +550,36 @@ def with_accent(pal: QPalette, accent: QColor) -> QPalette:
         pal.setColor(group, QPalette.Highlight, accent)
         pal.setColor(group, QPalette.Accent, accent)
         pal.setColor(group, QPalette.HighlightedText, text)
-    pal.setColor(QPalette.Disabled, QPalette.Highlight, _mix(accent, pal.color(QPalette.Window), 0.5))
-    pal.setColor(QPalette.Disabled, QPalette.Accent, _mix(accent, pal.color(QPalette.Window), 0.5))
+    pal.setColor(QPalette.Disabled, QPalette.Highlight, mix(accent, pal.color(QPalette.Window), 0.5))
+    pal.setColor(QPalette.Disabled, QPalette.Accent, mix(accent, pal.color(QPalette.Window), 0.5))
     return pal
+
+
+def _cache_folder() -> Path:
+    from PySide6.QtCore import QStandardPaths
+    return Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation) or Path.home() / ".cache") / "aparencia"
+
+
+def shared_copy(path: str) -> str | None:
+    """Cópia do esquema no cache do app. A barra de título e a borda são do KWin, que abre este arquivo por conta própria:
+    os de /app e /usr do Flatpak não existem fora dele, e a janela escura ficava com a borda branca. O cache tem o mesmo
+    caminho dentro e fora do pacote."""
+    try:
+        data = Path(path).read_bytes()
+        out = _cache_folder() / Path(path).with_suffix(".colors").name
+        if not out.is_file() or out.read_bytes() != data:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            new = out.with_suffix(".novo")
+            new.write_bytes(data)
+            new.replace(out)                               # troca de uma vez: o KWin nunca lê pela metade
+    except OSError:
+        return None
+    return str(out)
 
 
 def scheme_with_accent(path: str, accent: QColor) -> str | None:
     """Cópia do esquema com a cor de destaque na seleção e no foco. Os estilos do KDE (Breeze, Union, Darkly) leem a seleção
     do arquivo do esquema, não da paleta do Qt. Fica no cache do app; devolve o caminho da cópia."""
-    from PySide6.QtCore import QStandardPaths
     cfg = configparser.ConfigParser(interpolation=None, strict=False)
     cfg.optionxform = str
     try:
@@ -515,7 +592,7 @@ def scheme_with_accent(path: str, accent: QColor) -> str | None:
         cfg.add_section("Colors:Selection")
     sel = cfg["Colors:Selection"]
     sel["BackgroundNormal"] = rgb
-    sel["BackgroundAlternate"] = f"{_mix(accent, text, 0.12).red()},{_mix(accent, text, 0.12).green()},{_mix(accent, text, 0.12).blue()}"
+    sel["BackgroundAlternate"] = f"{mix(accent, text, 0.12).red()},{mix(accent, text, 0.12).green()},{mix(accent, text, 0.12).blue()}"
     for key in ("ForegroundNormal", "ForegroundActive", "ForegroundInactive"):
         sel[key] = f"{text.red()},{text.green()},{text.blue()}"
     for group in [g for g in cfg.sections() if g.startswith("Colors:")]:
@@ -524,7 +601,7 @@ def scheme_with_accent(path: str, accent: QColor) -> str | None:
     if not cfg.has_section("General"):
         cfg.add_section("General")
     cfg["General"]["AccentColor"] = rgb
-    folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation) or Path.home() / ".cache") / "aparencia"
+    folder = _cache_folder()
     try:
         folder.mkdir(parents=True, exist_ok=True)
         out = folder / f"{Path(path).stem}-{accent.name()[1:]}.colors"
@@ -548,16 +625,15 @@ def _force(path: str, accent: QColor | None = None) -> bool:
     app = QGuiApplication.instance()
     if pal is None or app is None:
         return False
-    style_path = path
     if accent is not None:
         pal = with_accent(pal, accent)
-        style_path = scheme_with_accent(path, accent) or path
+    style_path = (scheme_with_accent(path, accent) if accent is not None else shared_copy(path)) or path
     FORCED.clear()
     FORCED.update(scheme_file(path))
     if accent is not None:
         FORCED["accent"] = QColor(accent)
     _forced_name, _forced_key = Path(path).stem, key
-    app.setProperty("KDE_COLOR_SCHEME_PATH", style_path)  # os estilos do KDE leem dali a barra de cima, as abas e a seleção
+    app.setProperty("KDE_COLOR_SCHEME_PATH", style_path)  # lido pelos estilos do KDE (barra, abas, seleção) e pelo KWin (título e borda)
     app.setPalette(pal)
     return True
 
@@ -681,4 +757,8 @@ class CheckGap(_Delegate):
         if option.features & QStyleOptionViewItem.HasCheckIndicator and option.text:
             w = option.widget
             if w is not None and w.style().name().lower() == "union":
-                option.text = "\u2002" + option.text
+                if option.features & QStyleOptionViewItem.HasDecoration:       # o ✔ verde também encostava na caixa
+                    option.decorationSize = option.decorationSize + QSize(8, 0)
+                    option.decorationAlignment = Qt.AlignRight | Qt.AlignVCenter
+                else:
+                    option.text = "\u2002" + option.text

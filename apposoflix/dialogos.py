@@ -4,8 +4,8 @@ no jeito dos diálogos novos do KDE/GNOME. Mesma interface da QMessageBox: os m�
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QCheckBox, QDialogButtonBox, QGridLayout, QLabel, QMessageBox
+from PySide6.QtGui import QFont, QGuiApplication, QIcon
+from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QLabel, QMessageBox, QVBoxLayout
 
 ICON = 48            # ícone de cima (o estilo costuma dar 32 ao lado do texto)
 WIDTH = 420          # texto quebra nesta largura: janela estreita e alta lê melhor centralizada
@@ -99,3 +99,31 @@ class MessageBox(QMessageBox):
     @classmethod
     def critical(cls, parent, title, text, buttons=QMessageBox.Ok, defaultButton=QMessageBox.NoButton):
         return cls._ask(QMessageBox.Critical, parent, title, text, buttons, defaultButton)
+
+
+def header(lay: QVBoxLayout, icon: str, title: str, text: str = "") -> tuple[QLabel, QLabel]:
+    """Topo das outras janelas no mesmo padrão: ícone, título em negrito e a explicação, tudo no meio."""
+    picture = QLabel()
+    picture.setPixmap(QIcon.fromTheme(icon, QIcon.fromTheme("dialog-information")).pixmap(ICON, ICON))
+    lay.addWidget(picture, 0, Qt.AlignHCenter)
+    head = QLabel(title)
+    f = head.font()
+    f.setBold(True)
+    f.setPointSizeF(f.pointSizeF() * 1.2)
+    head.setFont(f)
+    note = QLabel(text)
+    for label in (head, note):
+        label.setAlignment(Qt.AlignHCenter)
+        label.setWordWrap(True)
+        lay.addWidget(label)
+    note.setVisible(bool(text))
+    lay.setContentsMargins(20, 16, 20, 16)
+    lay.setSpacing(10)
+    return head, note
+
+
+def fit(dialog: QDialog, width: int, height: int):
+    """Tamanho inicial, sem passar da tela (notebook pequeno)."""
+    screen = dialog.screen() or QGuiApplication.primaryScreen()
+    room = screen.availableGeometry()
+    dialog.resize(min(width, room.width() - 40), min(height, room.height() - 60))

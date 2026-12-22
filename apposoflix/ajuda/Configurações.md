@@ -6,7 +6,7 @@
 |---|---|
 | **Status** | O que está pronto e o que falta |
 | **Geral** | Notificação ao terminar, aviso de placa ou processador ocupado, procurar versão nova ao abrir, exportar e importar |
-| **Aparência** | Modo de cor (igual ao sistema, claro, escuro, ou claro de dia e escuro à noite), esquema de cores (o do sistema ou o do ApposoFlix, nas cores do ícone), cor de destaque e estilo dos controles (Union, Breeze, Darkly, Fusion) |
+| **Aparência** | Modo de cor (igual ao sistema, claro, escuro, ou claro de dia e escuro à noite), esquema de cores (o do sistema, o do ApposoFlix ou um tema conhecido: Dracula, Catppuccin, Nord, Gruvbox, Solarized, Tokyo Night, Rosé Pine, One, Everforest, Kanagawa, além de Alto contraste e Negativo; todos têm versão clara e escura), cor de destaque e estilo dos controles (Union, Breeze, Darkly, Fusion) |
 | **Idiomas e legendas** | Ordem dos idiomas, SDH, sincronia sozinha, áudio padrão, descobrir o idioma do áudio pelo som, idioma dos metadados |
 | **Pastas** | Programa de mídia, bibliotecas, pasta inicial, espaço usado pelo app |
 | **Novas abas** | Com que opções de saída uma aba começa |

@@ -591,9 +591,9 @@ class ConferirTest(unittest.TestCase):
         self.addCleanup(library.set_program, "jellyfin")
         w = self.window()
         box = w.ws.out_mode
-        self.assertIn("Pastas do Jellyfin, junto do vídeo", [box.itemText(i) for i in range(box.count())])
+        self.assertIn("Pastas do Jellyfin", [box.itemText(i) for i in range(box.count())])
         w._media_found(["plex"])
-        self.assertIn("Na biblioteca do Plex", [box.itemText(i) for i in range(box.count())])
+        self.assertIn("Biblioteca do Plex", [box.itemText(i) for i in range(box.count())])
         self.assertIn("Padrão do Plex", w.ws.name_mode.itemText(1))
 
     def test_menu_abas(self):

@@ -4,11 +4,11 @@ Em *Saída desta aba → Salvar*:
 
 | Opção | Resultado |
 |---|---|
-| Na mesma pasta do vídeo | O arquivo novo fica ao lado do original |
-| Numa pasta nova junto do vídeo | Cria, por exemplo, `Temporada 1-apposoflix` |
+| Na mesma pasta | O arquivo novo fica ao lado do original |
+| Numa pasta nova | Cria, por exemplo, `Temporada 1-apposoflix` |
 | Em outra pasta… | Recria lá as subpastas |
-| **Pastas do Jellyfin, junto do vídeo** | Monta a pasta completa ali mesmo, pronta para copiar |
-| **Na biblioteca do Jellyfin** | Monta a pasta completa direto na biblioteca |
+| **Pastas do Jellyfin** | Monta a pasta completa ali mesmo, pronta para copiar |
+| **Biblioteca do Jellyfin** | Monta a pasta completa direto na biblioteca |
 
 ## Como ficam as pastas
 ```
@@ -41,7 +41,7 @@ Evite renomear a pasta depois que ela já está na biblioteca: o programa pode t
 ## Bibliotecas
 ![Bibliotecas em Configurações, Pastas](pastas.jpg)
 
-Na primeira vez que você salva *Na biblioteca*, o app procura sozinho as bibliotecas (discos montados, a pasta Vídeos, pastas com nome de servidor de mídia) e mostra o que achou, com o tipo de cada uma: *Usar estas*, *Mudar…* (abre *Configurações → Pastas*) ou *Escolher uma pasta só*. Depois, é lá em *Configurações → Pastas* que você muda o tipo, tira ou põe bibliotecas. Com *Biblioteca: Automática*:
+Na primeira vez que você salva *Biblioteca do Jellyfin*, o app procura sozinho as bibliotecas (discos montados, a pasta Vídeos, pastas com nome de servidor de mídia) e mostra o que achou, com o tipo de cada uma: *Usar estas*, *Mudar…* (abre *Configurações → Pastas*) ou *Escolher uma pasta só*. Depois, é lá em *Configurações → Pastas* que você muda o tipo, tira ou põe bibliotecas. Com *Biblioteca: Automática*:
 1. se a obra já está numa biblioteca, o vídeo vai para lá;
 2. se é nova, vai para a do tipo dela. Anime e dorama são reconhecidos pelo TMDB: anime é série animada do Japão, da China, da Coreia ou de outro país do leste da Ásia (filme animado de lá vai para Filmes); dorama é série de lá que não é animação.
 

@@ -8,7 +8,7 @@ from PySide6.QtCore import QStandardPaths, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QTextBrowser,
                                QVBoxLayout)
-from .dialogos import MessageBox as QMessageBox   # janelas de aviso centralizadas
+from .dialogos import MessageBox as QMessageBox, fit, header   # janelas de aviso centralizadas
 
 from . import __version__, logbook, tema, updates
 
@@ -62,10 +62,9 @@ class UpdateDialog(QDialog):
         self.asset = updates.pick(release, self.kind) if self.kind != "source" else None
         self.getter: Getter | None = None
         self.setWindowTitle(f"Nova versão do {APP}")
-        self.resize(640, 560)
+        fit(self, 640, 620)
         lay = QVBoxLayout(self)
-        head = QLabel(f"<h3>Versão {release.version} disponível</h3>Você tem a {__version__}.")
-        lay.addWidget(head)
+        header(lay, "system-software-update", f"Versão {release.version} disponível", f"Você tem a {__version__}.")
         notes = QTextBrowser()
         notes.setOpenExternalLinks(True)
         notes.setMarkdown(release.notes or "A release não tem notas.")
@@ -89,10 +88,10 @@ class UpdateDialog(QDialog):
         skip.clicked.connect(self.skip)
         self.later = QPushButton("Agora não")
         self.later.clicked.connect(self.reject)
-        for b in (self.go, web, skip):
+        row.addStretch(1)
+        for b in (self.go, web, skip, self.later):
             row.addWidget(b)
         row.addStretch(1)
-        row.addWidget(self.later)
         lay.addLayout(row)
 
     def _how_text(self) -> str:

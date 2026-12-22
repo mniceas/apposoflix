@@ -17,7 +17,7 @@ As versões anteriores, com os pacotes para baixar, estão nas [releases do GitH
 - A sincronia por trechos ficou mais firme: menos trechos falsos, e acha quando o atraso muda no meio do episódio.
 
 ## Biblioteca
-- Na primeira vez em *Na biblioteca*, o app **acha suas bibliotecas** e mostra o tipo de cada uma.
+- Na primeira vez em *Biblioteca do Jellyfin*, o app **acha suas bibliotecas** e mostra o tipo de cada uma.
 - Série animada do Japão, da China, da Coreia… vai para **Animes**; a obra que já tem pasta vai para ela, mesmo com o título escrito diferente.
 - Temporada reconhecida pelo nome em outras línguas (por exemplo, o nome em japonês escrito em letras latinas).
 - Pasta de download com a marca do grupo na frente ("[Grupo] Série (2019) S01…") é reconhecida.

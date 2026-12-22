@@ -85,9 +85,10 @@ def accent(settings: QSettings) -> str:
 
 
 def color_scheme(settings: QSettings) -> str:
-    """Esquema de cores do app ("" = o do sistema; "apposoflix" = o do próprio app)."""
+    """Esquema de cores do app ("" = o do sistema; senão uma chave de tema.OWN)."""
+    from .tema import OWN
     value = str(settings.value("aparencia/esquema", "") or "")
-    return value if value in ("", "apposoflix") else ""
+    return value if value in OWN else ""
 
 
 def widget_style(settings: QSettings) -> str:
@@ -255,6 +256,19 @@ def output_choices(key: str) -> tuple:
     p = library.program()
     return tuple((text.replace("%DO%", p.of).replace("biblioteca de biblioteca", "biblioteca"), data)
                  for text, data in OUTPUT_CHOICES[key])
+
+
+# na aba a coluna é estreita: o nome curto na opção e o completo na dica
+SHORT_CHOICES = {"compress": {None: "Não (sem perda)", "balanced": "AV1 equilibrado"},
+                 "out_mode": {"same": "Na mesma pasta", "subfolder": "Numa pasta nova", "library_here": "Pastas %DO%", "library": "Biblioteca %DO%"},
+                 "name_mode": {"{jellyfin}": "Padrão %DO%"},
+                 "title_mode": {"keep": "Manter o atual", "name": "Usar o nome novo"}}
+
+
+def short_choices(key: str) -> tuple:
+    """(nome curto, valor, nome completo) das opções, para as caixas da aba."""
+    of, short = library.program().of, SHORT_CHOICES.get(key, {})
+    return tuple((short[data].replace("%DO%", of).replace("Biblioteca de biblioteca", "Biblioteca") if data in short else text, data, text) for text, data in output_choices(key))
 
 
 def output_key(settings: QSettings, key: str) -> str:

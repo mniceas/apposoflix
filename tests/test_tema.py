@@ -199,7 +199,10 @@ class AparenciaTest(unittest.TestCase):
     def test_escuro_com_sistema_claro_forca_e_volta(self):
         self.assertEqual(tema.apply_appearance("escuro"), "BreezeDark")
         self.assertTrue(tema.is_dark(APP.palette().color(QPalette.Window)))
-        self.assertEqual(APP.property("KDE_COLOR_SCHEME_PATH"), tema.scheme_path("BreezeDark"))
+        # o KWin (título e borda) não enxerga /app nem /usr do Flatpak: o caminho dado é o da cópia no cache
+        given = Path(APP.property("KDE_COLOR_SCHEME_PATH"))
+        self.assertEqual(given, tema._cache_folder() / "BreezeDark.colors")
+        self.assertEqual(given.read_bytes(), Path(tema.scheme_path("BreezeDark")).read_bytes())
         self.assertEqual(tema.current().source, "app")
         self.assertGreaterEqual(tema.contrast(tema.color("positive"), QColor("#141618")), tema.TEXT)
         self.assertEqual(tema.apply_appearance("sistema"), "")
@@ -296,14 +299,36 @@ class EsquemaProprioTest(unittest.TestCase):
         APP.setPalette(self.old_palette)
 
     def test_arquivos_legiveis(self):
-        for name in ("ApposoFlixClaro", "ApposoFlixEscuro"):
-            path = tema.scheme_path(name)
-            self.assertTrue(path and path.endswith(f"esquemas/{name}.colors"), path)
-            got, pal = tema.scheme_file(path), tema.palette_from_scheme(path)
-            for role in ("positive", "negative", "neutral", "link"):
-                self.assertGreaterEqual(tema.contrast(got[role], got["base"]), tema.TEXT, (name, role))
-            self.assertGreaterEqual(tema.contrast(pal.color(QPalette.Text), pal.color(QPalette.Base)), 7, name)
-            self.assertGreaterEqual(tema.contrast(pal.color(QPalette.HighlightedText), pal.color(QPalette.Highlight)), tema.TEXT, name)
+        self.assertEqual([k for k, *_ in tema.SCHEMES if k], list(tema.OWN))
+        pairs = ((QPalette.Text, QPalette.Base), (QPalette.WindowText, QPalette.Window), (QPalette.ButtonText, QPalette.Button),
+                 (QPalette.Text, QPalette.AlternateBase), (QPalette.HighlightedText, QPalette.Highlight),
+                 (QPalette.ToolTipText, QPalette.ToolTipBase))
+        for key, names in tema.OWN.items():
+            for name, dark in zip(names, (False, True)):
+                path = tema.scheme_path(name)
+                self.assertTrue(path and path.endswith(f"esquemas/{name}.colors"), path)
+                got, pal = tema.scheme_file(path), tema.palette_from_scheme(path)
+                self.assertEqual(tema.is_dark(pal.color(QPalette.Window)), dark, name)
+                for role in tema.ROLES:
+                    self.assertGreaterEqual(tema.contrast(got[role], got["base"]), tema.TEXT, (name, role))
+                for text, back in pairs:
+                    self.assertGreaterEqual(tema.contrast(pal.color(text), pal.color(back)), tema.TEXT, (name, text, back))
+                self.assertGreaterEqual(tema.contrast(pal.color(QPalette.PlaceholderText), pal.color(QPalette.Base)), 3, name)
+                # no Darkly a caixa desmarcada e o botão não têm contorno: sumiam nos temas claros
+                self.assertGreaterEqual(tema.contrast(pal.color(QPalette.Button), pal.color(QPalette.Window)), 1.15, name)
+        for name in tema.OWN["altocontraste"]:
+            pal = tema.palette_from_scheme(tema.scheme_path(name))
+            self.assertGreaterEqual(tema.contrast(pal.color(QPalette.Text), pal.color(QPalette.Base)), 15)
+
+    def test_botoes_pintados_em_todos(self):
+        for key in tema.OWN:
+            for mode in ("claro", "escuro"):
+                tema.apply_appearance(mode, scheme=key)
+                for role in ("accent", "positive", "negative"):
+                    back, text, *_ = tema.button_colors(role)
+                    self.assertGreaterEqual(tema.contrast(text, back), tema.TEXT, (key, mode, role))
+        tema.apply_appearance("escuro", scheme="dracula")
+        self.assertEqual(tema.button_colors("accent")[0].name(), "#bd93f9", "o roxo do Dracula, sem escurecer")
 
     def test_segue_o_modo_de_cor(self):
         self.assertEqual(tema.apply_appearance("sistema", scheme="apposoflix"), "ApposoFlixClaro")
