@@ -160,6 +160,36 @@ modules:
         url: https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/eng.traineddata
         sha256: 7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2
 
+  # nomes japoneses em letras latinas ("黄金の風" → "ougon no kaze"), para achar a temporada pelo nome; só Python
+  - name: pykakasi
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/share/apposoflix
+      - for w in *.whl; do python3 -m zipfile -e "$w" /app/share/apposoflix; done
+    sources:
+      - type: file
+        url: https://files.pythonhosted.org/packages/0f/e8/11644fe823e05c583b330e9fb81e3e8fc5d079036512a8300fc157be349d/pykakasi-2.3.0-py3-none-any.whl
+        sha256: 26d21b090048ff45c6a4d8e962426b7951767216008ec30358e8a9d74af77f29
+      - type: file
+        url: https://files.pythonhosted.org/packages/3b/da/9657d637bcacdbaf6a914ce504000da5639f9d945f8d3552a940f021d6c0/jaconv-0.5.0-py3-none-any.whl
+        sha256: 2914114fe761ca49fc7089e25e6ad4a400c26f262ffce84e13b176916b71610a
+      - type: file
+        url: https://files.pythonhosted.org/packages/82/f0/07de837adfa09d592747b82fd74316e88285d2d7057551f30e4b5ef81bd8/deprecated-3.0.1-py3-none-any.whl
+        sha256: eda314c115e8bc0fe52b90a6869e19240ac3cedb7449adfdba5981cf9ef693e1
+      - type: file
+        url: https://files.pythonhosted.org/packages/77/8b/1ea57b936b70f98e8e7620a352578096d778dbee95b262f73c066d210ffb/wrapt-2.5.2-py3-none-any.whl
+        sha256: 61eb54e9540ea522c2c4752a57549a83d3c67e6704ed708403d28e067aaf90f0
+
+  # estilo Darkly (o de muita gente no KDE; o runtime só traz Breeze, Union e Fusion). GPL-2.0-or-later.
+  - name: darkly
+    buildsystem: cmake-ninja
+    config-opts: [-DCMAKE_BUILD_TYPE=Release, -DBUILD_QT5=OFF, -DBUILD_QT6=ON, -DFOR_FLATPAK=ON, -DBUILD_TESTING=OFF, -DQT_PLUGINS_DIR=/app/lib/plugins]
+    cleanup: [/share/plasma, /share/runtime/locale/*/share/*/LC_MESSAGES/darkly_kwin_deco.mo]
+    sources:
+      - type: archive
+        url: https://github.com/Bali10050/Darkly/archive/refs/tags/v0.6.1.tar.gz
+        sha256: 9680a92e53e78f08fbaf96653e5f7d55dbb3f0e017a97916ad0d9cb34d907e29
+
   - name: apposoflix
     buildsystem: simple
     build-commands:

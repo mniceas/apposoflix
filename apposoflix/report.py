@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPlainTextEdit, QPushButton, QVBoxLayout,
 )
+from .dialogos import MessageBox as QMessageBox   # janelas de aviso centralizadas
 
 from . import logbook
 

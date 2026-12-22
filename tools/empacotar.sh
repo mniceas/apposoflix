@@ -16,6 +16,13 @@ rpm_() {
     rm -rf "$top"; mkdir -p "$top"/{SOURCES,SPECS}
     tar --exclude='__pycache__' --exclude='tests/_media' --transform "s|^|$nome/|" \
         -czf "$top/SOURCES/$nome.tar.gz" $(arquivos)
+    # pykakasi (Source1): baixado uma vez para build/fontes e conferido pelo SHA-256 do PyPI
+    local url whl
+    url=$(sed -n 's/^Source1: *//p' packaging/apposoflix.spec)
+    whl="build/fontes/${url##*/}"
+    [ -f "$whl" ] || { mkdir -p build/fontes; curl -fL -o "$whl" "$url"; }
+    echo "26d21b090048ff45c6a4d8e962426b7951767216008ec30358e8a9d74af77f29  $whl" | sha256sum -c --quiet
+    cp "$whl" "$top/SOURCES/"
     sed "s/^Version:.*/Version:        $VERSAO/" packaging/apposoflix.spec > "$top/SPECS/apposoflix.spec"
     rpmbuild --define "_topdir $top" -ba "$top/SPECS/apposoflix.spec"
     cp "$top"/RPMS/noarch/*.rpm "$top"/SRPMS/*.src.rpm dist/

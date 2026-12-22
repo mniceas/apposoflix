@@ -17,15 +17,21 @@ SUB_EXTS = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".sup", ".idx"}
 class EpisodeKey:
     season: int | None
     episode: int
+    part: int | None = None      # episódio dividido em arquivos ("… S04E01 … Part 2"): 1, 2…
 
     def label(self) -> str:
-        return f"S{self.season:02d}E{self.episode:02d}" if self.season is not None else f"E{self.episode:02d}"
+        base = f"S{self.season:02d}E{self.episode:02d}" if self.season is not None else f"E{self.episode:02d}"
+        return base + (f" parte {self.part}" if self.part else "")
+
+    def whole(self) -> "EpisodeKey":
+        """O episódio, sem a parte."""
+        return EpisodeKey(self.season, self.episode)
 
 
 def ranges(keys: list[EpisodeKey], most: int = 6) -> str:
     """"S04E02–E12, S04E14": episódios seguidos juntos; mais de `most` pedaços terminam em "…"."""
     runs: list[list[EpisodeKey]] = []
-    for k in sorted(set(keys), key=lambda k: (k.season if k.season is not None else -1, k.episode)):
+    for k in sorted({k.whole() for k in keys}, key=lambda k: (k.season if k.season is not None else -1, k.episode)):
         if runs and runs[-1][-1].season == k.season and runs[-1][-1].episode + 1 == k.episode:
             runs[-1].append(k)
         else:
@@ -63,6 +69,10 @@ _RELEASE_TAG = re.compile(
     r"\b(?:2160|1080|720|576|480)[pi]\b|\b(?:blu-?ray|br-?rip|bd-?rip|web-?dl|web-?rip|hdtv|dvd-?rip|hd-?rip|remux|dual|dublado)\b",
     re.I,
 )
+# "… S04E01 - Título Part 2", "… E05 - pt1", "Parte 2", "CD2": a parte de um episódio dividido em arquivos.
+# Só vale DEPOIS do número do episódio (não pega "Vento Sul Part 5 - 01") e quando outro arquivo da pasta tem outra
+# parte do mesmo episódio (match.settle_parts).
+_PART = re.compile(r"(?<![a-z0-9])(?:part|parte|pt|cd|disc|disk|teil)[ ._-]*(\d)(?![0-9])", re.I)
 # "S1", "Season 3", "Temporada 2", "Season 3 (AAC 5.1)"
 _SEASON_DIR = re.compile(r"^(?:s|season|temporada|temp)[ ._-]*(\d{1,2})(?![0-9])(?:[ ._-].*)?$", re.I)
 
@@ -109,9 +119,13 @@ def episode_key(path: str | Path) -> EpisodeKey | None:
     ep = None
     quiet = _NOISE.sub(lambda m: " " * len(m.group()), name)     # mesmo tamanho: as posições continuam valendo
     tag = _RELEASE_TAG.search(name)
+    part = None
     for i, pat in enumerate(_PATTERNS):
         m = pat.search(name if i < 2 else quiet)
         if m:
+            after = name[m.end():tag.start() if tag and tag.start() > m.end() else len(name)]
+            if pm := _PART.search(after):
+                part = int(pm.group(1)) or None
             if i < 2:
                 season, ep = int(m.group(1)), int(m.group(2))
             elif i == 3 and tag and m.start(1) > tag.start() and _YEARISH.search(name[:tag.start()]):
@@ -135,7 +149,7 @@ def episode_key(path: str | Path) -> EpisodeKey | None:
         m = _SEASON_DIR.match(p.parent.name.strip())
         if m:
             season = int(m.group(1))
-    return EpisodeKey(season, ep)
+    return EpisodeKey(season, ep, part)
 
 
 # --- idioma -------------------------------------------------------------------------------------

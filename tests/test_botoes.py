@@ -171,6 +171,15 @@ class BotoesTest(unittest.TestCase):
             if enabled and not submenu and text not in LAST:
                 self.click(w, f"{where} › {text}", lambda t=text: self.choose(open_menu, t))
 
+    def test_botao_direito_na_barra_nao_abre_menu_vazio(self):
+        """Relato do usuário: botão direito na barra de cima abria um menu só com uma caixa sem nome."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QToolBar
+        w = self.b.window()
+        self.assertIsNone(w.createPopupMenu())
+        for tb in w.findChildren(QToolBar):
+            self.assertEqual(tb.contextMenuPolicy(), Qt.PreventContextMenu)
+
     def test_botao_direito_na_lista(self):
         from PySide6.QtCore import QPoint
         w = self.window_with_media()

@@ -75,11 +75,13 @@ def find_whisper() -> Path | None:
     return None
 
 
-def find_model() -> Path | None:
+def find_model(name: str = MODEL_NAME) -> Path | None:
     # no Flatpak, data_dir() fica dentro de ~/.var/app; o modelo baixado fora dele também serve (mesma pasta pessoal)
+    from .extras import EXTRAS
+    size = next((e.size for e in EXTRAS.values() if e.file == name), MODEL_SIZE)
     for d in (data_dir() / "modelos", Path.home() / ".local/share/apposoflix/modelos", _dev_build() / "models"):
-        p = d / MODEL_NAME
-        if p.is_file() and p.stat().st_size > MODEL_SIZE * 0.9:
+        p = d / name
+        if p.is_file() and p.stat().st_size > size * 0.9:
             return p
     return None
 

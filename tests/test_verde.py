@@ -20,7 +20,8 @@ class VerdeTest(unittest.TestCase):
         return all(b is not None for b in row) and not ws.table.item(ep.row, COL_EP).icon().isNull()
 
     def test_linha_e_aba_ficam_verdes(self):
-        from apposoflix.app import DONE_GREEN
+        from apposoflix import tema
+        DONE_GREEN = tema.color("positive")
         w = self.b.window()
         ws = w.workspaces()[0]
         ws.add_paths([str(self.season)])

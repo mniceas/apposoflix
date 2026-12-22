@@ -18,4 +18,4 @@ apposoflix = "apposoflix.app:main"
 packages = ["apposoflix"]
 
 [tool.setuptools.package-data]
-apposoflix = ["ajuda/*", "tmdb.svg"]
+apposoflix = ["ajuda/*", "esquemas/*.colors", "tmdb.svg"]

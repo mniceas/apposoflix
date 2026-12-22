@@ -102,7 +102,7 @@ class SincroniaMostraTest(unittest.TestCase):
         self.assertFalse(self.ws.steps)
 
     def test_parar_nao_pergunta_nem_aplica(self):
-        from PySide6.QtWidgets import QMessageBox
+        from apposoflix.dialogos import MessageBox as QMessageBox
         self.run_sync()
         with mock.patch.object(QMessageBox, "question") as ask:
             self.ws.cancel.click()

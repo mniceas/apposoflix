@@ -75,9 +75,24 @@ def stale_temps(paths: list[str | Path], older_than: float = 600) -> list[Path]:
 def _match_key(a: EpisodeKey | None, b: EpisodeKey | None, use_season: bool) -> bool:
     if a is None or b is None:
         return False
+    if a.part and b.part and a.part != b.part:
+        return False                 # legenda sem parte e vídeo em partes: casa com as duas e fica sem dono (ambígua)
     if use_season and a.season is not None and b.season is not None:
-        return a == b
+        return (a.season, a.episode) == (b.season, b.episode)
     return a.episode == b.episode
+
+
+def settle_parts(pairs: list[Pair]) -> None:
+    """A parte ("Part 2") só vale se outro vídeo da mesma pasta é outra parte do mesmo episódio; senão é só
+    palavra do título ("… S01E03 - Part of the Plan")."""
+    groups = defaultdict(list)
+    for p in pairs:
+        if p.key is not None and p.key.part:
+            groups[(p.video.parent, p.key.season, p.key.episode)].append(p)
+    for group in groups.values():
+        if len({p.key.part for p in group}) < 2:
+            for p in group:
+                p.key = p.key.whole()
 
 
 def pair(videos: list[Path], subs: list[Path]) -> tuple[list[Pair], list[SubtitleFile]]:
@@ -94,6 +109,7 @@ def pair(videos: list[Path], subs: list[Path]) -> tuple[list[Pair], list[Subtitl
     """
     vids = sorted(videos, key=lambda p: (str(p.parent), episode_key(p) and episode_key(p).episode or 0, p.name))
     pairs = [Pair(v, episode_key(v)) for v in vids]
+    settle_parts(pairs)
     sub_files = [SubtitleFile(s, subtitle_tags(s), episode_key(s)) for s in sorted(subs)]
 
     by_folder = defaultdict(list)

@@ -253,7 +253,7 @@ class ConferirTest(unittest.TestCase):
         return next(ws._info_cell(ep)[0] for ep in ws.episodes if name in ep.pair.video.name)
 
     def process(self, ws, answer=True):
-        from PySide6.QtWidgets import QMessageBox
+        from apposoflix.dialogos import MessageBox as QMessageBox
         asked = []
         with mock.patch.object(QMessageBox, "question", lambda *a, **k: (asked.append(a[2]), QMessageBox.Yes)[1]), \
                 mock.patch.object(self.A, "confirm_replace", lambda _p, title, text: (asked.append(title + "\n" + text), answer)[1]):
@@ -349,7 +349,8 @@ class ConferirTest(unittest.TestCase):
     def test_temporadas_em_abas_e_aplicar_so_aos_iguais(self):
         from PySide6.QtCore import QPoint, QPointF, Qt
         from PySide6.QtGui import QWheelEvent
-        from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QMessageBox
+        from PySide6.QtWidgets import QComboBox, QDoubleSpinBox
+        from apposoflix.dialogos import MessageBox as QMessageBox
         two = self.season.parent / "Season 02"
         two.mkdir()
         (two / "Teste S02E01.mkv").write_bytes(self.made["S01E03.mkv"])
@@ -508,7 +509,7 @@ class ConferirTest(unittest.TestCase):
         self.assertTrue((self.root / "Séries").is_dir())
 
     def test_reprocessar_pergunta_dos_originais(self):
-        from PySide6.QtWidgets import QMessageBox
+        from apposoflix.dialogos import MessageBox as QMessageBox
         old = self.root / "Séries/Outra (2020)/extra"
         old.mkdir(parents=True)
         video = old / "Outra S03E02.mkv"
@@ -516,7 +517,7 @@ class ConferirTest(unittest.TestCase):
         new = self.root / "Séries/Outra (2020)/Season 03/Outra S03E02.mkv"
         w = self.window()
         ws = w.ws
-        self.assertEqual((ws.go.text(), ws.go.styleSheet()), ("Processar vídeos marcados", self.A.BLUE))
+        self.assertEqual((ws.go.text(), ws.go.styleSheet()), ("Processar vídeos marcados", self.A.tema.button(self.A.BLUE)))
         w.check_files([video])
         self.wait(lambda: w.checker.scan is None and w.ws.episodes)
         ws = w.ws
@@ -524,7 +525,7 @@ class ConferirTest(unittest.TestCase):
         ws.episodes[0].ident = Identity("serie", "Outra", 2020)
         ws._mark(ws.episodes[0])
         self.assertEqual(ws.go.text(), "Reprocessar vídeo marcado")
-        self.assertEqual(ws.go.styleSheet(), self.A.GREEN)
+        self.assertEqual(ws.go.styleSheet(), self.A.tema.button(self.A.GREEN))
         asked = self.process(ws, None)                                   # cancelar não faz nada
         self.assertEqual(len(asked), 1)
         self.assertIn("Outra (2020)/extra/Outra S03E02.mkv\n➜  Outra (2020)/Season 03/Outra S03E02.mkv", asked[0])
@@ -544,7 +545,7 @@ class ConferirTest(unittest.TestCase):
             with mock.patch.object(QMessageBox, "exec", press):
                 self.assertIs(self.A.confirm_replace(ws, "t", "x"), answer)
         ws.clear()
-        self.assertEqual((ws.go.text(), ws.go.styleSheet()), ("Processar vídeos marcados", self.A.BLUE))
+        self.assertEqual((ws.go.text(), ws.go.styleSheet()), ("Processar vídeos marcados", self.A.tema.button(self.A.BLUE)))
 
     def test_legenda_com_defeito(self):
         from apposoflix import fixes

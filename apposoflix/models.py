@@ -1,9 +1,11 @@
-"""Instala e remove modelos do Ollama em segundo plano. Continua com a janela de Configurações fechada."""
+"""Instala e remove modelos do Ollama e os extras (extras.py) em segundo plano. Continua com a janela de Configurações fechada."""
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, QThread, Signal
 
 from . import logbook
+
+EXTRA = "extra:"              # nome do trabalho para um extra (extras.EXTRAS), não um modelo do Ollama
 
 
 class _Job(QThread):
@@ -16,14 +18,23 @@ class _Job(QThread):
     def run(self):
         from .translate import delete_model, pull_model
         try:
-            if self.remove:
+            if self.name.startswith(EXTRA):              # extras.py: modelo do whisper
+                from . import extras
+                key = self.name[len(EXTRA):]
+                if self.remove:
+                    extras.remove(key)
+                else:
+                    extras.install(key, lambda f: self.progress.emit(self.name, f), lambda: self.stop)
+            elif self.remove:
                 delete_model(self.name)
             else:
                 pull_model(self.name, lambda f: self.progress.emit(self.name, f), lambda: self.stop)
         except Exception as e:  # noqa: BLE001
             self.error = str(e)
-            if not self.stop:
-                logbook.problem("modelos do Ollama", e)
+            if self.stop:
+                self.error = "parado"
+            else:
+                logbook.problem("modelos e extras", e)
 
 
 class Installer(QObject):

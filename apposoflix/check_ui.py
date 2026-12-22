@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from . import config, library
+from . import config, library, tema
 from .check import Found, What, check
 from .library import identify
 from .naming import episode_key
@@ -51,6 +51,7 @@ class CheckWindow(QDialog):
 
     def __init__(self, parent, settings: QSettings):
         super().__init__(parent)
+        tema.links(self)
         self.settings = settings
         self.setWindowTitle("ApposoFlix — Verificar")
         self.setWindowFlag(Qt.Window)
@@ -117,6 +118,7 @@ class CheckWindow(QDialog):
         lay.addWidget(self.now)
 
         self.tree = QTreeWidget()
+        self.tree.setItemDelegateForColumn(0, tema.CheckGap(self.tree))
         self.tree.setHeaderLabels(["Série ou filme", "O que foi encontrado"])
         self.tree.setTextElideMode(Qt.ElideMiddle)
         h = self.tree.header()
@@ -131,7 +133,7 @@ class CheckWindow(QDialog):
         tip = QLabel("Cada série ou temporada abre numa aba, com o que dá para resolver já resolvido. Nada muda nos arquivos antes de você "
                      "clicar em Processar.")
         tip.setWordWrap(True)
-        tip.setStyleSheet("color: palette(placeholder-text);")
+        tema.style(tip, "color: palette(placeholder-text);")
         row.addWidget(tip, 1)
         self.open_btn = QPushButton(QIcon.fromTheme("tools-wizard", QIcon.fromTheme("document-edit")), "Corrigir os marcados")
         self.open_btn.setMinimumHeight(38)

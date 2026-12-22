@@ -182,11 +182,12 @@ class AtualizarTest(unittest.TestCase):
 
     def test_ja_tem_a_mais_nova(self):
         A, w = self._window()
-        with mock.patch.object(updates, "latest", lambda *_a, **_k: updates.Release(__version__, "")), \
-                mock.patch.object(A.QMessageBox, "information") as told:
+        with mock.patch.object(updates, "latest", lambda *_a, **_k: updates.Release(__version__, "")):
             w.update_button.click()                                   # sem versão conhecida: procura na hora
             self._wait(w)
-        told.assert_called_once()
+        self.assertFalse(w.ws.message.isHidden(), "o recado vem na faixa em cima da lista, sem janela")
+        self.assertIn("versão mais nova", w.ws.message.text.text())
+        self.assertEqual(w.ws.message.kind, "positive")
         self.assertEqual(w.update_button.text(), "Procurar atualização")
 
     def test_novidades_na_ajuda(self):

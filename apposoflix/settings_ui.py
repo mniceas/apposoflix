@@ -9,16 +9,17 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QIcon, QKeySequence
+from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTime, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QStackedWidget, QTableWidget,
-    QMessageBox, QProgressBar, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
+    QMessageBox, QProgressBar, QStyle, QStyledItemDelegate, QTableWidgetItem, QTimeEdit, QToolButton, QVBoxLayout, QWidget,
 )
+from .dialogos import MessageBox as QMessageBox   # janelas de aviso centralizadas
 
-from . import config, logbook, storage
+from . import config, logbook, storage, tema
 from .config import CONSUMERS_URL, SESSION, online_config, quota_text, remember_quota, tmdb_key, translate_config
 from .mediaserver import PROGRAMS
 from .models import installer
@@ -26,7 +27,19 @@ from .naming import flag
 from .shelves import TYPES, Shelf, find, suggest
 from .plan import language_name
 
-GREEN, RED, GREY = "#27ae60", "#da4453", "#8a8f94"
+# cores do tema (tema.py): legíveis no claro e no escuro e trocadas junto com o tema
+GREEN, RED, GREY = "positive", "negative", "muted"
+class StateDelegate(QStyledItemDelegate):
+    """Coluna "Instalado": "✔ …" em verde e negrito; na linha escolhida, a cor de texto da seleção do tema
+    (verde em cima do azul da seleção ficava ilegível)."""
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if str(index.data() or "").startswith("✔"):
+            option.font.setBold(True)
+            if not option.state & QStyle.State_Selected:
+                option.palette.setColor(option.palette.ColorRole.Text, tema.color(GREEN))
+
+
 MARKS = {"ok": ("✔", GREEN), "erro": ("✘", RED), "falta": ("○", GREY), "conferindo": ("…", GREY)}
 
 
@@ -48,7 +61,7 @@ def note(text: str, links: bool = False) -> QLabel:
     label.setWordWrap(True)
     label.setOpenExternalLinks(links)
     if not links:
-        label.setStyleSheet("color: palette(placeholder-text);")
+        tema.style(label, "color: palette(placeholder-text);")
     return label
 
 
@@ -314,6 +327,7 @@ class FolderField(QWidget):
 class SettingsDialog(QDialog):
     applied = Signal()               # botão Aplicar: gravado, com a janela ainda aberta
     PAGES = (("status", "Status", "dialog-ok-apply"), ("geral", "Geral", "configure"),
+             ("aparencia", "Aparência", "preferences-desktop-color"),
              ("idiomas", "Idiomas e legendas", "preferences-desktop-locale"),
              ("pastas", "Pastas", "folder"), ("abas", "Novas abas", "tab-new"),
              ("contas", "Contas e chaves (API)", "dialog-password"),
@@ -321,6 +335,7 @@ class SettingsDialog(QDialog):
 
     def __init__(self, parent, settings: QSettings, page: str = "status"):
         super().__init__(parent)
+        tema.links(self)
         self.settings = settings
         self.setWindowTitle("ApposoFlix — Configurações")
         self.nav = QListWidget()
@@ -353,7 +368,7 @@ class SettingsDialog(QDialog):
         self.apply_btn.setToolTip("Grava e já passa a valer, sem fechar esta janela")
         self.apply_btn.clicked.connect(self.apply)
         self.saved_note = QLabel()
-        self.saved_note.setStyleSheet(f"color: {MARKS['ok'][1]}; font-weight: bold;")
+        tema.style(self.saved_note, lambda: f"color: {tema.css(GREEN)}; font-weight: bold;")
         self.saved_timer = QTimer(self)
         self.saved_timer.setSingleShot(True)
         self.saved_timer.timeout.connect(self.saved_note.clear)
@@ -424,7 +439,7 @@ class SettingsDialog(QDialog):
     def set_status(self, key: str, state: str, text: str):
         mark, color = MARKS[state]
         self.marks[key].setText(mark)
-        self.marks[key].setStyleSheet(f"color: {color}; font-size: 16pt; font-weight: bold;")
+        tema.style(self.marks[key], lambda: f"color: {tema.css(color)}; font-size: 16pt; font-weight: bold;")
         self.marks[key].setAccessibleName({"ok": "pronto", "erro": "com problema", "falta": "não configurado"}.get(state, state))
         self.texts[key].setText(text)
 
@@ -567,6 +582,141 @@ class SettingsDialog(QDialog):
 
     # ---------------------------------------------------------------- geral
 
+    def _page_aparencia(self, lay):
+        mode, light, dark = config.appearance(self.settings)
+        box = QGroupBox("Modo de cor")
+        f = QFormLayout(box)
+        self.look = QComboBox()
+        for data, text in tema.APPEARANCES:
+            self.look.addItem(text, data)
+        self.look.setCurrentIndex(max(self.look.findData(mode), 0))
+        self.look.setToolTip("Igual ao sistema: o app usa as cores do KDE e troca junto com ele, na hora.\n"
+                             "Claro ou Escuro: só este app; se o sistema já estiver nesse modo, fica o tema do sistema.")
+        f.addRow("Modo de cor:", self.look)
+        times = QHBoxLayout()
+        self.light_at, self.dark_at = QTimeEdit(), QTimeEdit()
+        for edit, value, default in ((self.light_at, light, "06:00"), (self.dark_at, dark, "18:00")):
+            edit.setDisplayFormat("HH:mm")
+            t = QTime.fromString(value, "HH:mm")
+            edit.setTime(t if t.isValid() else QTime.fromString(default, "HH:mm"))
+        times.addWidget(QLabel("claro a partir das"))
+        times.addWidget(self.light_at)
+        times.addWidget(QLabel("e escuro a partir das"))
+        times.addWidget(self.dark_at)
+        times.addStretch(1)
+        self.times_row = QWidget()
+        self.times_row.setLayout(times)
+        times.setContentsMargins(0, 0, 0, 0)
+        f.addRow("", self.times_row)
+        self.look_note = note("")
+        f.addRow(self.look_note)
+        self.look.currentIndexChanged.connect(self._show_look)
+        self._show_look()
+        lay.addWidget(box)
+        box = QGroupBox("Esquema de cores")
+        f = QFormLayout(box)
+        self.scheme_box = QComboBox()
+        for data, text in tema.SCHEMES:
+            self.scheme_box.addItem(text, data)
+        self.scheme_box.setCurrentIndex(max(self.scheme_box.findData(config.color_scheme(self.settings)), 0))
+        self.scheme_box.setToolTip("As cores de fundo, texto e seleção. “Do sistema” usa as do KDE; o do ApposoFlix tem\n"
+                                   "versão clara e escura e segue o modo de cor escolhido acima.")
+        f.addRow("Esquema:", self.scheme_box)
+        lay.addWidget(box)
+        box = QGroupBox("Cor de destaque")
+        v = QVBoxLayout(box)
+        v.addWidget(note("A cor da seleção nas listas, do botão Processar e das bordas em foco."))
+        row = QHBoxLayout()
+        self.accent_group = QButtonGroup(self)
+        self.accent_value = config.accent(self.settings)
+        system = QToolButton()
+        system.setText("Igual ao sistema")
+        system.setCheckable(True)
+        system.setProperty("cor", "")
+        row.addWidget(system)
+        self.accent_group.addButton(system)
+        for value, name in tema.ACCENTS:
+            b = QToolButton()
+            b.setCheckable(True)
+            b.setIcon(self._swatch(value))
+            b.setIconSize(QSize(22, 22))
+            b.setToolTip(name)
+            b.setAccessibleName(f"Cor de destaque {name.lower()}")
+            b.setProperty("cor", value)
+            b.setAutoRaise(True)
+            row.addWidget(b)
+            self.accent_group.addButton(b)
+        self.accent_other = QToolButton()
+        self.accent_other.setText("Outra…")
+        self.accent_other.setCheckable(True)
+        self.accent_other.setToolTip("Escolher qualquer cor")
+        self.accent_other.setProperty("cor", "?")
+        row.addWidget(self.accent_other)
+        self.accent_group.addButton(self.accent_other)
+        row.addStretch(1)
+        v.addLayout(row)
+        lay.addWidget(box)
+        self._mark_accent()
+        self.accent_group.buttonClicked.connect(self._pick_accent)
+        box = QGroupBox("Estilo dos controles")
+        f = QFormLayout(box)
+        self.style_box = QComboBox()
+        have = tema.available_styles()
+        system = tema.system_style()
+        for data, text in tema.STYLES:
+            if data and data not in have:
+                continue
+            self.style_box.addItem(text + (f" ({system})" if not data and system else ""), data)
+        self.style_box.setCurrentIndex(max(self.style_box.findData(config.widget_style(self.settings)), 0))
+        self.style_box.setToolTip("O formato de botões, caixas, abas e listas. As cores continuam as do modo de cor.")
+        f.addRow("Estilo:", self.style_box)
+        f.addRow(note("Muda na hora, ao clicar em Aplicar. Só aparecem os estilos que existem neste computador."))
+        lay.addWidget(box)
+
+    @staticmethod
+    def _swatch(value: str) -> QIcon:
+        from PySide6.QtGui import QPainter, QPixmap
+        pix = QPixmap(44, 44)
+        pix.fill(Qt.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QColor(0, 0, 0, 60))
+        p.setBrush(QColor(value))
+        p.drawEllipse(3, 3, 38, 38)
+        p.end()
+        return QIcon(pix)
+
+    def _mark_accent(self):
+        known = {b.property("cor"): b for b in self.accent_group.buttons()}
+        b = known.get(self.accent_value.lower() if self.accent_value else "") or self.accent_other
+        b.setChecked(True)
+        if b is self.accent_other:
+            self.accent_other.setIcon(self._swatch(self.accent_value))
+            self.accent_other.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+
+    def _pick_accent(self, button):
+        value = button.property("cor")
+        if value == "?":
+            from PySide6.QtWidgets import QColorDialog
+            start = QColor(self.accent_value) if self.accent_value else self.palette().color(self.palette().ColorRole.Highlight)
+            color = QColorDialog.getColor(start, self, "Cor de destaque")
+            if not color.isValid():
+                self._mark_accent()                 # desistiu: volta a marcar a de antes
+                return
+            value = color.name()
+        self.accent_value = value
+        self._mark_accent()
+
+    def _show_look(self):
+        mode = self.look.currentData()
+        self.times_row.setVisible(mode == "horario")
+        self.look_note.setText(
+            "O Plasma também troca entre claro e escuro sozinho pelo horário, para todos os programas (Configurações do "
+            "Sistema → Cores e temas → Tema global). Com “Igual ao sistema”, o app acompanha."
+            if mode in ("sistema", "horario") else
+            "Vale só para este app. Os botões coloridos e os avisos acompanham o tema escolhido.")
+
+
     def _page_geral(self, lay):
         s = self.settings
         box = QGroupBox("Avisos")
@@ -592,7 +742,7 @@ class SettingsDialog(QDialog):
         lay.addWidget(box)
         box = QGroupBox("Levar as configurações para outro computador")
         v = QVBoxLayout(box)
-        v.addWidget(note("O arquivo leva idiomas, pastas, opções de saída, modelo, avisos e atalhos. Contas, senhas e chaves "
+        v.addWidget(note("O arquivo leva idiomas, pastas, opções de saída, modelo, avisos, aparência e atalhos. Contas, senhas e chaves "
                          "não entram. Exporta o que está gravado: clique em Aplicar antes, se mudou algo agora."))
         row = QHBoxLayout()
         for icon, text, fn in (("document-export", "Exportar…", self.export_file), ("document-import", "Importar…", self.import_file)):
@@ -835,6 +985,7 @@ class SettingsDialog(QDialog):
         f.addRow(self.remember)
         outer.addWidget(self._fields)
         self.os_status = QLabel()
+        tema.follow_html(self.os_status)
         self.os_status.setWordWrap(True)
         outer.addWidget(self.os_status)
         row = QHBoxLayout()
@@ -866,6 +1017,7 @@ class SettingsDialog(QDialog):
         v.addLayout(f)
         outer_subdl.addWidget(self._subdl_intro)
         self.subdl_status = QLabel()
+        tema.follow_html(self.subdl_status)
         self.subdl_status.setWordWrap(True)
         outer_subdl.addWidget(self.subdl_status)
         row = QHBoxLayout()
@@ -897,6 +1049,7 @@ class SettingsDialog(QDialog):
         v.addLayout(f)
         outer_tmdb.addWidget(self._tmdb_intro)
         self.tmdb_status = QLabel()
+        tema.follow_html(self.tmdb_status)
         self.tmdb_status.setWordWrap(True)
         outer_tmdb.addWidget(self.tmdb_status)
         row = QHBoxLayout()
@@ -928,8 +1081,8 @@ class SettingsDialog(QDialog):
     def _show_subdl(self, error: str, ok: bool):
         when = str(self.settings.value("subdl/conferido", "") or "")
         self.subdl_status.setText(
-            f"<b><span style='color:{RED}'>✘</span> Não conectou:</b> {html.escape(error)}" if error else
-            f"<b><span style='color:{GREEN}'>✔</span> Conectado</b><br>Chave válida · conferida {when}" if ok else
+            f"<b>{tema.span(RED, '✘')} Não conectou:</b> {html.escape(error)}" if error else
+            f"<b>{tema.span(GREEN, '✔')} Conectado</b><br>Chave válida · conferida {when}" if ok else
             "Ainda não conferido. Clique em Conectar." if self.subdl.text().strip() else
             "Não conectado. Cole a chave e clique em Conectar.")
         self._show_subdl_fields(not ok)
@@ -943,8 +1096,8 @@ class SettingsDialog(QDialog):
         key, when = self.tmdb.text().strip(), str(self.settings.value("tmdb/conferido", "") or "")
         ok = bool(key and when and key == tmdb_key(self.settings) and not error)
         self.tmdb_status.setText(
-            f"<b><span style='color:{RED}'>✘</span> Não conectou:</b> {html.escape(error)}" if error else
-            f"<b><span style='color:{GREEN}'>✔</span> Conectado</b><br>Chave válida · conferida {when}" if ok else
+            f"<b>{tema.span(RED, '✘')} Não conectou:</b> {html.escape(error)}" if error else
+            f"<b>{tema.span(GREEN, '✔')} Conectado</b><br>Chave válida · conferida {when}" if ok else
             "Ainda não conferido. Clique em Conectar." if key else "Não conectado. Cole a chave e clique em Conectar.")
         self._show_tmdb_fields(not ok)
 
@@ -965,7 +1118,7 @@ class SettingsDialog(QDialog):
         s = self.settings
         who, quota = str(s.value("opensubtitles/conectado", "") or ""), quota_text(s)
         if who and self.key.text().strip():
-            self.os_status.setText(f"<b><span style='color:{GREEN}'>✔</span> Conectado</b>"
+            self.os_status.setText(f"<b>{tema.span(GREEN, '✔')} Conectado</b>"
                                    + (f" como {who}" if who != "-" else " (sem login)") + (f"<br>{quota}" if quota else ""))
             self._show_fields(False)
         else:
@@ -999,7 +1152,7 @@ class SettingsDialog(QDialog):
         except OSError_ as e:
             logbook.problem("conectar ao OpenSubtitles", e)
             self.settings.setValue("opensubtitles/conectado", "")
-            self.os_status.setText(f"<b><span style='color:{RED}'>✘</span> Não conectou:</b> {e}")
+            self.os_status.setText(f"<b>{tema.span(RED, '✘')} Não conectou:</b> {e}")
             self.set_status("opensubtitles", "erro", str(e))
             self._show_fields(True)
         finally:
@@ -1008,7 +1161,6 @@ class SettingsDialog(QDialog):
     # ---------------------------------------------------------------- tradução
 
     def _page_traducao(self, lay):
-        from .transcribe import MODEL_SIZE
         self.cfg_t = translate_config(self.settings)
         self.in_use = self.cfg_t["model"]        # só muda em “Usar este”: clicar na linha é só para ver, instalar ou remover
         self.models: dict[str, int] | None = None
@@ -1026,6 +1178,7 @@ class SettingsDialog(QDialog):
             h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         h.setSectionResizeMode(3, QHeaderView.Stretch)
         self.model_table.setWordWrap(True)
+        self.model_table.setItemDelegateForColumn(2, StateDelegate(self.model_table))
         self.model_table.setFixedHeight(140)
         self.model_table.currentCellChanged.connect(lambda *_: self._model_hint())
         v.addWidget(self.model_table)
@@ -1051,7 +1204,7 @@ class SettingsDialog(QDialog):
         v.addWidget(self.install_bar)
         self.model_error = QLabel()
         self.model_error.setWordWrap(True)
-        self.model_error.setStyleSheet(f"color: {RED};")
+        tema.style(self.model_error, lambda: f"color: {tema.css(RED)};")
         self.model_error.hide()
         v.addWidget(self.model_error)
         installer().progress.connect(self._install_step)
@@ -1067,12 +1220,103 @@ class SettingsDialog(QDialog):
         f.addRow(self.review_label, self.tr_review)
         v.addLayout(f)
         lay.addWidget(box)
-        box = QGroupBox("Transcrição do áudio (whisper.cpp)")
-        v = QVBoxLayout(box)
-        v.addWidget(note(f"Usa o modelo large-v3-turbo ({size_text(MODEL_SIZE)}), baixado uma vez só, na primeira "
-                         "transcrição. A situação aparece em Status."))
-        lay.addWidget(box)
+        lay.addWidget(self._extras_box())
         self._show_models(None)
+
+    def _extras_box(self) -> QGroupBox:
+        box = QGroupBox("Extras opcionais")
+        v = QVBoxLayout(box)
+        v.addWidget(note("Baixados só quando você pede (o modelo de transcrição, na primeira transcrição). Todos podem ser "
+                         "removidos aqui, e instalados de novo depois."))
+        t = self.extra_table = QTableWidget(0, 4)
+        t.setHorizontalHeaderLabels(["Extra", "Tamanho", "Instalado", "Para que serve"])
+        t.verticalHeader().hide()
+        t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        t.setSelectionMode(QAbstractItemView.SingleSelection)
+        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        h = t.horizontalHeader()
+        for c in range(3):
+            h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(3, QHeaderView.Stretch)
+        t.setWordWrap(True)
+        t.setItemDelegateForColumn(2, StateDelegate(t))
+        t.currentCellChanged.connect(lambda *_: self._extra_hint())
+        v.addWidget(t)
+        row = QHBoxLayout()
+        self.extra_hint = QLabel()
+        self.extra_hint.setWordWrap(True)
+        row.addWidget(self.extra_hint, 1)
+        self.extra_install = QPushButton(QIcon.fromTheme("download"), "Instalar")
+        self.extra_install.clicked.connect(self._install_extra)
+        self.extra_remove = QPushButton(QIcon.fromTheme("edit-delete"), "Remover…")
+        self.extra_remove.clicked.connect(self._remove_extra)
+        row.addWidget(self.extra_install)
+        row.addWidget(self.extra_remove)
+        v.addLayout(row)
+        self._show_extras()
+        return box
+
+    def selected_extra(self) -> str:
+        item = self.extra_table.item(self.extra_table.currentRow(), 0)
+        return item.data(Qt.UserRole) if item is not None else ""
+
+    def _show_extras(self):
+        from . import extras
+        picked = self.selected_extra()
+        t = self.extra_table
+        blocked = t.blockSignals(True)
+        t.setRowCount(len(extras.EXTRAS))
+        for r, e in enumerate(extras.EXTRAS.values()):
+            has = extras.installed(e.key) is not None
+            state = ("✔ sim" if extras.removable(e.key) else "✔ pelo sistema") if has else "não"
+            for c, text in enumerate((e.title, size_text(extras.used(e.key) or e.size), state, e.what)):
+                item = QTableWidgetItem(text)
+                item.setData(Qt.UserRole, e.key)
+                t.setItem(r, c, item)
+            if e.key == picked or (not picked and r == 0):
+                t.selectRow(r)
+        t.blockSignals(blocked)
+        t.resizeRowsToContents()
+        t.setFixedHeight(t.horizontalHeader().height() + sum(t.rowHeight(r) for r in range(t.rowCount())) + 4)
+        self._extra_hint()
+
+    def _extra_hint(self):
+        from . import extras
+        from .models import EXTRA
+        key, job = self.selected_extra(), installer().job
+        mine = job is not None and job.name.startswith(EXTRA)
+        has = bool(key) and extras.installed(key) is not None
+        self.extra_install.setVisible(bool(key) and not has and job is None)
+        self.extra_remove.setVisible(has and extras.removable(key) and job is None)
+        if mine:
+            what = extras.EXTRAS[job.name[len(EXTRA):]].title
+            self.extra_hint.setText(f"Removendo {what}…" if job.remove else
+                                    f"Baixando <b>{what}</b> ({round(installer().fraction * 100)}%). Pode fechar esta janela.")
+        elif has and not extras.removable(key):
+            self.extra_hint.setText("Instalado por fora do app (sistema ou pip): remova pelo programa que instalou.")
+        else:
+            self.extra_hint.setText("")
+
+    def _install_extra(self):
+        from .models import EXTRA
+        self.model_error.hide()
+        installer().start(EXTRA + self.selected_extra())
+        self._extra_hint()
+        self._model_hint()
+
+    def _remove_extra(self):
+        from . import extras
+        from .models import EXTRA
+        key = self.selected_extra()
+        if getattr(self.parent(), "ai_busy", lambda: False)():
+            QMessageBox.information(self, self.windowTitle(), "Espere a tradução ou a transcrição terminar.")
+            return
+        e = extras.EXTRAS[key]
+        if QMessageBox.question(self, self.windowTitle(), f"Remover “{e.title}” e liberar {size_text(extras.used(key))}?\n\n"
+                                "Dá para instalar de novo aqui quando quiser.") != QMessageBox.Yes:
+            return
+        installer().start(EXTRA + key, remove=True)
+        self._extra_hint()
 
     def _show_models(self, models: dict[str, int] | None):
         from .translate import KNOWN_MODELS, usable_model
@@ -1102,11 +1346,6 @@ class SettingsDialog(QDialog):
                 item = QTableWidgetItem(text)
                 item.setData(Qt.UserRole, name)
                 self.model_table.setItem(r, c, item)
-            if has:                                  # etiqueta por cima: continua verde na linha escolhida
-                self.model_table.item(r, 2).setForeground(Qt.transparent)
-                self.model_table.setCellWidget(r, 2, QLabel(f"<span style='color:{GREEN}'>&nbsp;<b>✔</b> {yes}</span>"))
-            else:
-                self.model_table.removeCellWidget(r, 2)
             if name == picked:
                 self.model_table.selectRow(r)
         self.model_table.blockSignals(blocked)
@@ -1133,7 +1372,13 @@ class SettingsDialog(QDialog):
         self.check(online=False)
 
     def _model_hint(self):
+        from .models import EXTRA
         name, job = self.selected_model(), installer().job
+        if job is not None and job.name.startswith(EXTRA):
+            for b in (self.use_btn, self.install_btn, self.remove_btn, self.stop_install, self.install_bar):
+                b.setVisible(False)
+            self.model_hint.setText(f"Em uso: <b>{self.in_use}</b>.")
+            return
         missing = self.models is not None and name not in self.models
         self.use_btn.setVisible(self.models is not None and not missing and job is None and name != self.in_use)
         self.install_btn.setVisible(missing and job is None)
@@ -1169,14 +1414,20 @@ class SettingsDialog(QDialog):
         installer().start(name, remove=True)
         self._model_hint()
 
-    def _install_step(self, _name: str, f: float):
-        self.install_bar.setValue(round(f * 100))
+    def _install_step(self, name: str, f: float):
+        from .models import EXTRA
+        if name.startswith(EXTRA):
+            self._extra_hint()
+        else:
+            self.install_bar.setValue(round(f * 100))
 
     def _install_ended(self, name: str, removed: bool, error: str):
+        from .models import EXTRA
         if error and error != "parado":
-            self.model_error.setText(f"{name}: {error}")
+            self.model_error.setText(f"{name.removeprefix(EXTRA)}: {error}")
             self.model_error.show()
         self._model_hint()
+        self._show_extras()
         self.check(online=False)            # a lista e o Status passam a mostrar o que mudou
 
     # ---------------------------------------------------------------- atalhos
@@ -1203,7 +1454,7 @@ class SettingsDialog(QDialog):
             r += 1
         self.key_warning = QLabel()
         self.key_warning.setWordWrap(True)
-        self.key_warning.setStyleSheet(f"color: {RED};")
+        tema.style(self.key_warning, lambda: f"color: {tema.css(RED)};")
         self.key_warning.hide()
         reset = QPushButton(QIcon.fromTheme("edit-undo"), "Voltar aos atalhos de fábrica")
         reset.clicked.connect(lambda: [self.keys[n].setKeySequence(QKeySequence(d)) for n, _, _, d in config.SHORTCUTS])
@@ -1254,6 +1505,12 @@ class SettingsDialog(QDialog):
         s.setValue("avisos/fim", self.notify.currentData())
         s.setValue("avisos/ocupado", self.busy_check.isChecked())
         s.setValue("avisos/atualizacoes", self.updates_check.isChecked())
+        s.setValue("aparencia/modo", self.look.currentData())
+        s.setValue("aparencia/estilo", self.style_box.currentData() or "")
+        s.setValue("aparencia/destaque", self.accent_value)
+        s.setValue("aparencia/esquema", self.scheme_box.currentData() or "")
+        s.setValue("aparencia/claro", self.light_at.time().toString("HH:mm"))
+        s.setValue("aparencia/escuro", self.dark_at.time().toString("HH:mm"))
         s.setValue("idiomas/metadados", self.meta.currentData())
         s.setValue("pastas/programa", self.media.currentData())
         config.save_libraries(s, self.shelves.shelves())

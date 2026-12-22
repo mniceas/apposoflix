@@ -370,6 +370,15 @@ def _flat(text: str) -> str:
 _KAKASI = None
 
 
+def _vendored() -> None:
+    """O RPM traz o pykakasi em /usr/share/apposoflix/python (o Fedora não tem pacote dele); no Flatpak ele fica junto do
+    app, em /app/share/apposoflix, que já está no caminho."""
+    import sys
+    folder = "/usr/share/apposoflix/python"
+    if Path(folder).is_dir() and folder not in sys.path:
+        sys.path.append(folder)
+
+
 def romaji(name: str) -> list[str]:
     """O nome japonês em letras latinas, nas grafias de costume (Hepburn e a de passaporte), já achatado por _flat.
     Precisa do pykakasi; sem ele, [] (o casamento fica com os nomes que o TMDB tem)."""
@@ -378,6 +387,7 @@ def romaji(name: str) -> list[str]:
         return []
     if _KAKASI is None:
         try:
+            _vendored()
             import pykakasi
             _KAKASI = pykakasi.kakasi()
         except Exception:  # noqa: BLE001 — não instalado (é opcional)

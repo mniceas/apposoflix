@@ -2,9 +2,12 @@ Name:           apposoflix
 Version:        0.6.4
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
-License:        GPL-3.0-only
+# o app é GPL-3.0-only; o pykakasi que vai junto é GPL-3.0-or-later
+License:        GPL-3.0-only AND GPL-3.0-or-later
 URL:            https://github.com/mniceas/apposoflix
 Source0:        %{name}-%{version}.tar.gz
+# o Fedora não tem pykakasi (nomes japoneses em letras latinas): vai junto, em %{_datadir}/apposoflix/python
+Source1:        https://files.pythonhosted.org/packages/0f/e8/11644fe823e05c583b330e9fb81e3e8fc5d079036512a8300fc157be349d/pykakasi-2.3.0-py3-none-any.whl
 BuildArch:      noarch
 
 BuildRequires:  python3-devel
@@ -12,6 +15,9 @@ BuildRequires:  pyproject-rpm-macros
 BuildRequires:  desktop-file-utils
 Requires:       python3-pyside6
 Requires:       python3-numpy
+Requires:       python3-jaconv
+Requires:       python3-deprecated
+Provides:       bundled(python3dist(pykakasi)) = 2.3.0
 # ffmpeg completo (RPM Fusion) ou ffmpeg-free (Fedora); ambos trazem ffmpeg e ffprobe
 Requires:       /usr/bin/ffmpeg
 Requires:       /usr/bin/ffprobe
@@ -46,6 +52,9 @@ install -Dm644 icons/png/128x128/apposoflix.png %{buildroot}%{_datadir}/icons/hi
 install -Dm644 icons/png/256x256/apposoflix.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/io.github.mniceas.ApposoFlix.png
 install -Dm644 icons/png/512x512/apposoflix.png %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/io.github.mniceas.ApposoFlix.png
 install -Dm644 data/io.github.mniceas.ApposoFlix.metainfo.xml %{buildroot}%{_metainfodir}/io.github.mniceas.ApposoFlix.metainfo.xml
+mkdir -p %{buildroot}%{_datadir}/apposoflix/python
+%{python3} -m zipfile -e %{SOURCE1} %{buildroot}%{_datadir}/apposoflix/python
+%py_byte_compile %{python3} %{buildroot}%{_datadir}/apposoflix/python
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.ApposoFlix.desktop
@@ -59,6 +68,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 %{_datadir}/icons/hicolor/scalable/apps/io.github.mniceas.ApposoFlix.svg
 %{_datadir}/icons/hicolor/*/apps/io.github.mniceas.ApposoFlix.png
 %{_metainfodir}/io.github.mniceas.ApposoFlix.metainfo.xml
+%{_datadir}/apposoflix/
 
 %changelog
 * Mon Dec 21 2026 Matheus Nicéas - 0.6.4-1

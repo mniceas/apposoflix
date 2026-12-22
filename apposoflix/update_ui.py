@@ -8,8 +8,9 @@ from PySide6.QtCore import QStandardPaths, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QTextBrowser,
                                QVBoxLayout)
+from .dialogos import MessageBox as QMessageBox   # janelas de aviso centralizadas
 
-from . import __version__, logbook, updates
+from . import __version__, logbook, tema, updates
 
 APP = "ApposoFlix"
 
@@ -55,6 +56,7 @@ def downloads_folder() -> Path:
 class UpdateDialog(QDialog):
     def __init__(self, parent, release: updates.Release, settings, kind: str | None = None):
         super().__init__(parent)
+        tema.links(self)
         self.release, self.settings = release, settings
         self.kind = kind or updates.how_installed()
         self.asset = updates.pick(release, self.kind) if self.kind != "source" else None

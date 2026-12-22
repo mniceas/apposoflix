@@ -287,7 +287,7 @@ class Fluxos2Test(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def yes(self, box):
-        from PySide6.QtWidgets import QMessageBox
+        from apposoflix.dialogos import MessageBox as QMessageBox
         if isinstance(box, QMessageBox) and box.button(QMessageBox.Yes):
             box.button(QMessageBox.Yes).click()
         elif isinstance(box, QMessageBox) and box.defaultButton():

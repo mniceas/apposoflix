@@ -242,7 +242,7 @@ class TemporadaPeloTMDBTest(unittest.TestCase):
         try:
             import pykakasi  # noqa: F401
         except ImportError:
-            self.skipTest("pykakasi não instalado (é opcional)")
+            self.skipTest("pykakasi não instalado (vem no RPM e no Flatpak; rodando do código: pip install pykakasi)")
         self.assertEqual(self.keys("/a/Kazemori no Bouken - Minami no Kaze/Kazemori no Bouken - Minami no Kaze - 07.mkv"),
                          ["S04E07"])
 

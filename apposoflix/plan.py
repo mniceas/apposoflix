@@ -266,7 +266,8 @@ TEMPLATE_FIELDS = ("name", "serie", "ep", "pasta")
 def _fill(template: str, src: Path, key: EpisodeKey | None) -> str:
     """Preenche {name}, {serie}, {ep}, {pasta}. Sem episódio reconhecido, {ep} some (filmes)."""
     values = {"name": src.stem, "serie": series_name(src), "pasta": src.parent.name,
-              "ep": f"S{key.season if key.season is not None else 1:02d}E{key.episode:02d}" if key else ""}
+              "ep": f"S{key.season if key.season is not None else 1:02d}E{key.episode:02d}"
+                    + (f" - pt{key.part}" if key.part else "") if key else ""}
     if not key and "{ep}" in template:
         return src.stem  # sem número de episódio o padrão "série + episódio" não faz sentido
     text = template.format(**values)

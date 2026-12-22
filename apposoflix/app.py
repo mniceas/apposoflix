@@ -29,8 +29,9 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolBar, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
+from .dialogos import MessageBox as QMessageBox   # janelas de aviso centralizadas
 
-from . import __version__, config, fixes, library, logbook, mediaserver, naming, notify, priority
+from . import __version__, config, fixes, library, logbook, mediaserver, naming, notify, priority, tema
 from .autosync import other_episode
 from .check import SMALL
 from .check_ui import CheckWindow
@@ -799,14 +800,18 @@ class MetadataWorker(Worker):
                                 episodes[(info.season, info.episode)] = info
                     key = lambda e: keys.get(id(e)) or e.pair.key  # noqa: E731  (None = temporada desconhecida)
                     fetch({key(e).season or 1 for e in eps if e.pair.key})
-                    mine = {(key(e).season or 1, key(e).episode): e for e in eps if e.pair.key}
+                    mine: dict = {}                  # (temporada, episódio) → vídeos (mais de um: episódio em partes)
+                    for e in eps:
+                        if e.pair.key:
+                            mine.setdefault((key(e).season or 1, key(e).episode), []).append(e)
                     if work.season_list and any(k not in episodes for k in mine):
                         # o TMDB numera diferente (ex.: junta duas temporadas em uma): vale a numeração alternativa que
                         # explica todos os arquivos e não mexe nos que já batem
                         fetch({n for n, _, c in work.season_list if c} - {n for n, _ in episodes})
                         moved = renumber(self.client.episode_groups(work.id), list(mine), set(episodes))
                         for old, new in (moved or {}).items():
-                            keys[id(mine[old])] = EpisodeKey(*new)
+                            for e in mine[old]:
+                                keys[id(e)] = EpisodeKey(*new, e.pair.key.part)
                 self.done.emit(eps, work, episodes, self.client.image(work.poster), "", keys)
             except TMDBError as e:
                 self.problem(e)
@@ -832,9 +837,9 @@ class MetadataWorker(Worker):
                                   self.client.season_translations(work.id, [n for n, _, _ in work.season_list]).items()}
                 season = by_name(work, everywhere, text)
             if season is not None:
-                keys[id(ep)] = EpisodeKey(season, ep.pair.key.episode)
+                keys[id(ep)] = EpisodeKey(season, ep.pair.key.episode, ep.pair.key.part)
             elif (hit := by_number(work, ep.pair.key.episode)) is not None:
-                keys[id(ep)] = EpisodeKey(*hit)
+                keys[id(ep)] = EpisodeKey(*hit, ep.pair.key.part)
             else:
                 keys[id(ep)] = None            # não dá para saber: fica na 1 e o Status avisa
         return keys
@@ -919,7 +924,7 @@ class FolderPreview(Note):
         super().__init__()
         self.names: list[str] = []
         self.setObjectName("arvore")
-        self.setStyleSheet(f"#arvore {{ background: palette(base); border-radius: 4px; padding: {self.PAD}px; }}")
+        tema.style(self, f"#arvore {{ background: palette(base); border-radius: 4px; padding: {self.PAD}px; }}")
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
 
     def show_names(self, names: list[str]):
@@ -1006,13 +1011,154 @@ class TabChoice(QComboBox):
             self.overridden.emit()
 
 
+class MessageBar(QFrame):
+    """Faixa de aviso dentro da janela, no estilo do KDE (KMessageWidget): cor do tipo, ícone, texto, ações e ×.
+    No lugar das janelas que só informam: não interrompe e não some atrás da janela. Informação some sozinha depois de
+    um tempo; aviso e erro ficam até a pessoa fechar ou até o próximo recado."""
+    KINDS = {"info": ("link", "dialog-information"), "positive": ("positive", "dialog-positive"),
+             "warning": ("neutral", "dialog-warning"), "error": ("negative", "dialog-error")}
+    LINGER = 15_000
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("recado")
+        self.kind = "info"
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 6, 6, 6)
+        lay.setSpacing(8)
+        self.icon = QLabel()
+        lay.addWidget(self.icon, 0, Qt.AlignTop)
+        self.text = QLabel()
+        self.text.setWordWrap(True)
+        self.text.setTextFormat(Qt.PlainText)
+        self.text.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.text, 1)
+        self.actions_row = QHBoxLayout()
+        lay.addLayout(self.actions_row)
+        close = QToolButton()
+        close.setIcon(QIcon.fromTheme("window-close", QIcon.fromTheme("dialog-close")))
+        close.setAutoRaise(True)
+        close.setToolTip("Fechar este aviso")
+        close.setAccessibleName("Fechar aviso")
+        close.clicked.connect(self.hide)
+        lay.addWidget(close, 0, Qt.AlignTop)
+        self.timer = QTimer(self, singleShot=True, interval=self.LINGER)
+        self.timer.timeout.connect(self.hide)
+        tema.style(self, self._css)
+        self.hide()
+
+    def _css(self) -> str:
+        c = tema.current().raw[self.KINDS[self.kind][0]]
+        back = QColor(c)
+        back.setAlpha(38)
+        return (f"#recado {{ background: rgba({back.red()},{back.green()},{back.blue()},{back.alpha()});"
+                f" border: 1px solid {c.name()}; border-radius: 6px; }}")
+
+    def say(self, text: str, kind: str = "info", actions=()):
+        self.kind = kind if kind in self.KINDS else "info"
+        self.icon.setPixmap(QIcon.fromTheme(self.KINDS[self.kind][1]).pixmap(22, 22))
+        self.text.setText(text.strip())
+        while self.actions_row.count():
+            w = self.actions_row.takeAt(0).widget()
+            if w is not None:
+                w.hide()                    # some já: o deleteLater só apaga quando o Qt volta ao laço principal
+                w.setParent(None)
+                w.deleteLater()
+        for label, fn in actions:
+            b = QPushButton(label)
+            b.clicked.connect(lambda _=False, fn=fn: (self.hide(), fn()))
+            self.actions_row.addWidget(b, 0, Qt.AlignTop)
+        tema.style(self, self._css)
+        self.show()
+        if self.kind in ("info", "positive") and not actions:
+            self.timer.start()
+        else:
+            self.timer.stop()
+
+
+class EmptyState(QWidget):
+    """Lista vazia: ícone, título, uma frase e os botões para começar (como no Dolphin e no Elisa).
+    Fica por cima da área da lista; botão direito e arrastar passam direto para a lista e para a janela."""
+
+    def __init__(self, view: QAbstractItemView, open_folder, open_files):
+        super().__init__(view.viewport())
+        self.view = view
+        self.setContextMenuPolicy(Qt.NoContextMenu)      # o botão direito chega ao menu da lista
+        lay = QVBoxLayout(self)
+        lay.addStretch(1)
+        self.icon = QLabel()
+        self.icon.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.icon)
+        self.title = QLabel()
+        self.title.setAlignment(Qt.AlignCenter)
+        f = self.title.font()
+        f.setPointSizeF(f.pointSizeF() * 1.45)
+        f.setBold(True)
+        self.title.setFont(f)
+        lay.addWidget(self.title)
+        self.text = QLabel()
+        self.text.setAlignment(Qt.AlignCenter)
+        self.text.setWordWrap(True)
+        tema.style(self.text, "color: palette(placeholder-text);")
+        lay.addWidget(self.text, 0, Qt.AlignHCenter)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.folder_btn = QPushButton(QIcon.fromTheme("folder-open"), "Abrir pasta…")
+        self.folder_btn.clicked.connect(open_folder)
+        self.files_btn = QPushButton(QIcon.fromTheme("list-add"), "Adicionar arquivos…")
+        self.files_btn.clicked.connect(open_files)
+        for b in (self.folder_btn, self.files_btn):
+            b.setMinimumHeight(34)
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addSpacing(6)
+        lay.addLayout(row)
+        lay.addStretch(1)
+        view.viewport().installEventFilter(self)
+        self.show_for(False)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Resize:
+            self._fit()
+        return False
+
+    def _fit(self):
+        r = self.view.viewport().rect()
+        self.setGeometry(r)
+        big = r.height() >= 260
+        self.icon.setVisible(r.height() >= 170)
+        self.text.setVisible(r.height() >= 120)
+        side = 96 if big else 48
+        if getattr(self, "side", 0) != side:          # desenhar o ícone custa; só quando muda de tamanho
+            self.side = side
+            self.icon.setPixmap(app_icon().pixmap(side, side))
+        width = max(200, min(560, r.width() - 40))
+        self.text.setFixedWidth(width)
+        self.text.setMinimumHeight(self.text.heightForWidth(width))     # duas linhas não podem ser espremidas
+
+    def show_for(self, nothing_found: bool):
+        """nothing_found: as pastas abertas não tinham vídeo."""
+        if nothing_found:
+            self.title.setText("Nenhum vídeo encontrado")
+            self.text.setText("As pastas abertas não têm vídeos (MKV, MP4…). Abra outra pasta ou arraste os vídeos para cá.")
+            self.folder_btn.setText("Abrir outra pasta…")
+        else:
+            self.title.setText("Comece por uma pasta")
+            self.text.setText("Arraste para cá uma pasta de temporada ou de filme, ou vídeos e legendas. "
+                              "Cada aba é um trabalho separado.")
+            self.folder_btn.setText("Abrir pasta…")
+        self._fit()
+        self.show()
+        self.raise_()
+
+
 def green_arrow() -> QLabel:
     arrow = QLabel("➜")
     font = arrow.font()
     font.setBold(True)
     font.setPointSizeF(font.pointSizeF() * 1.5)
     arrow.setFont(font)
-    arrow.setStyleSheet("color: #27ae60;")
+    tema.style(arrow, lambda: f"color: {tema.css('positive')};")
     arrow.setToolTip("O arquivo da esquerda vai sair com o nome da direita")
     arrow.setAccessibleName("vira")
     return arrow
@@ -1031,8 +1177,9 @@ VIDEO_CODECS = {"h264": "H.264", "hevc": "HEVC", "av1": "AV1", "mpeg4": "MPEG-4"
                 "mpeg2video": "MPEG-2", "vc1": "VC-1"}
 
 
+@functools.cache
 def app_icon() -> QIcon:
-    """Ícone do app lido direto do arquivo (Flatpak, RPM ou código-fonte).
+    """Ícone do app lido direto do arquivo (Flatpak, RPM ou código-fonte); lido uma vez só.
 
     Pelo tema (QIcon.fromTheme) não é confiável: dentro do Flatpak ele não achava nada, a janela
     ficava sem ícone e o KWin desenhava na barra de título uma versão velha que tinha em memória.
@@ -1126,12 +1273,13 @@ def search_cache_file(ep: "Episode", languages: list[str], sites: str = "OpenSub
             / (hashlib.sha1(ident.encode()).hexdigest() + ".json"))
 
 
-DONE_GREEN = QColor("#2ea043")
+def done_icon() -> QIcon:
+    """Círculo verde com ✔ (desenhado: o tema pode não ter um ícone verde). O verde vem do tema."""
+    return _done_icon(tema.fill(tema.current().raw["positive"]).name())
 
 
 @functools.cache
-def done_icon() -> QIcon:
-    """Círculo verde com ✔ (desenhado: o tema pode não ter um verde)."""
+def _done_icon(green: str) -> QIcon:
     icon = QIcon()
     for size in (16, 22, 32, 48):
         pix = QPixmap(size, size)
@@ -1139,7 +1287,7 @@ def done_icon() -> QIcon:
         p = QPainter(pix)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        p.setBrush(DONE_GREEN)
+        p.setBrush(QColor(green))
         p.drawEllipse(1, 1, size - 2, size - 2)
         pen = QPen(Qt.white, max(1.6, size / 9), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
         p.setPen(pen)
@@ -1151,7 +1299,7 @@ def done_icon() -> QIcon:
 
 
 def done_tint() -> QColor:
-    tint = QColor(DONE_GREEN)
+    tint = QColor(tema.current().raw["positive"])
     tint.setAlpha(48)                  # suave: o texto continua legível no tema claro e no escuro
     return tint
 
@@ -1276,6 +1424,7 @@ class OnlineDialog(QDialog):
         intro.setWordWrap(True)
         lay.addWidget(intro)
         self.tree = QTreeWidget()
+        self.tree.setItemDelegateForColumn(0, tema.CheckGap(self.tree))
         self.tree.setHeaderHidden(True)
         self.tree.setUniformRowHeights(True)
         lay.addWidget(self.tree, 1)
@@ -1540,7 +1689,7 @@ class InfoPanel(QScrollArea):
         self.poster = QLabel()
         self.poster.setFixedSize(self.W, self.H)
         self.poster.setAlignment(Qt.AlignCenter)
-        self.poster.setStyleSheet("background: palette(base); border-radius: 6px;")
+        tema.style(self.poster, "background: palette(base); border-radius: 6px;")
         lay.addWidget(self.poster, 0, Qt.AlignHCenter)
         self.title = QLabel()
         self.title.setWordWrap(True)
@@ -1553,12 +1702,13 @@ class InfoPanel(QScrollArea):
         self.facts = QLabel()
         self.facts.setWordWrap(True)
         self.facts.setAlignment(Qt.AlignHCenter)
-        self.facts.setStyleSheet("color: palette(placeholder-text);")
+        tema.style(self.facts, "color: palette(placeholder-text);")
         lay.addWidget(self.facts)
         self.text = QLabel()
         self.text.setWordWrap(True)
         self.text.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.text.setTextFormat(Qt.RichText)
+        tema.follow_html(self.text)
         self.text.setOpenExternalLinks(True)
         lay.addWidget(self.text)
         self.fix = QPushButton(QIcon.fromTheme("edit-find"), "Não é esse? Corrigir…")
@@ -1613,7 +1763,7 @@ class InfoPanel(QScrollArea):
                 if e.overview:
                     html.append(f"<p>{e.overview}</p>")
             if w.overview:
-                html.append(f"<p style='color: gray'>{w.overview}</p>" if e is not None else f"<p>{w.overview}</p>")
+                html.append(f"<p style='color: {tema.css("muted")}'>{w.overview}</p>" if e is not None else f"<p>{w.overview}</p>")
             ids = [f"<a href='{w.url}'>TMDB {w.id}</a>"]
             if w.imdb_id:
                 ids.append(f"<a href='https://www.imdb.com/title/{w.imdb_id}/'>IMDb</a>")
@@ -1621,7 +1771,7 @@ class InfoPanel(QScrollArea):
                 ids.append(f"TVDB {w.tvdb_id}")
             html.append("<p><small>" + " · ".join(ids) + "</small></p>")
         else:
-            html.append("<p style='color: gray'>"
+            html.append(f"<p style='color: {tema.css("muted")}'>"
                         + (state or ("Sem informações da internet: o nome e o ano vêm dos arquivos e pastas. "
                                      "Para pôster e sinopse, coloque a chave do TMDB em Configurações."
                                      if not has_key else "Buscando no TMDB…")) + "</p>")
@@ -1719,9 +1869,7 @@ def confirm_loss(parent, busy: list[str], tabs: list, action: str) -> bool:
     box = QMessageBox(QMessageBox.Warning, APP, "\n\n".join(text), parent=parent)
     box.setOption(QMessageBox.Option.DontUseNativeDialog)      # a janela do KDE ignora a cor do botão
     go = box.addButton(action, QMessageBox.DestructiveRole)
-    go.setStyleSheet("QPushButton { background: #c9303e; color: white; border: 1px solid #a82632; border-radius: 4px;"
-                     " padding: 6px 14px; } QPushButton:hover { background: #da4453; }"
-                     " QPushButton:pressed { background: #a82632; } QPushButton:focus { border: 2px solid white; }")
+    tema.style(go, lambda: tema.button("negative"))
     back = box.addButton("Cancelar", QMessageBox.RejectRole)
     box.setDefaultButton(back)
     box.setEscapeButton(back)
@@ -1729,15 +1877,9 @@ def confirm_loss(parent, busy: list[str], tabs: list, action: str) -> bool:
     return box.clickedButton() is go
 
 
-def _colored(base: str, light: str, dark: str) -> str:
-    return (f"QPushButton {{ background: {base}; color: white; border: 1px solid {dark}; border-radius: 4px; padding: 6px 14px; }}"
-            f" QPushButton:hover {{ background: {light}; }} QPushButton:pressed {{ background: {dark}; }}"
-            " QPushButton:focus { border: 2px solid white; }"
-            " QPushButton:disabled { background: transparent; color: gray; border: 1px solid gray; }")
-
-
-GREEN = _colored("#23804a", "#2a9658", "#1b663b")       # reprocessar: troca vídeos que já existem
-BLUE = _colored("#2a6fb5", "#3580cb", "#205791")        # processar vídeos novos
+# botões pintados: as cores vêm do tema (tema.button) e acompanham a troca de tema
+GREEN = "positive"       # reprocessar: troca vídeos que já existem
+BLUE = "accent"          # processar vídeos novos: a cor de destaque do tema
 
 
 def confirm_replace(parent, title: str, text: str) -> bool | None:
@@ -1746,7 +1888,7 @@ def confirm_replace(parent, title: str, text: str) -> bool | None:
     box.setOption(QMessageBox.Option.DontUseNativeDialog)      # a janela do KDE ignora a cor do botão
     box.setInformativeText(text)
     go = box.addButton("Substituir os originais", QMessageBox.AcceptRole)
-    go.setStyleSheet(GREEN)
+    tema.style(go, lambda: tema.button(GREEN))
     keep = box.addButton("Manter os originais", QMessageBox.ActionRole)
     back = box.addButton("Cancelar", QMessageBox.RejectRole)
     box.setDefaultButton(go)
@@ -1834,7 +1976,7 @@ class FixBar(QFrame):
     def __init__(self):
         super().__init__()
         self.setObjectName("fixbar")
-        self.setStyleSheet("#fixbar { border: 1px solid palette(highlight); border-radius: 6px; }")
+        tema.style(self, "#fixbar { border: 1px solid palette(highlight); border-radius: 6px; }")
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(10, 6, 10, 6)
         self.lay.setSpacing(4)
@@ -1855,7 +1997,7 @@ class FixBar(QFrame):
         self.lay.addWidget(self.detail)
         self.pop = QFrame(self, Qt.Popup)
         self.pop.setObjectName("fixpop")
-        self.pop.setStyleSheet("#fixpop { border: 1px solid palette(highlight); background: palette(window); }")
+        tema.style(self.pop, "#fixpop { border: 1px solid palette(highlight); background: palette(window); }")
         QVBoxLayout(self.pop).setContentsMargins(10, 8, 10, 8)
         self.compact = False
         self.lines = 0
@@ -1916,7 +2058,7 @@ class FixBar(QFrame):
             if where:
                 note = QLabel(where)
                 note.setWordWrap(True)
-                note.setStyleSheet("color: palette(placeholder-text);")
+                tema.style(note, "color: palette(placeholder-text);")
                 self.detail_lay.addWidget(note)
             self.lines = len(lines)
             self.more.setText(f"Ver o que falta ({len(lines)}) ▾" if lines else "Detalhes ▾")
@@ -1983,8 +2125,8 @@ class Workspace(QWidget):
         for label in (self.counts, self.hint):
             label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             label.setWordWrap(True)
-        self.counts.setStyleSheet("padding: 2px 4px;")
-        self.hint.setStyleSheet("color: palette(placeholder-text); padding: 2px 4px;")
+        tema.style(self.counts, "padding: 2px 4px;")
+        tema.style(self.hint, "color: palette(placeholder-text); padding: 2px 4px;")
 
         # | lista de vídeos          | informações |
         # | faixas        | saída    | (coluna)    |   todas as divisões podem ser arrastadas
@@ -1996,6 +2138,8 @@ class Workspace(QWidget):
         tl.setContentsMargins(0, 0, 0, 0)
         self.fix_bar = FixBar()
         tl.addWidget(self.fix_bar)
+        self.message = MessageBar()
+        tl.addWidget(self.message)
         self.top_lay = tl
         self.fix_timer = QTimer(self, singleShot=True, interval=60)
         self.fix_timer.timeout.connect(self._refresh_fix_bar)
@@ -2327,6 +2471,7 @@ class Workspace(QWidget):
 
     def _episode_table(self):
         self.table = QTableWidget(0, len(EP_HEADERS))
+        self.table.setItemDelegateForColumn(COL_EP, tema.CheckGap(self.table))
         self.table.setHorizontalHeaderLabels(EP_HEADERS)
         self.table.verticalHeader().hide()
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -2343,13 +2488,14 @@ class Workspace(QWidget):
         h.setSortIndicatorShown(True)
         h.setSortIndicator(COL_EP, Qt.AscendingOrder)
         h.sectionClicked.connect(self._header_clicked)
-        for c, width in ((COL_EP, 90), (COL_VIDEO, 380), (COL_FORMAT, 200), (COL_AUDIO, 110), (COL_SUBS, 190)):
+        for c, width in ((COL_EP, 108), (COL_VIDEO, 380), (COL_FORMAT, 200), (COL_AUDIO, 110), (COL_SUBS, 190)):
             self.table.setColumnWidth(c, width)
         self.table.currentCellChanged.connect(lambda row, *_: self._select(row))
         self.table.itemSelectionChanged.connect(self._refresh_apply_label)
         self.table.itemChanged.connect(self._item_changed)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._episode_menu)
+        self.empty = EmptyState(self.table, self.open_folder, self.open_files)
         return self.table
 
     def _tracks_box(self):
@@ -2406,7 +2552,7 @@ class Workspace(QWidget):
         where.addWidget(QLabel("Pasta de saída:"))
         where.addWidget(self.t_dir, 1)
         self.t_exists = Note()
-        self.t_exists.setStyleSheet("color: palette(link);")
+        tema.style(self.t_exists, lambda: f"color: {tema.css('neutral')};")
         self.mark_subs = SlimButton(QIcon.fromTheme("media-view-subtitles-symbolic", QIcon.fromTheme("add-subtitle")),
                                      "Desmarcar todas as legendas")
         self.mark_subs.setToolTip("Marca ou desmarca todas as legendas do vídeo selecionado\n"
@@ -2487,7 +2633,7 @@ class Workspace(QWidget):
 
         def section(text):
             label = QLabel(text)
-            label.setStyleSheet("font-weight: bold; padding-top: 4px;")
+            tema.style(label, "font-weight: bold; padding-top: 4px;")
             f.addRow(label)
         section("Onde salvar")
         self.out_mode = TabChoice("Personalizada neste vídeo")
@@ -2529,7 +2675,7 @@ class Workspace(QWidget):
         f.addRow(self.shelf_label, self.shelf)
         self.shelf_note = Note()               # escolheu Séries, mas o vídeo é filme: diz para onde ele vai
         self.shelf_note.setWordWrap(True)
-        self.shelf_note.setStyleSheet("color: palette(link);")
+        tema.style(self.shelf_note, lambda: f"color: {tema.css('neutral')};")
         self.shelf_note.setText("")
         f.addRow(self.shelf_note)
         f.addRow(self.out_dir_label, self.out_dir_row)
@@ -2577,7 +2723,7 @@ class Workspace(QWidget):
 
         self.warn = Note()
         self.warn.setWordWrap(True)
-        self.warn.setStyleSheet("color: palette(link);")
+        tema.style(self.warn, lambda: f"color: {tema.css('neutral')};")
         f.addRow(self.warn)
         for combo in box.findChildren(QComboBox):          # coluna estreita: o texto encurta em vez de sair da tela
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -3105,9 +3251,10 @@ class Workspace(QWidget):
         n = sum(1 for ep in self.episodes if ep.info and ep.checked)
         what = "vídeo marcado" if n == 1 else "vídeos marcados"
         self.go.setText(f"Reprocessar {what}" + (f" ({n})" if n > 1 else "") if fixing else f"Processar {what}")
-        color = GREEN if fixing else BLUE
-        if self.go.styleSheet() != color:
-            self.go.setStyleSheet(color)
+        role = GREEN if fixing else BLUE
+        if getattr(self, "_go_role", None) != role:
+            self._go_role = role
+            tema.style(self.go, lambda: tema.button(role))
 
     def _ask_replace(self, marked: list, opt: Options) -> bool | None:
         """A pasta foi toda ajustada: diz o que vai ser recriado e pergunta dos originais."""
@@ -3238,7 +3385,7 @@ class Workspace(QWidget):
             self.hint.setText("Espere a tarefa atual desta aba terminar.")
             return
         for ep in eps:
-            ep.pair = Pair(ep.pair.video, EpisodeKey(n, ep.pair.key.episode), ep.pair.subtitles)
+            ep.pair = Pair(ep.pair.video, EpisodeKey(n, ep.pair.key.episode, ep.pair.key.part), ep.pair.subtitles)
             ep.work = ep.ep_info = None
             self._render(ep)
         self._show_target()
@@ -3260,12 +3407,16 @@ class Workspace(QWidget):
         if self.busy_muxing() or confirm_loss(self, busy, [self], "Parar e limpar" if busy else "Limpar sem processar"):
             self.clear()
 
+    def say(self, text: str, kind: str = "info", actions=()):
+        """Recado na faixa em cima da lista (info, positive, warning, error), no lugar de uma janela que só informa."""
+        self.message.say(text, kind, actions)
+
     def _hint(self):
         if not self.episodes:
-            self.hint.setText("Nenhum vídeo encontrado nas pastas abertas." if self.sources else
-                              "Arraste uma pasta de temporada ou de filme (ou vídeos e legendas) para cá, use "
-                              "“Abrir” ou clique com o botão direito. Cada aba é um trabalho separado.")
+            self.empty.show_for(bool(self.sources))      # a explicação fica no meio da lista vazia
+            self.hint.setText("")
             return
+        self.empty.hide()
         self.hint.setText(f"{len(self.leftover)} legenda{plural_s(len(self.leftover))} sem vídeo: " + ", ".join(
             x.path.name for x in self.leftover[:3]) + ("…" if len(self.leftover) > 3 else "") if self.leftover else "")
 
@@ -4124,7 +4275,7 @@ class Workspace(QWidget):
         except Exception as e:  # noqa: BLE001 — mostra o erro e segue
             logbook.problem("amostra", e)
             QApplication.restoreOverrideCursor()
-            QMessageBox.warning(self, APP, f"Não deu para abrir a amostra:\n{e}")
+            self.say(f"Não deu para abrir a amostra: {e}", "error")
             return
         QApplication.restoreOverrideCursor()
 
@@ -4156,7 +4307,7 @@ class Workspace(QWidget):
         except Exception as e:  # noqa: BLE001 — mostra o erro e segue
             logbook.problem("amostra", e)
             QApplication.restoreOverrideCursor()
-            QMessageBox.warning(self, APP, f"Não deu para montar o trecho de teste:\n{e}")
+            self.say(f"Não deu para montar o trecho de teste: {e}", "error")
             return
         QApplication.restoreOverrideCursor()
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(clip)))
@@ -4483,7 +4634,7 @@ class Workspace(QWidget):
         elif len(results) == 1:
             ep, t, res, err = results[0]
             if res is None:
-                QMessageBox.warning(self, APP, f"Não deu para sincronizar:\n{err}")
+                self.say(f"Não deu para sincronizar: {err}", "error")
             elif res.segments:
                 self.hint.setText(
                     f"Esta legenda é de outra versão do vídeo. Sincronizada por trechos pela {res.reference}; "
@@ -4543,7 +4694,7 @@ class Workspace(QWidget):
         try:
             self.online = OpenSubtitles(cfg["api_key"]) if cfg["api_key"] else None
         except OSError_ as e:
-            QMessageBox.warning(self, APP, str(e))
+            self.say(str(e), "error", [("Abrir Configurações", lambda: self.settings_wanted.emit("contas"))])
             return
         from .subdl import SubDL
         self.online_extra = SubDL(cfg["subdl"]) if cfg["subdl"] else None
@@ -4567,7 +4718,7 @@ class Workspace(QWidget):
         worker = OnlineSearchWorker(self.online, cfg["user"], cfg["password"], todo, self.online_langs, other,
                                     tmdb_client(self.settings), extra=self.online_extra)
         self._spawn(worker, self._online_searched, done=self._online_result,
-                    failed=lambda err: QMessageBox.warning(self, APP, err))
+                    failed=lambda err: self.say(err, "error"))
         self.hint.setText(f"Buscando legendas para {len(todo)} vídeo{plural_s(len(todo))} no {self.online_sites}…"
                           + (f" ({len(eps) - len(todo)} já buscados antes)" if len(eps) > len(todo) else ""))
 
@@ -4690,9 +4841,8 @@ class Workspace(QWidget):
         """O programa e o modelo da transcrição estão aqui? Sem o modelo, oferece baixar e depois chama again()."""
         from .transcribe import MODEL_SIZE, find_model, find_whisper
         if find_whisper() is None:
-            QMessageBox.warning(self, APP, "Para transcrever o áudio falta o whisper.cpp (programa “whisper-cli”).\n\n"
-                                           "Ele vem junto no Flatpak do ApposoFlix; rodando de outro jeito, instale o "
-                                           "whisper.cpp com suporte a Vulkan.")
+            self.say("Para transcrever o áudio falta o whisper.cpp (programa “whisper-cli”). Ele vem junto no Flatpak do "
+                     "ApposoFlix; rodando de outro jeito, instale o whisper.cpp com suporte a Vulkan.", "warning")
             return False
         if find_model() is None:
             if QMessageBox.question(
@@ -4801,13 +4951,13 @@ class Workspace(QWidget):
         if models and cfg["reviewer"] and cfg["reviewer"] not in models:
             self.settings.setValue("traducao/revisao", "")
         if not models:
-            QMessageBox.warning(self, APP, "A tradução usa o Ollama, que não está respondendo.\n\n"
-                                           "No Konsole: sudo systemctl enable --now ollama")
+            self.say("A tradução usa o Ollama, que não está respondendo. No Konsole: sudo systemctl enable --now ollama",
+                     "warning")
             return False
         if want not in models:
             if installer().running():
-                QMessageBox.information(self, APP, f"O modelo “{installer().job.name}” ainda está sendo instalado. Traduza quando "
-                                                   "terminar, ou escolha outro modelo em Configurações.")
+                self.say(f"O modelo “{installer().job.name}” ainda está sendo instalado. Traduza quando terminar, ou "
+                         "escolha outro modelo em Configurações.")
             elif QMessageBox.question(self, APP, f"O modelo de tradução “{want}” não está instalado.\n\nAbrir as Configurações "
                                                  "para instalar?") == QMessageBox.Yes:
                 self.settings_wanted.emit("traducao")
@@ -4846,12 +4996,11 @@ class Workspace(QWidget):
             (jobs.append((ep, t)) if t is not None else missing.append(ep))
         if not jobs:
             images = any(t.image and t.kind == "subtitle" for ep in eps for t in ep.tracks or [])
-            QMessageBox.information(
-                self, APP, "Não achei uma legenda em outra língua que dê para traduzir nesses vídeos.\n\n"
-                + ("A que está no vídeo é de imagem (não é texto) e falta o leitor de imagens (Tesseract) para esse "
-                   "idioma, ou é de um tipo que não sei ler (VobSub, de DVD).\n\n" if images else "")
-                + "Outras saídas: “Buscar legendas” (a janela oferece baixar em inglês e traduzir) ou “Gerar legenda em "
-                  "português pelo áudio”.")
+            self.say("Não achei uma legenda em outra língua que dê para traduzir nesses vídeos. "
+                     + ("A que está no vídeo é de imagem (não é texto) e falta o leitor de imagens (Tesseract) para esse "
+                        "idioma, ou é de um tipo que não sei ler (VobSub, de DVD). " if images else "")
+                     + "Outras saídas: “Buscar legendas” (a janela oferece baixar em inglês e traduzir) ou “Gerar legenda em "
+                       "português pelo áudio”.", "warning")
             return
         if not self._translation_ready():
             return
@@ -4948,7 +5097,7 @@ class Workspace(QWidget):
             if self.ai.worker.stop:
                 self.hint.setText("Download do modelo parado.")
             elif self.model_error:
-                QMessageBox.warning(self, APP, f"Não deu para baixar o modelo:\n{self.model_error}")
+                self.say(f"Não deu para baixar o modelo: {self.model_error}", "error")
             else:
                 self.hint.setText("Modelo baixado.")
                 after()
@@ -5078,15 +5227,16 @@ class Workspace(QWidget):
             opt.subfolder_template.format(name="x", serie="x", ep="x", pasta="x")
             opt.name_template.format(name="x", serie="x", ep="x", pasta="x", jellyfin="x")
         except (KeyError, IndexError, ValueError):
-            QMessageBox.warning(self, APP, "Nos nomes só valem {name}, {serie}, {ep} e {pasta}.")
+            self.say("Nos nomes só valem {name}, {serie}, {ep} e {pasta}.", "warning")
             return
         if opt.output_mode == "library" and not opt.output_dir:
             idents = [(ep, ep.ident or identify(ep.pair.video, ep.pair.key)) for ep in self.episodes if ep.info and ep.checked]
             kinds = {i.kind for ep, i in idents if self._library_root(ep, i) is None}
             missing = [n for k, n in (("serie", "séries"), ("filme", "filmes")) if k in kinds]
             if missing:
-                QMessageBox.warning(self, APP, f"Falta a pasta da biblioteca de {' e de '.join(missing)}.\n\n"
-                                               "Escolha em “Biblioteca”, embaixo de “Salvar”, ou cadastre em Configurações → Pastas.")
+                self.say(f"Falta a pasta da biblioteca de {' e de '.join(missing)}. Escolha em “Biblioteca”, embaixo de "
+                         "“Salvar”, ou cadastre em Configurações → Pastas.", "warning",
+                         [("Abrir Pastas", lambda: self.settings_wanted.emit("pastas"))])
                 return
         marked = [ep for ep in self.episodes if ep.info and ep.checked]
         pending = self.ai_pending()
@@ -5095,8 +5245,7 @@ class Workspace(QWidget):
             marked = [ep for ep in marked if ep not in waiting]
             text = many(len(waiting), "vídeo marcado ainda espera", "vídeos marcados ainda esperam") + " a tradução ou a transcrição da legenda."
             if not marked:
-                QMessageBox.information(self, APP, text + "\n\nEspere terminar (ou clique em Parar ao lado do andamento) "
-                                                          "e processe depois.")
+                self.say(text + " Espere terminar (ou clique em Parar ao lado do andamento) e processe depois.")
                 return
             if QMessageBox.question(self, APP, text + "\n\nProcessar agora só " + ("o outro" if len(marked) == 1 else f"os outros {len(marked)}")
                                     + "? O que espera continua marcado para depois.") != QMessageBox.Yes:
@@ -5150,10 +5299,10 @@ class Workspace(QWidget):
             if skip:
                 self.hint.setText("Nada a processar: os vídeos marcados já estavam prontos no destino.")
             else:
-                QMessageBox.information(self, APP, "Nenhum vídeo marcado para processar.")
+                self.say("Nenhum vídeo marcado para processar. Marque os vídeos na lista (a caixa ao lado do episódio).")
             return
         if problems and not jobs:
-            QMessageBox.warning(self, APP, "Nenhum vídeo pode ser processado:\n\n" + "\n".join(problems[:10]))
+            self.say("Nenhum vídeo pode ser processado:\n" + "\n".join(problems[:10]), "warning")
             return
         if problems and QMessageBox.question(
                 self, APP, many(len(problems), "vídeo não pode ser processado", "vídeos não podem ser processados") + " assim:\n\n"
@@ -5161,11 +5310,10 @@ class Workspace(QWidget):
             return
         space = space_problems([p for _, p in jobs], opt)
         if space:
-            QMessageBox.warning(self, APP, "Não cabe no disco:\n\n" + "\n".join(space)
-                                + "\n\nLibere espaço, escolha outra pasta ou processe menos vídeos de cada vez."
-                                + ("\n\n(Arquivos na lixeira continuam ocupando espaço no disco.)"
-                                   if opt.replace_original else "")
-                                + "\n\n(Se outra aba está processando para o mesmo disco, ela também vai ocupar espaço.)")
+            self.say("Não cabe no disco:\n" + "\n".join(space)
+                     + "\nLibere espaço, escolha outra pasta ou processe menos vídeos de cada vez."
+                     + (" Arquivos na lixeira continuam ocupando espaço no disco." if opt.replace_original else "")
+                     + " Se outra aba está processando para o mesmo disco, ela também vai ocupar espaço.", "error")
             return
         self.save_settings()
         to_trash = []
@@ -5478,6 +5626,14 @@ class MainWindow(QMainWindow):
         self.first_fix = None            # a primeira das abas que a verificação está abrindo
         self.taskbar = TaskbarProgress()
         installer().ended.connect(self._model_ended)
+        tema.changed().changed.connect(self._theme_changed)
+        tema.links(self)
+        self.apply_style()
+        self.apply_appearance()
+        self.look_timer = QTimer(self)               # pelo horário, e o sistema que trocou com o app forçando outro
+        self.look_timer.setInterval(60_000)
+        self.look_timer.timeout.connect(self.apply_appearance)
+        self.look_timer.start()
 
         self.help: HelpWindow | None = None
         self._toolbar()
@@ -5530,13 +5686,13 @@ class MainWindow(QMainWindow):
             config.store_update_check(self.settings, None, str(release))
             if manual:
                 self.ws.hint.setText("")
-                QMessageBox.warning(self, APP, f"Não deu para procurar uma versão nova: {release}.")
+                self.ws.say(f"Não deu para procurar uma versão nova: {release}.", "warning")
             return
         config.store_update_check(self.settings, release)
         if not updates.newer(release.version):
             if manual:
                 self.ws.hint.setText("")
-                QMessageBox.information(self, APP, f"Você já tem a versão mais nova ({__version__}).")
+                self.ws.say(f"Você já tem a versão mais nova ({__version__}).", "positive")
             return
         self.pending_release = release
         self._show_update()
@@ -5556,13 +5712,13 @@ class MainWindow(QMainWindow):
             b.setText("Procurar atualização")
             b.setToolTip("Pergunta ao GitHub se há uma versão nova do app")
             b.setAccessibleName(b.text())
-            b.setStyleSheet("")
+            tema.style(b, "")
             return
         b.setText(f"Atualizar para a {known}")
         b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         b.setToolTip(f"Versão {known} disponível: ver as novidades e instalar")
         b.setAccessibleName(b.text())
-        b.setStyleSheet("QToolButton { color: #2a9658; font-weight: bold; }")
+        tema.style(b, lambda: f"QToolButton {{ color: {tema.css('positive')}; font-weight: bold; }}")
 
     def open_update(self):
         from .update_ui import UpdateDialog
@@ -5599,10 +5755,16 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- montagem
 
+    def createPopupMenu(self):
+        """Sem o menu do Qt no botão direito da barra (mostrava só uma caixa sem nome, a de esconder a barra)."""
+        return None
+
     def _toolbar(self):
         self.actions_by_name: dict[str, QAction] = {}      # nome em config.SHORTCUTS → ação
-        tb = QToolBar()
+        tb = QToolBar("Barra principal")
+        tb.setObjectName("barra")
         tb.setMovable(False)
+        tb.setContextMenuPolicy(Qt.PreventContextMenu)
         tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(tb)
         for icon, text, slot, name, tip in (
@@ -5873,6 +6035,8 @@ class MainWindow(QMainWindow):
             nonlocal before
             now = metadata()
             if saved:
+                self.apply_style()
+                self.apply_appearance()
                 config.apply_languages(self.settings)
                 config.apply_media(self.settings)
                 self.apply_shortcuts()
@@ -5924,6 +6088,7 @@ class MainWindow(QMainWindow):
         box = QMessageBox(QMessageBox.NoIcon, f"Sobre o {APP}", "", QMessageBox.Ok, self)
         box.setOption(QMessageBox.Option.DontUseNativeDialog)      # a janela do KDE não mostra o logotipo
         box.setIconPixmap(app_icon().pixmap(96, 96))
+        tema.links(box)
         box.setText(
             f"<h3>{APP} {__version__}</h3><p><i>{TAGLINE[0].upper() + TAGLINE[1:]}.</i></p>"
             "<p>Junta legendas e escolhe áudios de temporadas inteiras de uma vez, em MKV ou MP4, sem recomprimir "
@@ -5998,6 +6163,35 @@ class MainWindow(QMainWindow):
             self._drop_tab(ws)
         self._refresh_progress()
 
+    def apply_style(self):
+        """Configurações → Aparência → Estilo dos controles ("" = o do sistema: não troca nada)."""
+        name = config.widget_style(self.settings)
+        if name or tema._startup_style:
+            tema.apply_style(name)
+
+    def apply_appearance(self):
+        """Configurações → Aparência: modo de cor (igual ao sistema, claro, escuro, pelo horário) e cor de destaque."""
+        mode, accent, scheme = config.appearance(self.settings), config.accent(self.settings), config.color_scheme(self.settings)
+        if mode[0] == "sistema" and not accent and not scheme and not tema.forced():
+            return                                   # o caso comum não lê nada a cada minuto
+        tema.apply_appearance(*mode, accent=accent, scheme=scheme)
+        if tema.forced() and not getattr(self, "listening", False):
+            # com cores forçadas a paleta do Qt não muda sozinha: ouvir o aviso do sistema (D-Bus) para conferir na hora.
+            # Só aqui: no caso comum (igual ao sistema) o módulo de D-Bus nem é carregado ao abrir.
+            self.listening = tema.listen_system(self.apply_appearance)
+
+    def _theme_changed(self):
+        """Tema trocado com o app aberto: as folhas de estilo já foram refeitas (tema.style); aqui, o que é pintado à mão."""
+        if not hasattr(self, "tabs"):
+            return                                   # ainda montando a janela (estilo/cores aplicados ao abrir)
+        for ws in self.workspaces():
+            for ep in ws.episodes:
+                if ep.row is not None and ep.row < ws.table.rowCount():
+                    ws._paint_done(ep)
+            if ws.current is not None:
+                ws._rebuild_tracks()
+        self._refresh_progress()
+
     # ---------------------------------------------------------------- progresso
 
     def _refresh_progress(self):
@@ -6019,7 +6213,7 @@ class MainWindow(QMainWindow):
                 self.tabs.setTabText(i, name + (" ✔" if complete else f" ✔ {ws.finished_note}" if ws.finished_note else ""))
                 self.tabs.setTabIcon(i, done_icon() if complete else QIcon())
             # aba toda processada: verde (texto e ícone); senão, a cor normal do tema
-            self.tabs.tabBar().setTabTextColor(i, DONE_GREEN if value is None and ws.all_done() else QColor())
+            self.tabs.tabBar().setTabTextColor(i, tema.color("positive") if value is None and ws.all_done() else QColor())
             self.tabs.setTabToolTip(i, "\n".join(ws.sources) or "aba vazia")
         overall = done / total_jobs if total_jobs else None
         self.taskbar.update(overall)

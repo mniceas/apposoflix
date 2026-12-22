@@ -117,7 +117,9 @@ def identify(path: Path, key: EpisodeKey | None) -> Identity:
 def jellyfin_stem(ident: Identity, key: EpisodeKey | None) -> str:
     """Nome do arquivo (sem extensão)."""
     if ident.kind == "serie" and key is not None:
-        return safe(f"{ident.title} S{(key.season if key.season is not None else 1):02d}E{key.episode:02d}")
+        # episódio dividido em arquivos: "… S04E01 - pt1", "… - pt2" (Jellyfin e Plex juntam as partes num item só)
+        return safe(f"{ident.title} S{(key.season if key.season is not None else 1):02d}E{key.episode:02d}"
+                    + (f" - pt{key.part}" if key.part else ""))
     return safe(ident.title + (f" ({ident.year})" if ident.year else ""))
 
 

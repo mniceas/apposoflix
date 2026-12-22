@@ -8,7 +8,7 @@ priority.crowded = lambda *_a, **_k: ""
 notify.send = lambda *_a, **_k: None
 os.environ.pop("APPOSOFLIX_WHISPER", None)
 transcribe.find_whisper = lambda: None
-transcribe.find_model = lambda: None
+transcribe.find_model = lambda *_a, **_k: None
 
 # a procura de bibliotecas pelos discos deste computador também não entra (quem testa passa as pastas)
 from apposoflix import shelves  # noqa: E402
@@ -34,6 +34,8 @@ def _no_ollama(req, *a, **k):
         raise urllib.error.URLError("o Ollama de verdade não entra nos testes")
     if "github.com" in url:
         raise urllib.error.URLError("o GitHub de verdade não entra nos testes")
+    if "pythonhosted.org" in url or "huggingface.co" in url:
+        raise urllib.error.URLError("os extras de verdade (extras.py) não são baixados nos testes")
     return _urlopen(req, *a, **k)
 
 
@@ -43,3 +45,13 @@ urllib.request.urlopen = _no_ollama
 from apposoflix import updates  # noqa: E402
 
 updates.AUTO = False
+
+# extras (extras.py) e modelos ficam numa pasta de dados descartável: nada instala ou remove o que é da pessoa
+import os as _os  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+
+_os.environ["XDG_DATA_HOME"] = _tempfile.mkdtemp(prefix="apposoflix-testes-dados-")
+import atexit as _atexit  # noqa: E402
+import shutil as _shutil  # noqa: E402
+
+_atexit.register(_shutil.rmtree, _os.environ["XDG_DATA_HOME"], True)

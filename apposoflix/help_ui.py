@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import tema
+
 PAGES_DIR = Path(__file__).parent / "ajuda"
 WIKI_URL = "https://github.com/mniceas/apposoflix/wiki"
 ORDER = ("Home", "Novidades", "Instalação", "Primeiros passos", "Faixas e idiomas", "Buscar e sincronizar legendas",
@@ -59,6 +61,7 @@ class PageView(QTextBrowser):
 class HelpWindow(QDialog):
     def __init__(self, parent=None, page: str = "Home"):
         super().__init__(parent)
+        tema.links(self)
         self.setWindowTitle("ApposoFlix — Documentação")
         self.setWindowFlag(Qt.Window)                  # fica ao lado da janela principal, sem travar o app
         self.pages = pages()

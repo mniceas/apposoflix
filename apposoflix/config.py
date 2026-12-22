@@ -70,6 +70,31 @@ def notify_when(settings: QSettings) -> str:
     return str(settings.value("avisos/fim", "fundo") or "fundo")
 
 
+def appearance(settings: QSettings) -> tuple[str, str, str]:
+    """(modo, claro a partir de, escuro a partir de). Modo: sistema | claro | escuro | horario."""
+    mode = str(settings.value("aparencia/modo", "sistema") or "sistema")
+    return (mode if mode in ("sistema", "claro", "escuro", "horario") else "sistema",
+            str(settings.value("aparencia/claro", "06:00") or "06:00"), str(settings.value("aparencia/escuro", "18:00") or "18:00"))
+
+
+def accent(settings: QSettings) -> str:
+    """Cor de destaque escolhida no app ("#rrggbb"; "" = a do sistema)."""
+    from PySide6.QtGui import QColor
+    value = str(settings.value("aparencia/destaque", "") or "")
+    return value if value and QColor(value).isValid() else ""
+
+
+def color_scheme(settings: QSettings) -> str:
+    """Esquema de cores do app ("" = o do sistema; "apposoflix" = o do próprio app)."""
+    value = str(settings.value("aparencia/esquema", "") or "")
+    return value if value in ("", "apposoflix") else ""
+
+
+def widget_style(settings: QSettings) -> str:
+    """Estilo dos controles escolhido no app ("" = o do sistema)."""
+    return str(settings.value("aparencia/estilo", "") or "")
+
+
 def check_updates(settings: QSettings) -> bool:
     """Procurar uma versão nova do app no GitHub a cada abertura."""
     return settings.value("avisos/atualizacoes", True, type=bool)
@@ -109,7 +134,7 @@ def warn_crowded(settings: QSettings) -> bool:
 # ------------------------------------------------------------------ levar as configurações para outro lugar
 
 # só o que é preferência. Contas, chaves, cotas e a posição da janela ficam de fora (lista do que entra, não do que sai)
-EXPORTED = ("idiomas", "pastas", "padrao", "saida", "legendas", "traducao", "avisos", "atalhos")
+EXPORTED = ("idiomas", "pastas", "padrao", "saida", "legendas", "traducao", "avisos", "atalhos", "aparencia")
 
 
 def _exportable(key: str) -> bool:
@@ -321,7 +346,9 @@ def quota_text(settings: QSettings) -> str:
     allowed = settings.value("opensubtitles/permitidos")
     when = str(settings.value("opensubtitles/cota_quando", "") or "")
     reset = str(settings.value("opensubtitles/renova", "") or "")
-    used = f"{int(allowed) - int(left)} de {allowed} usados, " if allowed not in (None, "") else ""
+    # o limite pode ser de uma conferência antiga (a conta mudou de plano): mais restantes que o limite = limite velho
+    fresh = allowed not in (None, "") and int(allowed) >= int(left)
+    used = f"{int(allowed) - int(left)} de {allowed} usados, " if fresh else ""
     text = f"Downloads hoje: {used}restam {left}"
     if reset:
         text += f" (renova {reset})"
@@ -335,6 +362,8 @@ def remember_quota(settings: QSettings, client) -> None:
     settings.setValue("opensubtitles/restantes", int(client.remaining))
     if getattr(client, "allowed", None) is not None:
         settings.setValue("opensubtitles/permitidos", int(client.allowed))
+    elif int(client.remaining) > int(settings.value("opensubtitles/permitidos", 0) or 0):
+        settings.remove("opensubtitles/permitidos")         # limite guardado ficou velho
     if getattr(client, "reset_time", ""):
         settings.setValue("opensubtitles/renova", client.reset_time)
     settings.setValue("opensubtitles/cota_quando", datetime.now().strftime("%d/%m %H:%M"))

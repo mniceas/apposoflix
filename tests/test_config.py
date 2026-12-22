@@ -336,7 +336,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual((config.libraries(self.s), d.saved_note.text()), ([], ""))
 
     def test_fechar_avisa_do_que_nao_foi_processado(self):
-        from PySide6.QtWidgets import QMessageBox
+        from apposoflix.dialogos import MessageBox as QMessageBox
         from apposoflix.match import Pair
         from apposoflix.probe import MediaInfo
         w = self.window()
@@ -394,6 +394,27 @@ class ConfigTest(unittest.TestCase):
         w.close_tab(0)
         self.assertEqual(len(asked), n + 1)
         self.assertIsNot(w.ws, new)
+
+
+
+
+class CotaTest(unittest.TestCase):
+    def test_limite_velho_nao_da_numero_negativo(self):
+        """Captura do usuário: “Downloads hoje: -77 de 20 usados, restam 97” (limite de uma conferência antiga)."""
+        from PySide6.QtCore import QSettings
+        import tempfile
+        from apposoflix.config import quota_text, remember_quota
+        with tempfile.TemporaryDirectory() as d:
+            s = QSettings(d + "/c.ini", QSettings.IniFormat)
+            s.setValue("opensubtitles/permitidos", 20)
+            s.setValue("opensubtitles/restantes", 97)
+            self.assertNotIn("-", quota_text(s).split("restam")[0])
+            self.assertIn("restam 97", quota_text(s))
+            client = type("C", (), {"remaining": 97, "allowed": None, "reset_time": ""})()
+            remember_quota(s, client)
+            self.assertIsNone(s.value("opensubtitles/permitidos"))
+            s.setValue("opensubtitles/permitidos", 100)
+            self.assertIn("3 de 100 usados", quota_text(s))
 
 
 if __name__ == "__main__":
