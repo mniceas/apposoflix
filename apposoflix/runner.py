@@ -5,11 +5,14 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Callable
 
 from .logbook import log
+from . import mkvedit
 from .plan import Plan
+from .probe import ProbeError
 from .subshift import shift_file
 
 
@@ -91,12 +94,35 @@ def run(plan: Plan, replace_original: bool | None = None,
     if not plan.ok:
         raise RuntimeError("; ".join(plan.errors))
     plan.temp_output.parent.mkdir(parents=True, exist_ok=True)
+    if replace_original and plan.tags is not None and _retag(plan):
+        return _finish(plan, plan.original or plan.source.path, plan.output, True, progress)
     try:
         _prepare(plan)
         return _mux(plan, replace_original, progress, should_stop)
     finally:
         if plan.workdir:
             shutil.rmtree(plan.workdir, ignore_errors=True)
+
+
+def _retag(plan: Plan) -> bool:
+    """Só etiquetas: altera o próprio arquivo (e muda o nome dele, se for o caso). False = não deu, copie as faixas."""
+    src = plan.original or plan.source.path
+    try:
+        st = src.stat()
+        if st.st_nlink > 1:                  # o mesmo arquivo em dois lugares (torrent semeando…): alterar um estraga o outro
+            raise mkvedit.Unfit("o arquivo tem outro nome apontando para ele")
+        if st.st_dev != plan.output.parent.stat().st_dev:
+            raise mkvedit.Unfit("vai para outro disco")
+        patch = mkvedit.prepare(plan.source, plan.tags, plan.new_title)
+        mkvedit.apply(plan.source, patch, plan.tags, plan.new_title,
+                      plan.undo_dir or Path(tempfile.gettempdir()) / "apposoflix-etiquetas")
+    except (mkvedit.Unfit, ProbeError, OSError, subprocess.SubprocessError) as e:
+        log.info("etiquetas no próprio arquivo: não deu (%s), copiando as faixas", type(e).__name__ if isinstance(e, OSError) else e)
+        return False
+    if plan.output != src:
+        os.replace(src, plan.output)
+    plan.tagged = True
+    return True
 
 
 def _prepare(plan: Plan) -> None:
@@ -163,6 +189,10 @@ def _mux(plan: Plan, replace_original: bool, progress, should_stop) -> Path:
                 log.warning("lixeira falhou: %s", e)
                 plan.warnings.append(f"o original não foi para a lixeira ({_short(e)}): ele continua em {src.parent.name}")
                 replace_original = False      # o original ficou: nada de apagar a pasta dele
+    return _finish(plan, src, final, replace_original, progress)
+
+
+def _finish(plan: Plan, src: Path, final: Path, replace_original: bool, progress) -> Path:
     if replace_original and plan.tidy_root is not None:
         _tidy(plan, src, final)
     if plan.trash_subtitles:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, QStandardPaths
 
-from . import library, logbook, naming
+from . import library, logbook, naming, plan
 from .mediaserver import PROGRAMS
 from .shelves import TYPES, Shelf
 
@@ -44,6 +44,7 @@ def prefer_sdh(settings: QSettings) -> bool:
 def apply_languages(settings: QSettings) -> None:
     """Passa as preferências de legenda para quem escolhe as faixas."""
     naming.set_preferred(subtitle_languages(settings), prefer_sdh(settings))
+    plan.CLEAN_NAMES = clean_names(settings)
 
 
 # ------------------------------------------------------------------ comportamento
@@ -59,6 +60,16 @@ def auto_sync(settings: QSettings) -> bool:
 def detect_language(settings: QSettings) -> bool:
     """Descobrir sozinho, pelo áudio, o idioma dos áudios sem idioma marcado (~6 s por vídeo na placa)."""
     return settings.value("idiomas/descobrir_audio", True, type=bool)
+
+
+def clean_names(settings: QSettings) -> bool:
+    """Tirar nomes de grupo, de site e dados técnicos do nome das faixas."""
+    return settings.value("idiomas/limpar_nomes", True, type=bool)
+
+
+def tags_in_place(settings: QSettings) -> bool:
+    """Ao trocar o original, se só mudam etiquetas (idioma, nome, padrão), alterar o próprio MKV em vez de copiar tudo."""
+    return settings.value("saida/so_etiquetas", True, type=bool)
 
 
 def only_my_languages(settings: QSettings) -> bool:

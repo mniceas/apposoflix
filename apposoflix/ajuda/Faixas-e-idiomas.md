@@ -13,6 +13,17 @@ As setas mudam a ordem, e o botão no fim da linha toca 20 s do áudio ou mostra
 
 O botão direito numa faixa também a remove, só deste vídeo ou de todos os vídeos da aba. O arquivo original não muda até você processar.
 
+## Nomes de grupo e de site
+Muito arquivo traz no nome da faixa quem o publicou ou dados técnicos: “[Grupo]_CR_AAC”, “DTS 1509 Kbps”. O app tira isso ao abrir, e a faixa vai com o nome do idioma. Passe o mouse no campo para ver o que está no arquivo. Nomes que dizem algo (“Comentários do diretor”, “Dublagem clássica”) ficam. Para desligar: *Configurações → Idiomas e legendas → Tirar nomes de grupo e de site do nome das faixas*.
+
+## Mudar só as etiquetas
+Trocar idioma, nome, padrão ou forçada não exige copiar o vídeo. O app altera **o próprio arquivo**, em menos de um segundo, quando:
+- o vídeo é MKV e continua MKV, sem compressão;
+- *Mandar o original para a lixeira* está marcado, ou você escolheu substituir os originais no *Verificar*;
+- nenhuma faixa entra, sai, muda de ordem ou de sincronia.
+
+Como o arquivo é o mesmo, **não vai cópia para a lixeira**, e o app avisa antes. Ele guarda o cabeçalho antigo enquanto grava, confere o arquivo depois e, se algo não bater ou faltar luz, devolve o que era. Se não couber no espaço do cabeçalho, se o destino for outro disco ou se o arquivo tiver um segundo nome no disco (um torrent semeando por link), ele copia as faixas como sempre. Para sempre copiar: *Configurações → Idiomas e legendas → Se só mudam as etiquetas, alterar o próprio arquivo*.
+
 ## Juntar dois vídeos (imagem de um, áudio do outro)
 Tem a imagem em 4K, mas a dublagem só no 720p? Abra um deles e clique em **Adicionar vídeo ou áudio…**, embaixo das faixas, ou arraste o outro arquivo até a lista de faixas. Numa temporada, arraste a pasta inteira das dublagens: cada uma entra no seu episódio.
 

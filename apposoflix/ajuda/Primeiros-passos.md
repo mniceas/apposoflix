@@ -18,7 +18,7 @@ Cada vídeo pronto fica com a linha **verde** e um ✔ verde. Quando todos os v�
 ![Aba com dois filmes](filmes.jpg)
 
 ## Os originais estão seguros
-O app cria arquivos novos. O original só vai para a **lixeira** se você marcar essa opção, e só depois que o novo ficar pronto. Se o destino já existe, ele pergunta se substitui ou pula.
+O app cria arquivos novos. O original só vai para a **lixeira** se você marcar essa opção, e só depois que o novo ficar pronto. Quando só mudam as etiquetas de um MKV que seria substituído, o app altera o próprio arquivo e avisa antes (veja [[Faixas e idiomas]]). Se o destino já existe, ele pergunta se substitui ou pula.
 
 Fechar o app, fechar uma aba ou limpar a lista com vídeos ainda não processados pede confirmação:
 

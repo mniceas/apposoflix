@@ -4,7 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from .check import FULL, Found
+from .check import FULL, JUNK_NAMES, Found
 from .naming import PREFERRED, in_text, is_main
 from .plan import Track
 
@@ -115,6 +115,8 @@ def state(found: list[Found], tracks: list[Track], identified: bool, confirmed: 
                 todo.append(("idioma_audio", "dizer o idioma do áudio"))
             elif "áudio sem idioma" in f.reason:
                 done.append("idioma do áudio marcado")
+            if JUNK_NAMES in f.reason:
+                done.append("nomes das faixas limpos")
             if "título" in f.reason:
                 done.append("título interno")
         elif f.kind == "comentario":

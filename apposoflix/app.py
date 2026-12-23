@@ -33,10 +33,10 @@ from PySide6.QtWidgets import (
 )
 from .dialogos import MessageBox as QMessageBox, fit, header   # janelas de aviso centralizadas
 
-from . import __version__, cartao, config, donor, fixes, library, logbook, mediaserver, mkvindex, naming, notify, priority, tema
+from . import __version__, cartao, config, donor, fixes, library, logbook, mediaserver, mkvedit, mkvindex, naming, notify, priority, tema
 from .autosync import other_episode
 from .cartao import Card, Splitter
-from .check import SMALL
+from .check import JUNK_NAMES, SMALL
 from .check_ui import CheckWindow
 from .config import (
     libraries, online_config, output_key, quota_text, remember_quota, start_dir,
@@ -184,6 +184,7 @@ class Worker(QObject):
 class ProbeWorker(Worker):
     done = Signal(object, object, str)   # Episode, MediaInfo|None, erro
     finished = Signal()
+    AT_ONCE = 6                          # medido: 127 ms por vídeo um a um, 22 ms com 8 juntos
 
     def __init__(self, episodes):
         super().__init__()
@@ -192,22 +193,33 @@ class ProbeWorker(Worker):
 
     @guarded
     def work(self):
-        for ep in self.episodes:
-            if self.stop:
-                break
-            try:
-                info = probe(ep.pair.video)
-                try:
-                    find_variants(info)
-                except Exception as e:  # noqa: BLE001 — sem a variante, fica "por"
-                    self.problem(e)
-                for s in info.subtitles:           # marcada como forçada, mas completa? Conta as falas (milissegundos)
-                    s.count = s.count or mkvindex.lines(info, s.index)
-                self.done.emit(ep, info, "")
-            except ProbeError as e:
-                self.problem(e)
-                self.done.emit(ep, None, str(e))
+        """Vários por vez (o ffprobe leva 0,1 s só para começar), mas entregues na ordem da lista."""
+        with ThreadPoolExecutor(self.AT_ONCE) as pool:
+            for ep, result in zip(self.episodes, pool.map(self._read, self.episodes)):
+                if self.stop:
+                    break
+                info, error = result
+                if error is not None:
+                    if not isinstance(error, ProbeError):
+                        raise error
+                    self.problem(error)
+                self.done.emit(ep, info, str(error or ""))
         self.finished.emit()
+
+    def _read(self, ep):
+        if self.stop:
+            return None, None
+        try:
+            info = probe(ep.pair.video)
+            try:
+                find_variants(info)
+            except Exception as e:  # noqa: BLE001 — sem a variante, fica "por"
+                self.problem(e)
+            for s in info.subtitles:           # marcada como forçada, mas completa? Conta as falas (milissegundos)
+                s.count = s.count or mkvindex.lines(info, s.index)
+            return info, None
+        except Exception as e:  # noqa: BLE001 — quem trata é o work(), na ordem
+            return None, e
 
 
 class MuxWorker(Worker):
@@ -231,7 +243,7 @@ class MuxWorker(Worker):
             self.started_ep.emit(ep)
             try:
                 final = run(plan, None, lambda f, e=ep: self.progress.emit(e, f), lambda: self.stop)
-                note = ("; ".join(plan.warnings)) if plan.warnings else ""
+                note = "; ".join((["só as etiquetas mudaram, no próprio arquivo"] if plan.tagged else []) + plan.warnings)
                 self.ep_done.emit(ep, "ok", f"{final.name}" + (f" — {note}" if note else ""))
             except Cancelled:
                 self.ep_done.emit(ep, "cancelado", "")
@@ -1059,7 +1071,8 @@ def others_working(me) -> bool:
 class Note(QLabel):
     """Recado de texto que não ocupa lugar quando está vazio."""
 
-    def setText(self, text: str):
+    def setText(self, text: str, right: bool = False):
+        self.setAlignment((Qt.AlignRight if right else Qt.AlignLeft) | Qt.AlignVCenter)
         super().setText(text)
         self.setVisible(bool(text))
 
@@ -2499,6 +2512,7 @@ class Workspace(QWidget):
         self.quality_ok: set = set()      # vídeos em que a pessoa disse que a tradução está boa
         self.audio_ok: set = set()        # vídeos em que a pessoa ouviu e manteve os dois áudios
         self.fix_waiting: set = set()     # vídeos em que ainda falta alguma coisa
+        self.many_folders = False
         self.temps_offered: set = set()      # temporários já oferecidos para a lixeira (pergunta uma vez só)
         self.fix_roots: dict = {}         # vídeo → biblioteca em que ele já está (corrigir nomes e pastas)
         self.after_open = None            # o que fazer quando os vídeos terminarem de abrir
@@ -2646,7 +2660,8 @@ class Workspace(QWidget):
             w.setMinimumHeight(tall)
             w.setEnabled(False)
         self.replace = QCheckBox("Mandar o original para a lixeira")
-        self.replace.setToolTip("Só depois que o novo arquivo ficar pronto. Dá para recuperar pela lixeira.")
+        self.replace.setToolTip("Só depois que o novo arquivo ficar pronto. Dá para recuperar pela lixeira.\n"
+                                "Se só mudam as etiquetas de um MKV, o próprio arquivo é alterado, sem cópia (Configurações → Idiomas e legendas).")
         self.trash_subs = QCheckBox("Mandar as legendas usadas para a lixeira")
         self.trash_subs.setToolTip("Os .srt/.ass que entraram no vídeo, só depois que ele ficar pronto.\n"
                                    "Evita legenda repetida no player (a de dentro do vídeo e a do arquivo).")
@@ -3576,7 +3591,7 @@ class Workspace(QWidget):
         self.fix_roots = {v: next((d for d in shelves_ if v.is_relative_to(d)), None) for v in self.findings} if move else {}
         place = ("library" if shelves_ else "library_here") if move else "same"
         for box, value in ((self.out_mode, place), (self.name_mode, "{jellyfin}" if move else "{name}"),
-                           (self.title_mode, "name" if move or any(x.kind == "dados" for f in found for x in f) else "keep"),
+                           (self.title_mode, "name" if move or any(x.kind == "dados" and x.reason != JUNK_NAMES for f in found for x in f) else "keep"),
                            (self.compress, None),
                            (self.container, "mp4" if all(v.suffix.lower() == ".mp4" for v in self.findings) else "mkv")):
             box.setCurrentIndex(next(i for i in range(box.count()) if box.itemData(i) == value))
@@ -3835,7 +3850,9 @@ class Workspace(QWidget):
         else:
             text.append("Os vídeos novos ficam na mesma pasta, com o mesmo nome.")
         text.append("Substituir: cada original vai para a lixeira só depois que o novo ficar pronto."
-                    + (" A pasta antiga sai se ficar vazia." if moved else ""))
+                    + (" A pasta antiga sai se ficar vazia." if moved else "")
+                    + (" Nos MKV em que só mudam idioma, nome ou marcação das faixas, o próprio arquivo é alterado, sem cópia na lixeira."
+                       if new.tags_in_place else ""))
         size = sum(ep.pair.video.stat().st_size for ep in marked if ep.pair.video.exists())
         text.append(f"Manter: os dois ficam no disco, com cerca de {gb(size)} a mais, e podem aparecer em dobro "
                     f"no programa de mídia.")
@@ -4033,15 +4050,20 @@ class Workspace(QWidget):
     def _render_all(self):
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.episodes))
+        self._count_folders()
         for i, ep in enumerate(self.episodes):
             ep.row = i
-            self._render(ep)
+            self._render(ep, marks=False)
         self.table.blockSignals(False)
+        self._refresh_marks()
 
-    def _render(self, ep: Episode):
+    def _count_folders(self):
+        """Vídeos de mais de uma pasta: a coluna mostra a pasta também. Contado uma vez por lista, não a cada linha."""
+        self.many_folders = len({os.path.dirname(ep.pair.video) for ep in self.episodes}) > 1
+
+    def _render(self, ep: Episode, marks: bool = True):
         """Escreve a linha inteira a partir do estado do episódio."""
         blocked = self.table.blockSignals(True)
-        many_folders = len({e.pair.video.parent for e in self.episodes}) > 1
         v = ep.pair.video
         if ep.pair.key:
             label = ep.pair.key.label()
@@ -4051,7 +4073,7 @@ class Workspace(QWidget):
         it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
         it.setCheckState(Qt.Checked if ep.checked else Qt.Unchecked)
         it.setToolTip("Caixinha marcada = este vídeo será processado" + ("" if ep.pair.key else "\nFilme (ano do lançamento)"))
-        self._set(ep.row, COL_VIDEO, f"{v.parent.name} / {v.name}" if many_folders else v.name, tip=str(v))
+        self._set(ep.row, COL_VIDEO, f"{v.parent.name} / {v.name}" if self.many_folders else v.name, tip=str(v))
         if ep.info:
             self._set(ep.row, COL_FORMAT, *video_format(ep.info))
         else:
@@ -4071,7 +4093,8 @@ class Workspace(QWidget):
         self._set(ep.row, COL_STATUS, *self._info_cell(ep))
         self._paint_done(ep)
         self.table.blockSignals(blocked)
-        self._refresh_marks()
+        if marks:
+            self._refresh_marks()
 
     def _paint_done(self, ep: Episode):
         """Vídeo processado nesta sessão: linha verde e ✔ verde na coluna Ep."""
@@ -4598,6 +4621,8 @@ class Workspace(QWidget):
         lang.currentIndexChanged.connect(lambda _i, t=t, w=lang: self._edit(t, language=w.currentData()))
         title = QLineEdit(t.title)
         title.setPlaceholderText(t.auto_title() or "(sem nome)")       # sem nome = vai com o nome do idioma
+        if t.orig_title and t.title != t.orig_title:
+            title.setToolTip(f"No arquivo: {t.orig_title}")
         title.editingFinished.connect(lambda t=t, w=title: self._edit(t, title=w.text().strip()))
         dflt = QCheckBox()
         dflt.setChecked(t.default)
@@ -6297,6 +6322,7 @@ class Workspace(QWidget):
             title_mode=self.title_mode.currentData(),
             replace_original=self.replace.isChecked(),
             trash_subtitles=self.trash_subs.isChecked(),
+            tags_in_place=config.tags_in_place(self.settings),
         )
 
     def _common_root(self) -> Path | None:
@@ -6387,6 +6413,7 @@ class Workspace(QWidget):
                 continue
             plan = build(ep.info, ep.tracks, opt, key=ep.pair.key, output=self.planned_output(ep, opt),
                          original=ep.pair.video)
+            plan.undo_dir = config.cache_dir() / "etiquetas"
             plan.tidy_root = self.fix_roots.get(ep.pair.video) or self._tidy_root(ep, plan.output, opt)
             if plan.output in outputs:
                 plan.errors.append(f"mesmo nome de saída de {outputs[plan.output]}")
@@ -6418,8 +6445,15 @@ class Workspace(QWidget):
             return
         self.save_settings()
         to_trash = []
-        if opt.replace_original:
-            to_trash.append("o vídeo original" if len(jobs) == 1 else f"os {len(jobs)} vídeos originais")
+        direct = sum(p.tags is not None for _, p in jobs)
+        if opt.replace_original and direct == len(jobs):       # nada vai para a lixeira: a pergunta é outra
+            if not asked and QMessageBox.question(self, APP, "Só mudam as etiquetas (idioma, nome e marcação das faixas): "
+                                                  + ("o próprio arquivo é alterado" if direct == 1 else f"os próprios {direct} arquivos são alterados")
+                                                  + ", na hora e sem cópia na lixeira. Continuar?") != QMessageBox.Yes:
+                return
+            asked = True
+        elif opt.replace_original:
+            to_trash.append("o vídeo original" if len(jobs) - direct == 1 else f"os {len(jobs) - direct} vídeos originais")
             if len(jobs) == 1 and len(jobs[0][0].sources) > 1:
                 to_trash[-1] += f" (“{jobs[0][0].pair.video.name}”; os arquivos adicionados ficam)"
         if opt.trash_subtitles:
@@ -6428,7 +6462,8 @@ class Workspace(QWidget):
                 to_trash.append("a legenda usada" if used == 1 else f"as {used} legendas usadas")
         if to_trash and not asked and QMessageBox.question(
                 self, APP, f"Para a lixeira: {' e '.join(to_trash)}, só depois que o vídeo novo "
-                           "ficar pronto. Continuar?") != QMessageBox.Yes:
+                           "ficar pronto." + (f" Em {many_videos(direct)} só mudam as etiquetas: o próprio arquivo é alterado, sem cópia."
+                                              if direct and opt.replace_original else "") + " Continuar?") != QMessageBox.Yes:
             return
         for ep, plan in jobs:
             self._set_status(ep, "na fila" + (" — " + plan.warnings[0] if plan.warnings else ""), tip="\n".join(plan.warnings))
@@ -6775,7 +6810,7 @@ class MainWindow(QMainWindow):
         seen = str(self.settings.value("janela/versao_vista", "") or "")
         self.settings.setValue("janela/versao_vista", __version__)
         if seen and seen != __version__:
-            self.ws.hint.setText(f"Atualizado para a versão {__version__}. O que mudou: Ajuda → Novidades desta versão.")
+            self.ws.hint.setText(f"Atualizado para a versão {__version__}. O que mudou: Ajuda → Novidades desta versão.", right=True)
 
     def _check_updates(self, manual: bool = False):
         """Pergunta ao GitHub pela última versão, sem prender a janela. Sozinho: a cada abertura, com a opção ligada."""
@@ -7473,7 +7508,12 @@ def main():
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         QMessageBox.critical(None, APP, "O ApposoFlix precisa do ffmpeg. Instale com: sudo dnf install ffmpeg")
         return 1
+    undone = mkvedit.recover(config.cache_dir() / "etiquetas")     # a luz caiu no meio de uma mudança de etiquetas?
     w = MainWindow()
+    if undone:
+        logbook.log.warning("%d cabeçalho(s) de MKV devolvidos ao que eram", len(undone))
+        w.ws.say("A mudança de etiquetas foi interrompida da última vez; o arquivo voltou ao que era: "
+                 + ", ".join(p.name for p in undone) + ".", "warning")
     online_config(w.settings), tmdb_key(w.settings)      # chaves e senha nunca vão para o registro
     watcher = ErrorWatcher(w)
     w.show()

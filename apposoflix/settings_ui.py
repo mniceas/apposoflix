@@ -890,6 +890,18 @@ class SettingsDialog(QDialog):
                              "em segundo plano) e marca o idioma quando tem certeza. Precisa do modelo de transcrição.\n"
                              "Com um jogo aberto, pula. Dá para pedir de novo com o botão direito no áudio.")
         f.addRow("", self.hear)
+        self.clean = QCheckBox("Tirar nomes de grupo e de site do nome das faixas")
+        self.clean.setChecked(config.clean_names(s))
+        self.clean.setToolTip("“[Grupo]_CR_AAC” ou “DTS 1509 Kbps” viram o nome do idioma (“Japonês”). Nomes úteis, como “Comentários\n"
+                              "do diretor” e “BR Completa”, ficam. Só muda o vídeo que você processar. Vale para os abertos a partir\n"
+                              "de agora; a verificação da biblioteca também passa a apontar esses vídeos.")
+        f.addRow("", self.clean)
+        self.in_place = QCheckBox("Se só mudam as etiquetas, alterar o próprio arquivo (instantâneo)")
+        self.in_place.setChecked(config.tags_in_place(s))
+        self.in_place.setToolTip("Vale para MKV, com “Mandar o original para a lixeira” marcado ou no Verificar, quando só mudam idioma,\n"
+                                 "nome, padrão ou forçada. Vídeo, áudio e legendas não são tocados, e por isso não vai cópia para a\n"
+                                 "lixeira. O app confere o arquivo depois e, se algo não bater, desfaz. Desmarcado: sempre copia.")
+        f.addRow("", self.in_place)
         self.meta = QComboBox()
         self.meta.addItem("O mesmo do aplicativo (Português do Brasil)", "")
         for code, name in config.METADATA_CHOICES:
@@ -1569,6 +1581,8 @@ class SettingsDialog(QDialog):
         s.setValue("idiomas/audio", self.audio.currentData())
         s.setValue("idiomas/sdh", self.sdh.isChecked())
         s.setValue("idiomas/descobrir_audio", self.hear.isChecked())
+        s.setValue("idiomas/limpar_nomes", self.clean.isChecked())
+        s.setValue("saida/so_etiquetas", self.in_place.isChecked())
         s.setValue("legendas/sincronizar", self.sync_new.isChecked())
         s.setValue("legendas/so_meus_idiomas", self.only_mine.isChecked())
         s.setValue("avisos/fim", self.notify.currentData())

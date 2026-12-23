@@ -186,7 +186,7 @@ class AtualizarTest(unittest.TestCase):
         self.assertEqual(calls[0][:4], ["pkexec", "dnf", "install", "-y"])
         self.assertTrue(calls[0][4].endswith(".noarch.rpm"))
         self.assertIn("instalada", d.how.text())
-        self.assertEqual(d.go.text(), "Reabrir agora")
+        self.assertEqual(d.go.text(), "Reiniciar o aplicativo")
 
     def test_codigo_fonte_nao_baixa(self):
         parent = QWidget()
@@ -220,8 +220,9 @@ class AtualizarTest(unittest.TestCase):
             p.portal.done.emit("")
         opened.assert_not_called()
         self.assertFalse(p.running())
-        self.assertEqual(p.go.text(), "Reabrir agora")
-        self.assertIn("Reabrir", w.update_button.text())
+        self.assertEqual(p.go.text(), "Reiniciar o aplicativo")
+        self.assertEqual(w.update_button.text(), "Reiniciar o aplicativo")
+        self.assertIn("instalada", p.title.text())
         with mock.patch("apposoflix.update_ui.reopen") as again:
             with mock.patch.object(w, "_may_quit", lambda: False):
                 p.go.click()
@@ -297,7 +298,8 @@ class AtualizarTest(unittest.TestCase):
     def test_novidades_sem_o_que_nao_interessa(self):
         from apposoflix.update_ui import clean_notes
         text = "*Lema.*\n\n![Tela](https://x/y.png)\n\nResumo com *ênfase*.\n\n## Novo\n- item\n\n## Instalar\n    flatpak install\n\n## SHA-256\nabc"
-        self.assertEqual(clean_notes(text), "Resumo com *ênfase*.\n\n### Novo\n- item")
+        self.assertEqual(clean_notes(text), "### Novo\n- item")
+        self.assertEqual(clean_notes("*Lema.*\n\nSó um resumo."), "Só um resumo.")
 
     def test_aviso_nao_muda_de_lugar(self):
         """Clicar de novo alternava a faixa entre cima e baixo dos botões de marcar."""
@@ -315,6 +317,16 @@ class AtualizarTest(unittest.TestCase):
         self.assertGreaterEqual(dict(seen)[False], w.ws.top_marks.mapTo(w, w.ws.top_marks.rect().topLeft()).y())
         self.assertGreater(dict(seen)[True], dict(seen)[False])
         w.hide()
+
+    def test_recado_de_versao_nova_a_direita(self):
+        from PySide6.QtCore import Qt
+        A, w = self._window()
+        w.settings.setValue("janela/versao_vista", "0.0.1")
+        w._whats_new()
+        self.assertIn("Atualizado para", w.ws.hint.text())
+        self.assertTrue(w.ws.hint.alignment() & Qt.AlignRight)
+        w.ws.hint.setText("outro recado")                              # os demais continuam à esquerda
+        self.assertTrue(w.ws.hint.alignment() & Qt.AlignLeft)
 
     def test_novidades_na_ajuda(self):
         A, w = self._window()

@@ -18,7 +18,7 @@ from .logbook import hide_files, problem
 from .match import Pair, pair, scan
 from .literal import looks_bad
 from .naming import PREFERRED, guess_language, in_text, is_main, is_season_dir
-from .plan import TEXT_SUB_CODECS, Track, best_main, language_key, language_name, tracks_from
+from .plan import TEXT_SUB_CODECS, Track, best_main, clean_name, language_key, language_name, tracks_from
 from .probe import MediaInfo, ProbeError, probe
 
 AT_ONCE = 4
@@ -218,6 +218,9 @@ def name_problems(video: Path, series: bool, roots: list[Path]) -> list[str]:
     return out
 
 
+JUNK_NAMES = "nome de grupo ou de site nas faixas"
+
+
 def data_problems(info: MediaInfo) -> list[str]:
     """Pelo que está escrito no arquivo: um idioma que só o nome da faixa diz também precisa ser marcado."""
     out = []
@@ -225,6 +228,8 @@ def data_problems(info: MediaInfo) -> list[str]:
         out.append("áudio sem idioma")
     if _JUNK_TITLE.search(info.title):
         out.append("título interno de download")
+    if any(clean_name(s.title) != s.title for s in info.videos + info.audios + info.subtitles):
+        out.append(JUNK_NAMES)
     return out
 
 

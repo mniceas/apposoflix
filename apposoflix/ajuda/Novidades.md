@@ -1,14 +1,20 @@
-# Novidades da versão 0.6.8
+# Novidades da versão 0.6.9
 
 As versões anteriores, com os pacotes para baixar, estão nas [releases do GitHub](https://github.com/mniceas/apposoflix/releases). Para atualizar sem sair do app: o botão **Procurar atualização**, no canto direito da barra de cima (veja [[Instalação]]).
 
 ## Nesta versão
+- **Etiquetas na hora, sem copiar o vídeo**: quando só mudam idioma, nome, padrão ou forçada de um MKV que você ia substituir, o app altera o próprio arquivo, em menos de um segundo. Vídeo, áudio e legendas não são tocados, e o app confere o resultado; se algo não bate, desfaz. Veja [[Faixas e idiomas]].
+- **Nomes de faixa limpos**: "[Grupo]_CR_AAC" e "DTS 1509 Kbps" viram o nome do idioma. Nomes úteis, como "Comentários do diretor", ficam. A verificação da biblioteca também aponta esses vídeos.
+- **Pastas abrem até 5 vezes mais rápido**: os vídeos são lidos em paralelo. Listas com centenas de vídeos não prendem mais a janela.
+- Depois de atualizar, o botão diz **Reiniciar o aplicativo**, e o painel vai direto às novidades.
+
+## Aviso ao abrir (0.6.8)
 - **O aviso de versão nova aparece logo ao abrir**: antes levava 6 segundos.
 - O recado "Você já tem a versão mais nova" não muda mais de lugar a cada clique.
 - **Se não der para instalar por dentro**, o app copia um comando pronto para o terminal. O Discover saiu desse caminho, porque não atualiza um app instalado por pacote.
 
 ## Atualizar sem sair do app (0.6.7)
-- **O Flatpak se atualiza sozinho**: clique em *Atualizar agora* e, no fim, em **Reabrir agora**. Não passa mais pelo Discover.
+- **O Flatpak se atualiza sozinho**: clique em *Atualizar agora* e, no fim, em **Reiniciar o aplicativo**. Não passa mais pelo Discover.
 - **Um painel no lugar da janela**: as novidades descem do próprio botão, que fica pintado de verde. Clicar fora fecha, e o andamento aparece no botão enquanto você usa o app.
 - **Pular esta versão** tira o verde do botão até sair a próxima.
 - **O Discover também avisa** das versões novas do ApposoFlix.

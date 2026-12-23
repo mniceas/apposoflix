@@ -51,10 +51,14 @@ def downloads_folder() -> Path:
 
 
 def clean_notes(text: str) -> str:
-    """As novidades da release para o painel: sem a imagem e o lema do começo, nem as instruções de instalar e os SHA-256 do fim."""
+    """As novidades da release para o painel: sem a abertura (imagem, lema, avisos para quem vem de versões antigas), que só interessa
+    no GitHub, nem as instruções de instalar e os SHA-256 do fim."""
     text = re.split(r"(?m)^## (?:Instalar|SHA-256)\b", text)[0]
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
     text = re.sub(r"\A\s*\*[^*\n]+\*\s*\n", "", text)
+    first = re.search(r"(?m)^## ", text)
+    if first:
+        text = text[first.start():]
     return re.sub(r"(?m)^## ", "### ", text).strip()
 
 
@@ -82,7 +86,7 @@ class UpdatePanel(QWidget):
         lay.setContentsMargins(16, 12, 12, 14)
         lay.setSpacing(10)
         top = QHBoxLayout()
-        title = QLabel(f"Versão {release.version} disponível")
+        self.title = title = QLabel(f"Versão {release.version} disponível")
         font = title.font()
         font.setBold(True)
         font.setPointSizeF(font.pointSizeF() * 1.25)
@@ -96,7 +100,8 @@ class UpdatePanel(QWidget):
         top.addWidget(title, 1)
         top.addWidget(close)
         lay.addLayout(top)
-        lay.addWidget(QLabel(f"Você tem a {__version__}."))
+        self.have = QLabel(f"Você tem a {__version__}.")
+        lay.addWidget(self.have)
         self.notes = QTextBrowser()
         self.notes.setOpenExternalLinks(True)
         self.notes.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -175,7 +180,7 @@ class UpdatePanel(QWidget):
     def label(self) -> str:
         """O que o botão da barra mostra."""
         if self.installed:
-            return f"Reabrir na {self.release.version}"
+            return "Reiniciar o aplicativo"
         if self.running():
             return "Instalando…" if (self.kind == "rpm" or self.portal) and self.fraction >= 1 else f"Baixando… {self.fraction * 100:.0f}%"
         return f"Instalar a {self.release.version}" if self.path else f"Atualizar para a {self.release.version}"
@@ -232,8 +237,10 @@ class UpdatePanel(QWidget):
     def _ready(self):
         self.installed = True
         self.bar.hide()
-        self.how.setText(f"A {self.release.version} está instalada. Reabra o ApposoFlix para usá-la.")
-        self.go.setText("Reabrir agora")
+        self.how.setText(f"A {self.release.version} está instalada. Reinicie o aplicativo para usá-la.")
+        self.go.setText("Reiniciar o aplicativo")
+        self.title.setText(f"Versão {self.release.version} instalada")
+        self.have.setText(f"Esta janela ainda é a {__version__}.")
         self.go.setEnabled(True)
         self.pass_btn.hide()
 

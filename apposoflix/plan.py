@@ -5,7 +5,7 @@ arquivos externos. O usuário marca o que fica, idioma, nome, padrão e forçada
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import os
@@ -15,9 +15,11 @@ import tempfile
 import uuid
 
 from .naming import LANGUAGES, OTHER_NAMES, EpisodeKey, SubTags, full_portuguese, guess_language, PREFERRED, is_main, prefers_sdh, same_language, series_name, subtitle_variant, title_name
+from . import tracknames
 from .probe import IMAGE_SUB_CODECS, MP4_BAD_AUDIO, MediaInfo
 
 TEMP_TAG = ".apposoflix-tmp"
+CLEAN_NAMES = False       # tirar nomes de grupo e de site das faixas (config.apply põe o que a pessoa escolheu)
 
 # Qualidade da compressão AV1 por codificador. Medido num trecho de Blu-ray de anime (11 Mbps):
 #   CPU crf 28 → 13,6% do tamanho, VMAF 91,9; crf 34 → 9,8%, VMAF 91,7 (~0,6x o tempo real)
@@ -154,6 +156,10 @@ def refine_from_title(key: str, title: str) -> str:
     return key
 
 
+def clean_name(title: str) -> str:
+    return tracknames.clean(title) if CLEAN_NAMES else title
+
+
 def best_main(tracks: list[Track]) -> Track | None:
     """A melhor legenda no idioma principal para ser a padrão: completa e, entre duas, SDH só se for a preferência."""
     found = [t for t in tracks if t.kind == "subtitle" and t.keep and is_main(t.language) and not t.forced]
@@ -192,7 +198,7 @@ def tracks_from(info: MediaInfo, subtitle_files: list[tuple[Path, SubTags]] = ()
         sig = ("in", s.kind, lang, forced, sdh)
         same[sig] = same.get(sig, 0) + 1
         tracks.append(Track(s.kind, stream=s.index, codec=s.codec, channels=s.channels,
-                            language=lang, title=s.title, orig_title=s.title,
+                            language=lang, title=clean_name(s.title), orig_title=s.title,
                             default=s.default, forced=forced, sdh=sdh,
                             origin=sig + (same[sig],), slot=(s.kind, n[s.kind])))
         n[s.kind] += 1
@@ -234,6 +240,7 @@ class Options:
     replace_original: bool = False          # manda o original para a lixeira no fim
     trash_subtitles: bool = False           # manda as legendas embutidas para a lixeira no fim
     vaapi_device: str = "/dev/dri/renderD128"
+    tags_in_place: bool = False             # trocando o original e só mudam etiquetas: altera o próprio MKV, sem copiar
 
 
 @dataclass
@@ -250,6 +257,10 @@ class Plan:
     replace_original: bool = False
     trash_subtitles: bool = False
     tidy_root: Path | None = None     # ao trocar o original de lugar: apaga as pastas que ficarem vazias até esta
+    tags: dict[int, dict] | None = None     # só etiquetas mudam: faixa → o que mudar (mkvedit); None = copiar as faixas
+    new_title: str | None = None            # com tags: o título do arquivo (None = o mesmo)
+    undo_dir: Path | None = None            # onde guardar o cabeçalho antigo enquanto grava
+    tagged: bool = False                    # o runner alterou o próprio arquivo
     # Passos antes do ffmpeg principal (legendas com tempo ajustado), numa pasta temporária
     workdir: Path | None = None
     prepare: list[tuple] = field(default_factory=list)   # ("extract", vídeo, índice, destino) | ("shift", origem, destino, s)
@@ -306,6 +317,31 @@ def output_path(info: MediaInfo, opt: Options, key: EpisodeKey | None = None) ->
     return out
 
 
+def tag_changes(info: MediaInfo, tracks: list[Track], opt: Options, out: Path, original: Path) -> tuple[dict, str | None] | None:
+    """Se só mudam idioma, nome, marcações ou título de um MKV que vai ser trocado: (faixa → mudanças, título novo ou None)."""
+    if not (opt.tags_in_place and opt.replace_original and opt.video == "copy" and info.path == original
+            and out.suffix.lower() == original.suffix.lower() == ".mkv" and "matroska" in info.format_name):
+        return None
+    if any(not t.keep or t.external or t.donor or t.retimed for t in tracks):
+        return None
+    for kind, streams in (("audio", info.audios), ("subtitle", info.subtitles)):
+        if [t.stream for t in tracks if t.kind == kind] != [s.index for s in streams]:
+            return None                                 # faixa a menos ou fora de ordem: só refazendo o arquivo
+    changes: dict[int, dict] = {}
+    now = {s.index: s for s in info.streams}
+    for t in tracks:
+        want = {"title": t.final_title(), "language": language_code(t.language), "default": t.default, "forced": t.forced, "sdh": t.sdh}
+        diff = {k: v for k, v in want.items() if getattr(now[t.stream], k) != v}
+        if diff:
+            changes[t.stream] = diff
+    for n, v in enumerate(info.videos):
+        title = "" if opt.title_mode != "keep" and n == 0 else clean_name(v.title)
+        if title != v.title:
+            changes[v.index] = {"title": title}
+    title = {"name": out.stem, "clear": ""}.get(opt.title_mode)
+    return changes, None if title == info.title else title
+
+
 def estimate_size(plan: "Plan", opt: Options) -> int:
     """Tamanho aproximado do arquivo novo (para checar o espaço livre antes)."""
     size = plan.source.size or plan.source.path.stat().st_size
@@ -316,9 +352,23 @@ def estimate_size(plan: "Plan", opt: Options) -> int:
     return size
 
 
+def _copying(p: "Plan") -> "Plan":
+    return replace(p, tags=None)
+
+
+def _fits(p: "Plan") -> bool:
+    from . import mkvedit
+    try:
+        return p.tags is not None and bool(mkvedit.prepare(p.source, p.tags, p.new_title))
+    except mkvedit.Unfit:
+        return False
+
+
 def space_problems(plans: list["Plan"], opt: Options, margin: int = 2 * 1024**3) -> list[str]:
     """Agrupa as saídas por disco e diz onde não cabe (com 2 GB de folga)."""
     need: dict[int, list] = {}
+    if any(p.tags is not None for p in plans) and space_problems([_copying(p) for p in plans], opt, margin):
+        plans = [p for p in plans if not _fits(p)]      # os que só mudam de etiqueta não ocupam espaço
     for p in plans:
         folder = p.output.parent
         probe_dir = next((d for d in (folder, *folder.parents) if d.exists()), Path("/"))
@@ -518,10 +568,16 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
         args += ["-metadata", "title="]
     if opt.title_mode != "keep" and videos:
         args += ["-metadata:s:v:0", "title="]   # títulos de release no vídeo ("[Grupo] … Episode 003")
+    for n, v in enumerate(videos if opt.video == "copy" else videos[:1]):
+        if clean_name(v.title) != v.title and not (n == 0 and opt.title_mode != "keep"):
+            args += [f"-metadata:s:v:{n}", f"title={clean_name(v.title)}"]
     if mp4:
         args += ["-movflags", "+faststart"]
     args += ["-f", "matroska" if not mp4 else "mp4", str(temp)]
     plan.args = args
+    only = tag_changes(info, tracks, opt, out, original) if plan.ok else None
+    if only is not None:
+        plan.tags, plan.new_title = only
     return plan
 
 
@@ -653,7 +709,7 @@ def apply_to(source: list[Track], target: list[Track], sync: bool = True) -> tup
                 t.default = s.default
             if s.external:
                 t.title = s.title            # vazio = automático pelo idioma
-            elif s.title != s.orig_title:
+            elif s.title not in (s.orig_title, clean_name(s.orig_title)):
                 t.title = s.title            # só se o nome foi mudado no episódio modelo
             done += 1
     # Faixas que o modelo não tem (outra temporada com outro arranjo de legendas): seguem a escolha do modelo para o MESMO

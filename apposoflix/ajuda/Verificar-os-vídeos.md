@@ -54,6 +54,7 @@ A aba traz todos os vídeos com problema. O painel em cima da lista diz quantos 
 | Legenda de outro episódio (as falas não batem com o áudio em nenhum ponto) | Aparece depois de *Comparar com a transcrição*. *Buscar legendas* ou *Gerar pelo áudio*; se você conferiu e ela está certa, *Já conferi: está certa* |
 | Áudio de comentários (dois áudios no mesmo idioma com conteúdo diferente) | Se a legenda mostra qual é o do filme, o de comentários já vem desmarcado (marque de volta se quiser). Se não dá para ter certeza, *Ouvir 20 s* e escolha *Tirar este áudio* ou *Já ouvi: pode manter* |
 | Áudio sem idioma | O app descobre pelo nome da faixa (“BR”, “JP”…) ou ouvindo o áudio; se não der, o painel oferece *Descobrir pelo som* e *Dizer o idioma…* |
+| Nome de grupo ou de site nas faixas | Já vem limpo |
 | Arquivo que não abre | Baixe de novo; daqui não dá para consertar |
 
 Quando um vídeo fica pronto, ele é marcado sozinho. Clique nos episódios citados no painel para selecionar todos eles na lista.
@@ -62,7 +63,7 @@ Quando um vídeo fica pronto, ele é marcado sozinho. Clique nos episódios cita
 
 ## 4. Processe
 Nessa aba o botão fica verde: *Reprocessar vídeos marcados*. Antes de começar, o app mostra como a pasta vai ficar e pergunta dos originais:
-- **Substituir os originais**: cada um vai para a **lixeira** só depois que o novo ficar pronto.
+- **Substituir os originais**: cada um vai para a **lixeira** só depois que o novo ficar pronto. Nos MKV em que só mudam as etiquetas (idioma, nome, padrão), o próprio arquivo é alterado na hora, sem cópia na lixeira.
 - **Manter os originais**: os dois ficam no disco.
 
 - Não precisa esperar todos: os que ainda têm algo faltando ficam desmarcados.
