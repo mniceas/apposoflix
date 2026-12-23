@@ -299,6 +299,23 @@ class AtualizarTest(unittest.TestCase):
         text = "*Lema.*\n\n![Tela](https://x/y.png)\n\nResumo com *ênfase*.\n\n## Novo\n- item\n\n## Instalar\n    flatpak install\n\n## SHA-256\nabc"
         self.assertEqual(clean_notes(text), "Resumo com *ênfase*.\n\n### Novo\n- item")
 
+    def test_aviso_nao_muda_de_lugar(self):
+        """Clicar de novo alternava a faixa entre cima e baixo dos botões de marcar."""
+        A, w = self._window()
+        w.resize(1300, 900)
+        w.show()
+        seen = set()
+        for tracks in (False, False, False, True, False, True, True, False):
+            w.ws.say("recado", "positive", tracks=tracks)
+            self.app.processEvents()
+            self.app.processEvents()
+            m = w.ws.message
+            seen.add((tracks, m.mapTo(w, m.rect().topLeft()).y()))
+        self.assertEqual(len(seen), 2, seen)                          # um lugar para cada assunto
+        self.assertGreaterEqual(dict(seen)[False], w.ws.top_marks.mapTo(w, w.ws.top_marks.rect().topLeft()).y())
+        self.assertGreater(dict(seen)[True], dict(seen)[False])
+        w.hide()
+
     def test_novidades_na_ajuda(self):
         A, w = self._window()
         w.open_help("Novidades")

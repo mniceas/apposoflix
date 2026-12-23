@@ -4,6 +4,7 @@ As versões anteriores, com os pacotes para baixar, estão nas [releases do GitH
 
 ## Nesta versão
 - **O aviso de versão nova aparece logo ao abrir**: antes levava 6 segundos.
+- O recado "Você já tem a versão mais nova" não muda mais de lugar a cada clique.
 - **Se não der para instalar por dentro**, o app copia um comando pronto para o terminal. O Discover saiu desse caminho, porque não atualiza um app instalado por pacote.
 
 ## Atualizar sem sair do app (0.6.7)

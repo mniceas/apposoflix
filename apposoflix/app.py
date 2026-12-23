@@ -3977,11 +3977,12 @@ class Workspace(QWidget):
     def say(self, text: str, kind: str = "info", actions=(), tracks: bool = False):
         """Recado (info, positive, warning, error) no lugar de uma janela que só informa: em cima da lista de vídeos ou,
         se fala das faixas do vídeo escolhido (tracks), em cima da seção delas."""
-        self.message.hide()
-        if tracks:
-            self.low_lay.insertWidget(0, self.message)
-        else:
-            self.top_lay.insertWidget(self.top_lay.indexOf(self.top_marks), self.message)
+        home = self.low_lay if tracks else self.top_lay
+        if home.indexOf(self.message) != (0 if tracks else home.indexOf(self.top_marks) + 1):
+            self.message.hide()
+            for lay in (self.low_lay, self.top_lay):      # tirar antes de contar: senão a posição sai errada em uma
+                lay.removeWidget(self.message)
+            home.insertWidget(0 if tracks else home.indexOf(self.top_marks) + 1, self.message)
         self.message_of = self.current if tracks else None       # escolheu outro vídeo: o aviso não é dele, some
         self.message.say(text, kind, actions)
 
