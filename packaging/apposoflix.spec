@@ -1,5 +1,5 @@
 Name:           apposoflix
-Version:        0.6.4
+Version:        0.6.5
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
 # o app é GPL-3.0-only; o pykakasi que vai junto é GPL-3.0-or-later
@@ -71,6 +71,14 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 %{_datadir}/apposoflix/
 
 %changelog
+* Wed Dec 23 2026 Matheus Nicéas - 0.6.5-1
+- Áudio, legenda ou imagem de outro vídeo, com a sincronia acertada pelo som dos dois
+- Aparência: claro, escuro ou pelo horário, 13 esquemas de cores, cor de destaque e estilo dos controles
+- Verificar legendas na própria aba; aviso de legenda com tradução ruim
+- Avisos dentro da janela; menus da barra abrem ao passar o mouse
+- Episódios em partes (pt1, pt2); modelos opcionais que se instalam e removem pelo app
+- pykakasi incluído (temporada pelo nome em japonês escrito em letras latinas)
+
 * Mon Dec 21 2026 Matheus Nicéas - 0.6.4-1
 - Idioma do áudio descoberto pelo som (6 trechos, conferidos pelo texto); áudio marcado errado avisa
 - Transcrição no idioma ouvido; tradução de japonês, chinês, coreano e afins passando pelo inglês

@@ -12,6 +12,7 @@ organiza **tudo de uma vez**, de um filme só a uma coleção inteira. Gera MKV 
 
 - **Juntar legendas em lote**: cada uma vai para o seu filme ou episódio, mesmo com nomes diferentes.
 - **Escolher áudios e legendas**: manter, ordenar, marcar padrão e forçada, e aplicar a todos os vídeos.
+- **Trazer o áudio de outro vídeo**: a imagem em 4K de um arquivo com a dublagem de outro, já em sincronia.
 - **Sincronizar sozinho**: corrige atraso, taxa de quadros e legenda de outra versão do vídeo.
 - **Buscar legendas** no OpenSubtitles, com a mais parecida com o seu vídeo já recomendada.
 - **Traduzir para português ou gerar a legenda pelo áudio**, tudo no seu computador.
@@ -19,7 +20,7 @@ organiza **tudo de uma vez**, de um filme só a uma coleção inteira. Gera MKV 
   ou solta, e nomes fora do padrão. Já resolve o que dá e mostra o que falta.
 - **Organizar para Jellyfin, Plex, Emby ou Kodi**: pastas e nomes no padrão, na biblioteca certa, com pôster e dados do TMDB.
 - **Comprimir em AV1**, se quiser economizar espaço.
-- **Trabalhar em abas**, com vários trabalhos ao mesmo tempo.
+- **Trabalhar em abas**, com vários trabalhos ao mesmo tempo, no tema que você quiser, claro ou escuro.
 
 Os originais não são alterados: só vão para a lixeira se você pedir.
 
@@ -29,11 +30,11 @@ Baixe em [releases](https://github.com/mniceas/apposoflix/releases/latest).
 
 **Flatpak** (qualquer distribuição):
 
-    flatpak install --user ApposoFlix-0.6.4.flatpak
+    flatpak install --user ApposoFlix-0.6.5.flatpak
 
 **RPM** (Fedora; o segundo pacote é opcional, para gerar legenda pelo áudio):
 
-    sudo dnf install ./apposoflix-0.6.4-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
+    sudo dnf install ./apposoflix-0.6.5-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
 
 ## Aprender a usar
 

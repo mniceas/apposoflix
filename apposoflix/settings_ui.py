@@ -1302,6 +1302,7 @@ class SettingsDialog(QDialog):
             h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         h.setSectionResizeMode(3, QHeaderView.Stretch)
         t.setWordWrap(True)
+        t.horizontalHeader().sectionResized.connect(self._fit_extras)
         t.setItemDelegateForColumn(2, StateDelegate(t))
         t.currentCellChanged.connect(lambda *_: self._extra_hint())
         v.addWidget(t)
@@ -1339,9 +1340,14 @@ class SettingsDialog(QDialog):
             if e.key == picked or (not picked and r == 0):
                 t.selectRow(r)
         t.blockSignals(blocked)
+        self._fit_extras()
+        self._extra_hint()
+
+    def _fit_extras(self, *_):
+        """Altura das linhas pela largura de agora: calculada antes de a janela aparecer, cortava o texto."""
+        t = self.extra_table
         t.resizeRowsToContents()
         t.setFixedHeight(t.horizontalHeader().height() + sum(t.rowHeight(r) for r in range(t.rowCount())) + 4)
-        self._extra_hint()
 
     def _extra_hint(self):
         from . import extras

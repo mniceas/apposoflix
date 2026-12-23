@@ -14,6 +14,8 @@
 | **Tradução e transcrição** | Modelos e extras opcionais (instalar e remover) |
 | **Atalhos de teclado** | Todos podem ser trocados |
 
+![Esquemas de cores em Configurações, Aparência](aparencia.jpg)
+
 ## Chave do TMDB (pôster, nomes e pastas)
 1. Crie uma conta grátis em [themoviedb.org](https://www.themoviedb.org).
 2. Em [Configurações → API](https://www.themoviedb.org/settings/api), peça uma chave.
