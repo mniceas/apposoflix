@@ -9,7 +9,7 @@ from PySide6.QtCore import QSettings
 from . import config
 
 # a pasta das legendas pode ser uma escolhida pela pessoa, com outros arquivos: lá só valem os nomes que o app dá
-_OURS = re.compile(r" \[((OpenSubtitles|SubDL) \d+|transcrição|transcrição traduzida|tradução)\]\.[\w-]+\.(srt|ass|ssa|vtt)$")
+_OURS = re.compile(r" \[((OpenSubtitles|SubDL) \d+|transcrição|transcrição em inglês|transcrição traduzida|tradução)\]\.[\w-]+\.(srt|ass|ssa|vtt)$")
 KINDS = (("legendas", "Legendas baixadas, traduzidas e transcritas"),
          ("tmdb", "Pôsteres e informações do TMDB"),
          ("buscas", "Buscas de legendas"),

@@ -11,7 +11,7 @@
 | **Pastas** | Programa de mídia, bibliotecas, pasta inicial, espaço usado pelo app |
 | **Novas abas** | Com que opções de saída uma aba começa |
 | **Contas e chaves (API)** | OpenSubtitles, TMDB e SubDL |
-| **Tradução e transcrição** | Modelos |
+| **Tradução e transcrição** | Modelos e extras opcionais (instalar e remover) |
 | **Atalhos de teclado** | Todos podem ser trocados |
 
 ## Chave do TMDB (pôster, nomes e pastas)

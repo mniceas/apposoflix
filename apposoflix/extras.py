@@ -45,6 +45,10 @@ EXTRAS: dict[str, Extra] = {e.key: e for e in (
           "Gera legenda pelo áudio e descobre o idioma do áudio. Baixado na primeira transcrição.",
           (Package(_HF + "ggml-large-v3-turbo.bin",
                    "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69", 1_624_555_275),), "whisper", file="ggml-large-v3-turbo.bin"),
+    Extra("hindi", "Modelo de transcrição para hindi",
+          "Legenda em português pelo áudio de vídeos em hindi: bem mais fiel. Nos outros idiomas o modelo comum basta.",
+          (Package(_HF + "ggml-large-v3-q5_0.bin",
+                   "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1", 1_081_140_203),), "whisper", file="ggml-large-v3-q5_0.bin"),
 )}
 
 

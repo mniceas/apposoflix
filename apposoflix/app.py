@@ -547,6 +547,13 @@ class DownloadWorker(Worker):
 
 
 
+IN_ENGLISH = "[transcrição em inglês]"       # nome do arquivo quando o modelo ouve outra língua e escreve em inglês
+
+
+def is_transcript(track: Track) -> bool:
+    return track.external and ("[transcrição]" in track.path.name or IN_ENGLISH in track.path.name)
+
+
 class TranscribeWorker(Worker):
     heavy, need = "gpu", 2_500_000_000
     started_ep = Signal(object)
@@ -554,14 +561,14 @@ class TranscribeWorker(Worker):
     done = Signal(object, object, object, str)   # Episode, Track (áudio), Path|None, erro
     finished = Signal()
 
-    def __init__(self, jobs, folder: Path):
+    def __init__(self, jobs, folder: Path, then_translate: bool = False):
         super().__init__()
-        self.jobs, self.folder = jobs, folder
+        self.jobs, self.folder, self.then_translate = jobs, folder, then_translate
         self.stop = False
 
     @guarded
     def work(self):
-        from .transcribe import TranscribeError, spoken_language, transcribe, transcript_code
+        from .transcribe import TranscribeError, english_model, spoken_language, transcribe, transcript_code
         for ep, audio in self.jobs:
             if self.stop:
                 break
@@ -571,8 +578,12 @@ class TranscribeWorker(Worker):
             try:
                 lang = spoken_language(ep.info, audio, lambda e=ep: self.halted(e))      # áudio sem idioma: ouve antes
                 dest = self.folder / f"{ep.pair.video.stem} [transcrição].{transcript_code(lang or 'und')}.srt"
+                how = {}
+                if self.then_translate and (direct := english_model(lang)) is not None:      # hindi: já sai em inglês
+                    dest = self.folder / f"{ep.pair.video.stem} {IN_ENGLISH}.en.srt"
+                    how = {"model": direct, "english": True}
                 path = transcribe(ep.info, audio, dest, lambda f, e=ep: self.progress.emit(e, f), lambda e=ep: self.halted(e),
-                                  language=lang)
+                                  language=lang, **how)
                 self.done.emit(ep, audio, path, "")
             except TranscribeError as e:
                 if not self.halted(ep):
@@ -4946,8 +4957,7 @@ class Workspace(QWidget):
         if then_translate and not self._translation_ready():
             return
         if then_translate and audio is None:
-            ready = {id(ep): self.pick_translation_source([t for t in ep.tracks if not (
-                t.external and "[transcrição]" in t.path.name)]) for ep, _ in jobs}
+            ready = {id(ep): self.pick_translation_source([t for t in ep.tracks if not is_transcript(t)]) for ep, _ in jobs}
             have = [ep for ep, _ in jobs if ready[id(ep)] is not None and ready[id(ep)].language == "eng"]
             if have:
                 box = QMessageBox(QMessageBox.Question, APP, f"{len(have)} de {many_videos(len(jobs))} já {'tem' if len(have) == 1 else 'têm'} legenda em inglês. "
@@ -4967,20 +4977,29 @@ class Workspace(QWidget):
              f"(áudio usado: {', '.join(language_name(n) or n for n in names)}).\n\n"
              + ("Depois a legenda é traduzida para português (mais uns 3 minutos por episódio). "
                 if then_translate else "A legenda gerada entra como faixa nova, na língua falada. ")
-             + "Confira antes de processar: legenda automática erra nomes e gírias.")
+             + "Confira antes de processar: legenda automática erra nomes e gírias." + self._better_model(jobs, then_translate))
         if QMessageBox.question(self, APP, q) != QMessageBox.Yes:
             return
         folder = subtitles_dir(self.settings, "geradas")
 
         def start(jobs):
             self.transcribed, self.ai_finished = [], set()
-            worker = TranscribeWorker(jobs, folder)
-            worker.then_translate = then_translate
+            worker = TranscribeWorker(jobs, folder, then_translate)
             self._spawn(worker, self._transcribe_finished, done=self._transcribed,
                         started_ep=lambda ep: self._ai_step(ep, "transcrevendo"),
                         progress=lambda ep, f: self._ai_step(ep, "transcrevendo", f))
             self.hint.setText(f"Transcrevendo {len(jobs)} vídeo{plural_s(len(jobs))}… Pode continuar usando esta aba enquanto isso.")
         self._queue_ai(jobs, start, "na fila da transcrição…")
+
+    @staticmethod
+    def _better_model(jobs, then_translate: bool) -> str:
+        """Áudio num idioma em que o modelo extra ajuda, e ele não está instalado: só conta que existe."""
+        from .transcribe import HEARS_ENGLISH, english_model
+        langs = {a.heard if a.language == "und" else a.language for _, a in jobs} & HEARS_ENGLISH
+        if not then_translate or not langs or any(english_model(x) for x in langs):
+            return ""
+        return ("\n\nDica: para hindi existe um modelo opcional (1,1 GB) com resultado bem melhor. Instale em Configurações → "
+                "Tradução e transcrição → Extras opcionais.")
 
     def _transcribed(self, ep, audio, path, error):
         if ep not in self.episodes or (path is None and self.ai.worker.stop):
@@ -4993,7 +5012,10 @@ class Workspace(QWidget):
         self._add_track(ep, Path(path), origin=False, sync=False)
         if len(ep.tracks) > before:
             t = ep.tracks[-1]
-            t.language = audio.language if audio.language != "und" else t.language
+            if IN_ENGLISH in t.path.name:
+                t.language = "eng"
+            elif audio.language != "und":
+                t.language = audio.language
             t.default = t.default and is_main(t.language)
             t.title = f"{language_name(t.language) or 'Legenda'} (transcrição automática)"
             self.transcribed.append((ep, t))
@@ -5047,7 +5069,7 @@ class Workspace(QWidget):
         cands = [t for t in tracks if t.kind == "subtitle" and not t.forced and t.language not in ("pt-br", "por")
                  and ((t.external and t.path.suffix.lower() in (".srt", ".vtt", ".ass", ".ssa"))
                       or (not t.external and t.codec in TEXT_SUB_CODECS) or (is_pgs(t) and available(t.language)))]
-        cands.sort(key=lambda t: (t.language not in ("eng", "und"), t.external and "[transcrição]" in t.path.name,
+        cands.sort(key=lambda t: (t.language not in ("eng", "und"), is_transcript(t),
                                   t.image, not t.keep))
         return cands[0] if cands else None
 
@@ -5137,7 +5159,7 @@ class Workspace(QWidget):
             t.language = "pt-br"
             t.title = "Português (Brasil) (tradução automática)"
             self.translated.append(ep)
-            if source.external and "[transcrição]" in source.path.name:
+            if is_transcript(source):
                 source.keep = False     # a transcrição em inglês era só um passo: não vai para o vídeo
         self._set_status(ep, "legenda traduzida")
         self._mark(ep)

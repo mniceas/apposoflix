@@ -23,6 +23,10 @@ from .probe import MediaInfo
 MODEL_NAME = "ggml-large-v3-turbo.bin"
 MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + MODEL_NAME
 MODEL_SIZE = 1_624_555_275
+# O large-v3 (o turbo não faz isso) ouve hindi e já escreve em inglês. Medido em 2 trechos de 20 min × legenda pt oficial (chrF):
+# 31,1 → 47,9 e 28,0 → 43,8. Em japonês, chinês e coreano empata com o caminho comum: não compensa.
+ENGLISH_MODEL = "ggml-large-v3-q5_0.bin"
+HEARS_ENGLISH = {"hin"}
 
 from .spoken import TO_WHISPER as WHISPER_LANG      # chave da interface → código de idioma do Whisper
 
@@ -110,6 +114,16 @@ def download_model(progress=None, should_stop=lambda: False) -> Path:
         raise TranscribeError("o download do modelo veio incompleto")
     part.replace(dest)
     return dest
+
+
+def fix_ells(text: str) -> str:
+    """O large-v3 às vezes escreve "l" no lugar do "I" ("lf", "lt", "l'd"), vício de legendas lidas por OCR."""
+    return re.sub(r"(?<![\w'’])l(?=(?:[fnst]|['’](?:d|m|ll|ve))?(?![\w'’]))", "I", text)
+
+
+def english_model(lang: str) -> Path | None:
+    """O modelo extra que transcreve esse idioma direto em inglês (só se ajuda nele e está instalado)."""
+    return find_model(ENGLISH_MODEL) if lang in HEARS_ENGLISH else None
 
 
 def pick_audio(tracks: list[Track]) -> Track | None:
@@ -235,7 +249,8 @@ def spoken_language(info: MediaInfo, audio: Track, should_stop=lambda: False) ->
 
 
 def transcribe(info: MediaInfo, audio: Track, dest: Path, progress=None, should_stop=lambda: False,
-               whisper: Path | None = None, model: Path | None = None, language: str = "") -> Path:
+               whisper: Path | None = None, model: Path | None = None, language: str = "", english: bool = False) -> Path:
+    """english=True: o que se fala sai já em inglês (só o modelo de english_model() sabe fazer)."""
     whisper = whisper or find_whisper()
     model = model or find_model()
     if whisper is None:
@@ -253,7 +268,7 @@ def transcribe(info: MediaInfo, audio: Track, dest: Path, progress=None, should_
             raise TranscribeError(r.stderr.strip()[-300:] or "não deu para extrair o áudio")
         base = Path(d) / "saida"
         cmd = [str(whisper), "-m", str(model), "-f", str(wav), "-l", lang, "-osrt", "-of", str(base),
-               "-ml", "60", "-sow", "-mc", "0", "-pp", "-np"]
+               "-ml", "60", "-sow", "-mc", "0", "-pp", "-np"] + (["-tr"] if english else [])
         with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as proc:
             tail = []
             for line in proc.stderr:
@@ -270,6 +285,9 @@ def transcribe(info: MediaInfo, audio: Track, dest: Path, progress=None, should_
         if proc.returncode != 0 or not srt.exists():
             raise TranscribeError("o whisper.cpp falhou: " + "".join(tail)[-300:].strip())
         cues = clean(parse_srt(srt.read_text(encoding="utf-8", errors="replace")), info.duration)
+        if english:
+            for c in cues:
+                c.text = fix_ells(c.text)
         if not cues:
             raise TranscribeError("nenhuma fala reconhecida nesse áudio")
         dest.parent.mkdir(parents=True, exist_ok=True)

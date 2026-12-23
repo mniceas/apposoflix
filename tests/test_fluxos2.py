@@ -326,6 +326,30 @@ class Fluxos2Test(unittest.TestCase):
         self.assertTrue(any(lang.startswith("pt") and keep for lang, keep in kinds), f"{kinds} {ep.status} {self.b.dialogs}")
         self.assertTrue(any(not keep for lang, keep in kinds), "a transcrição fica, desmarcada")
 
+    def test_hindi_com_o_modelo_extra(self):
+        """Com o extra instalado, o áudio em hindi é transcrito já em inglês; sem ele, segue o caminho comum e a janela avisa."""
+        from apposoflix import transcribe
+        self.fake_ai()
+        common, calls = transcribe.transcribe, []
+
+        def spy(info, audio, dest, *a, **k):
+            calls.append((dest.name, k.get("english", False)))
+            return common(info, audio, dest, *a, **k)
+        for has in (False, True):
+            v = video(self.b.root / f"Filmes{has}" / "Nora.Vidal.2001.1080p.WEB-DL.mkv", audio=("hin",), subs=False)
+            ws = self.ws_with(v)
+            ep = ws.episodes[0]
+            self.b.answer(self.yes)
+            with mock.patch.object(transcribe, "find_model", lambda name="", has=has: self.b.root / "m" if has or not name else None), \
+                    mock.patch.object(transcribe, "transcribe", spy):
+                ws.transcribe([ep], then_translate=True)
+                self.b.idle(ws, 60)
+            self.assertEqual("modelo opcional" in self.b.dialogs[-1], not has, self.b.dialogs)
+            langs = {t.language: t.keep for t in ep.tracks if t.external}
+            self.assertEqual(langs, {"eng" if has else "hin": False, "pt-br": True}, f"{ep.status} {self.b.dialogs}")
+        self.assertEqual([c[1] for c in calls], [False, True])
+        self.assertIn("[transcrição em inglês].en.srt", calls[1][0])
+
     # ------------------------------------------------------------------ Verificar
 
     def test_verificar_pasta_corrigir_e_reprocessar(self):

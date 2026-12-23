@@ -35,6 +35,11 @@ class CleanTest(unittest.TestCase):
         self.assertEqual(len(out), 1)
         self.assertEqual(parse_srt(write_srt(out))[0].start, 3.0)
 
+    def test_l_no_lugar_do_i(self):
+        from apposoflix.transcribe import fix_ells
+        self.assertEqual(fix_ells("lf lt was me, l'd go. l know l'm late; I'll let all lots. ls it?"),
+                         "If It was me, I'd go. I know I'm late; I'll let all lots. Is it?")
+
     def test_escolhe_audio_original(self):
         pt = Track("audio", stream=1, language="pt-br", default=True)
         en = Track("audio", stream=2, language="eng")

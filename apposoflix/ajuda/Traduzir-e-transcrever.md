@@ -18,6 +18,8 @@ A transcrição entende dezenas de idiomas. Antes de transcrever, o app **ouve o
 
 Na tradução, japonês, chinês, coreano, hindi, árabe, russo e afins **passam pelo inglês** antes do português. Medido em animes com a legenda brasileira oficial, isso deixou a tradução bem mais fiel (japonês de 32,6 para 37,8 pontos; chinês de 28,8 para 35,1) e fala por fala, sem frases cortadas no lugar errado. Leva o dobro do tempo (cerca de 3 min por episódio). Espanhol, francês e italiano, próximos do português, vão direto.
 
+**Hindi:** há um modelo opcional (1,1 GB) que ouve hindi e já escreve em inglês. Medido em dois trechos de um filme com a legenda brasileira oficial, foi de 31 para 48 e de 28 para 44 pontos. Instale e remova em *Configurações → Tradução e transcrição → Extras opcionais*. Ele só é usado em *Gerar legenda em português pelo áudio*. Em japonês, chinês e coreano o resultado empatou com o do modelo comum, por isso nesses o app não o usa.
+
 ## Nomes da série
 Se outros episódios da mesma pasta já têm uma boa legenda em português, o app tira dela os **nomes de personagens, lugares e termos** ("Pavilhão Nebulin", "Seita do Vento Quieto") e passa ao tradutor, que passa a escrevê-los do mesmo jeito. Medido num desenho chinês: os nomes certos foram de 6 para 10 em 11 vezes. O resto da frase não muda. Só entram legendas de texto completas, não feitas pelo próprio app nem com cara de tradução automática; o episódio que está sendo traduzido nunca entra. Nada vem da internet.
 
