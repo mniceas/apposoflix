@@ -158,9 +158,10 @@ class AtualizarTest(unittest.TestCase):
             while d.getter is not None:
                 self.app.processEvents()
                 d.getter and d.getter.wait(50)
-        opened.assert_called_once()
+        opened.assert_not_called()                                    # o Discover não atualiza app instalado por pacote
         self.assertEqual((Path(self.tmp.name) / "ApposoFlix-99.1.0.flatpak").read_bytes(), PACKAGE)
-        self.assertIn("Instalar", d.how.text())
+        self.assertIn("flatpak install --user", d.how.text())
+        self.assertIn("flatpak uninstall --system", d.how.text())     # a cópia do sistema não pode sobrar
         _, w2 = self._window()                       # abrir de novo: verde desde o começo, antes de perguntar ao GitHub
         self.assertIn("99.1.0", w2.update_button.text())
         d.skip()
@@ -239,6 +240,7 @@ class AtualizarTest(unittest.TestCase):
             d._hand_over()
         opened.assert_not_called()
         self.assertIn("flatpak install --user", QApplication.clipboard().text())
+        self.assertNotIn("uninstall", QApplication.clipboard().text())
 
     def test_onde_o_flatpak_esta_instalado(self):
         from apposoflix.flatpak_update import per_user

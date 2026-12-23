@@ -9,6 +9,7 @@ import subprocess
 from PySide6.QtCore import SLOT, QObject, Signal, Slot
 from PySide6.QtDBus import QDBusConnection, QDBusMessage, QDBusPendingCallWatcher
 
+APP_ID = "io.github.mniceas.ApposoFlix"
 NAME, PATH = "org.freedesktop.portal.Flatpak", "/org/freedesktop/portal/Flatpak"
 MONITOR = NAME + ".UpdateMonitor"
 RUNNING, EMPTY, DONE, FAILED = range(4)              # status do sinal Progress

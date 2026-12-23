@@ -6717,7 +6717,7 @@ class Workspace(QWidget):
 
 # ------------------------------------------------------------------ janela
 
-UPDATES_DELAY = 6000           # ms depois de abrir: a pergunta ao GitHub por versão nova (a cada abertura)
+UPDATES_DELAY = 800           # ms depois de abrir: a pergunta ao GitHub por versão nova (a cada abertura)
 ACCOUNTS_DELAY = 4000          # ms depois de abrir: a janela aparece antes de qualquer pedido pela internet
 
 

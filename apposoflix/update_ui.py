@@ -265,19 +265,16 @@ class UpdatePanel(QWidget):
             self.open()                   # fechou o painel durante o download: o erro não pode passar em branco
 
     def _hand_over(self):
-        """Plano B do Flatpak. O Discover instala para o sistema todo: quem tem o app só no seu usuário ficaria com duas cópias, e
-        abriria sempre a antiga."""
-        if flatpak_update.per_user():
-            command = f'flatpak install --user -y "{self.path}"'
-            QGuiApplication.clipboard().setText(command)
-            self.how.setText("Desta vez não deu para instalar daqui. O pacote já foi baixado e conferido: cole este comando no "
-                             f"terminal (já está copiado) e depois feche e abra o ApposoFlix.\n{command}")
-            self.go.setText("Copiar o comando de novo")
-            return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.path)))
-        self.how.setText(f"Desta vez não deu para instalar daqui. Na janela do instalador, clique em Instalar; depois feche e abra o "
-                         f"ApposoFlix. Se ela não abrir, dê dois cliques em {self.path.name}, na pasta {self.path.parent.name}.")
-        self.go.setText("Abrir o instalador de novo")
+        """Plano B do Flatpak: um comando para colar. O Discover não serve: ele não atualiza um app já instalado por pacote, e, se a
+        cópia é só do usuário, instala outra para o sistema todo e a antiga continua abrindo. A cópia do sistema vira do usuário:
+        essa se atualiza daqui, sem senha."""
+        command = f'flatpak install --user -y "{self.path}"'
+        if not flatpak_update.per_user():
+            command += f" && flatpak uninstall --system -y {flatpak_update.APP_ID}"
+        QGuiApplication.clipboard().setText(command)
+        self.how.setText("Desta vez não deu para instalar daqui. O pacote já foi baixado e conferido: abra o terminal, cole o comando "
+                         f"(já está copiado) e depois feche e abra o ApposoFlix. As configurações ficam.\n{command}")
+        self.go.setText("Copiar o comando de novo")
 
     def shutdown(self):
         """O app vai fechar: para o download (o pedaço baixado não fica)."""
