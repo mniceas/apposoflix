@@ -119,7 +119,7 @@ class AparenciaJanelaTest(unittest.TestCase):
         for size in ((1440, 900), (1150, 700), (1440, 900)):
             w.resize(*size)
             self.b.idle(w.ws)
-            combo = w.ws.tracks.cellWidget(0, 3)
+            combo = w.ws.tracks.cellWidget(1, 4)
             self.assertEqual(combo.minimumContentsLength(), w.ws._lang_chars(), size)
 
 

@@ -1,3 +1,4 @@
+import time
 import os
 import subprocess
 import tempfile
@@ -91,14 +92,16 @@ class SincroniaMostraTest(unittest.TestCase):
         self.assertIn("transcrevendo as falas", self.ws.hint.text())
         self.assertFalse(self.ws.total.isHidden())
         self.assertEqual(self.ws.total.value(), 40)
-        self.assertRegex(self.ws.total.text(), r"Sincronia: 40% · há \d+ s")
+        self.assertRegex(self.ws.total.text(), r"^40%$")
+        self.assertRegex(self.ws.doing.full, r"^Transcrevendo para conferir a sincronia · .+")
+        self.assertFalse(self.ws.doing.isHidden())
         before = self.ep.status
         self.wait(lambda: self.ep.status != before, 4)                       # o relógio anda sozinho
         self.go.set()
         self.wait(lambda: not self.ws.busy())
         self.assertIn("+6,00 s", self.ep.status)
         self.assertEqual(self.ep.tracks[-1].offset, 6.0)
-        self.assertTrue(self.ws.total.isHidden())
+        self.assertTrue(self.ws.total.isHidden() and self.ws.doing.isHidden())
         self.assertFalse(self.ws.steps)
 
     def test_parar_nao_pergunta_nem_aplica(self):
@@ -110,6 +113,69 @@ class SincroniaMostraTest(unittest.TestCase):
         ask.assert_not_called()
         self.assertEqual((self.ep.tracks[-1].offset, self.ep.status), (0.0, "pronto"))
         self.assertIn("Sincronia parada", self.ws.hint.text())
+
+    def test_descricao_de_uma_tarefa_com_varios_videos(self):
+        from apposoflix import app as A
+        ws = self.ws
+        ws.auto.active, ws.main.active = False, True
+        ws.main.worker, ws.main.seen, ws.main.step = A.ProbeWorker([self.ep, self.ep, A.Episode(self.ep.pair)]), 0, A.Step("")
+        text, fraction = ws.activity()
+        self.assertRegex(text, r"^Lendo o arquivo · .+ · 1 de 3$")
+        self.assertIsNone(fraction, "nada pronto ainda: a barra só se mexe")
+        ws.main.seen = 2
+        text, fraction = ws.activity()
+        self.assertIn("3 de 3", text)
+        self.assertAlmostEqual(fraction, 2 / 3)
+        ws.main.worker.stop = True
+        self.assertEqual(ws.activity(), ("Parando…", None))
+        ws.main.active = False
+        self.assertIsNone(ws.activity())
+
+
+class IconeTest(unittest.TestCase):
+    def setUp(self):
+        from PySide6.QtWidgets import QApplication
+        self.app = QApplication.instance() or QApplication([])
+        from apposoflix.app import TaskbarProgress
+        self.bar, self.sent = TaskbarProgress(), []
+        self.bar._send = lambda v: (self.sent.append(v), setattr(self.bar, "last", v))
+
+    def at(self, seconds):
+        self.bar.since = time.monotonic() - self.bar.WAIT - seconds
+        self.bar._wave()
+        return self.sent[-1] if self.sent else None
+
+    def test_onda_vai_e_volta_e_some_no_fim(self):
+        self.bar.update(None, True)
+        self.assertIsNone(self.at(-0.3), "tarefa de um instante não mexe no ícone")
+        with mock.patch("apposoflix.app.QApplication.style") as style:
+            style().styleHint.return_value = 100
+            self.assertAlmostEqual(self.at(0.6), 0.5, delta=0.05)
+            self.assertAlmostEqual(self.at(1.2), 1, delta=0.05)
+            self.assertAlmostEqual(self.at(2.4), 0, delta=0.05)
+            style().styleHint.return_value = 0
+            self.assertEqual(self.at(0.6), 1.0, "animações desligadas no sistema: aceso, parado")
+        self.bar.update(None, False)
+        self.assertIsNone(self.sent[-1])
+        self.assertFalse(self.bar.timer.isActive())
+
+    def test_processando_mostra_a_porcentagem(self):
+        self.bar.update(None, True)
+        self.bar.update(0.4, True)
+        self.assertEqual(self.sent[-1], 0.4)
+        self.assertFalse(self.bar.timer.isActive())
+
+    def test_nunca_mais_estreito_que_os_cantos_do_tema(self):
+        """Abaixo de 40% da largura, num painel pequeno, o Plasma desenha o verde para fora do quadrado do ícone."""
+        from apposoflix.app import TaskbarProgress
+        bar = TaskbarProgress()
+        bar.bus, bar.Message = mock.Mock(), mock.Mock()
+        got = []
+        for v in (0.0, 0.1, 0.5, 1.0, None):
+            bar._send(v)
+            got.append(bar.Message.createSignal.return_value.setArguments.call_args[0][0][1])
+        self.assertEqual([g["progress"] for g in got[:4]], [0.4, 0.46, 0.7, 1.0])
+        self.assertEqual([g["progress-visible"] for g in got], [True] * 4 + [False])
 
 
 if __name__ == "__main__":

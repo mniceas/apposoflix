@@ -26,7 +26,7 @@ Ela só é aplicada quando há certeza. Na dúvida, o app não mexe e avisa na c
 |---|---|
 | “sincronia incerta” | A legenda pode ser de outro episódio ou versão. Teste ou busque outra |
 | Desenho ou vídeo com música o tempo todo | Peça a sincronia pelo botão *Auto*: ela pode usar a transcrição das falas |
-| Uma fala fora do lugar perto de um corte | É uma limitação; confira com *Testar vídeo + legenda* |
+| Uma fala fora do lugar perto de um corte | É uma limitação; confira com *Testar um trecho* |
 | Só falta um ajuste pequeno | Digite os segundos na coluna *Sincronia* |
 
 Para desligar a conferência automática: *Configurações → Idiomas e legendas*.

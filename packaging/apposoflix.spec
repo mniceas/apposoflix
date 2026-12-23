@@ -1,5 +1,5 @@
 Name:           apposoflix
-Version:        0.6.5
+Version:        0.6.6
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
 # o app é GPL-3.0-only; o pykakasi que vai junto é GPL-3.0-or-later
@@ -71,6 +71,12 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 %{_datadir}/apposoflix/
 
 %changelog
+* Wed Dec 23 2026 Matheus Nicéas - 0.6.6-1
+- Juntar dois vídeos: o outro entra inteiro nas faixas e a imagem se escolhe na lista
+- Pasta de dublagens arrastada até as faixas; numeração corrida
+- Barra de status e ícone mostram a tarefa em andamento
+- Testar um trecho; português do Brasil ou de Portugal; ajustes para telas pequenas
+
 * Wed Dec 23 2026 Matheus Nicéas - 0.6.5-1
 - Áudio, legenda ou imagem de outro vídeo, com a sincronia acertada pelo som dos dois
 - Aparência: claro, escuro ou pelo horário, 13 esquemas de cores, cor de destaque e estilo dos controles

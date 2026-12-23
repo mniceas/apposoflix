@@ -47,7 +47,7 @@ class QueimadaTest(unittest.TestCase):
     def test_acha_e_le_as_falas(self):
         found = burned.detect(probe(self.burned))
         self.assertIsNotNone(found)
-        self.assertEqual(found.language, "por")
+        self.assertEqual(found.language, "pt-br")
         self.assertGreaterEqual(len(found.lines), burned.NEED)
 
     def test_sem_legenda_e_logotipo_nao_contam(self):

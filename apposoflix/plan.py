@@ -14,7 +14,7 @@ import shutil
 import tempfile
 import uuid
 
-from .naming import LANGUAGES, OTHER_NAMES, EpisodeKey, SubTags, guess_language, PREFERRED, is_main, prefers_sdh, same_language, series_name, subtitle_variant, title_name
+from .naming import LANGUAGES, OTHER_NAMES, EpisodeKey, SubTags, full_portuguese, guess_language, PREFERRED, is_main, prefers_sdh, same_language, series_name, subtitle_variant, title_name
 from .probe import IMAGE_SUB_CODECS, MP4_BAD_AUDIO, MediaInfo
 
 TEMP_TAG = ".apposoflix-tmp"
@@ -77,6 +77,8 @@ class Track:
     origin: tuple = ()
     slot: tuple = ()               # faixas do vídeo: (tipo, posição) — reserva se o idioma não bater
     donor: MediaInfo | None = field(default=None, compare=False, repr=False)   # veio de outro vídeo (áudio: path é ele; legenda: já extraída)
+    inner: int | None = field(default=None, compare=False)     # legenda extraída de outro vídeo: a posição dela lá dentro
+    unsure: bool = field(default=False, compare=False)         # a comparação do som não deu certeza
     was_default: bool = field(default=False, compare=False)    # era a padrão antes de desmarcar todas
 
     @property
@@ -97,7 +99,7 @@ class Track:
         """Nome para a faixa sem nome: o idioma em português (+ forçada/SDH). "" = sem idioma conhecido (e não é arquivo)."""
         t = title_name(self.language)
         if not t:
-            return "Legenda" if self.external else ""
+            return ("Áudio" if self.kind == "audio" else "Legenda") if self.external else ""
         if self.kind == "subtitle" and self.forced:
             t += " (forçada)"
         if self.kind == "subtitle" and self.sdh:
@@ -125,7 +127,7 @@ def external_track(path: Path, tags: SubTags, origin: bool = True) -> Track:
         except OSError:
             pass
     if language == "por":   # sem a variante: o texto diz se é do Brasil ou de Portugal
-        language = subtitle_variant(path) or language
+        language = subtitle_variant(path) or full_portuguese(language)
     return Track("subtitle", path=path, codec=path.suffix.lower().lstrip("."), language=language,
                  forced=tags.forced, sdh=tags.sdh,
                  origin=("file", tags.language, tags.forced, tags.sdh, path.suffix.lower()) if origin else ())
@@ -175,12 +177,18 @@ def tracks_from(info: MediaInfo, subtitle_files: list[tuple[Path, SubTags]] = ()
     tracks: list[Track] = []
     n = {"audio": 0, "subtitle": 0}
     same: dict[tuple, int] = {}
+    found = []
     for s in info.audios + info.subtitles:
         lang = refine_from_title(language_key(s.language), s.title)
         if lang == "por" and s.index in info.variants:
             lang = info.variants[s.index]           # "por" sem variante: o texto disse se é do Brasil ou de Portugal
         forced = s.forced or (s.kind == "subtitle" and bool(_TITLE_FORCED.search(s.title or "")))
         sdh = s.sdh or (s.kind == "subtitle" and bool(_TITLE_SDH.search(s.title or "")))
+        found.append((s, lang, forced, sdh))
+    brazilian = {(s.kind, forced, sdh) for s, lang, forced, sdh in found if lang == "pt-br"}
+    for s, lang, forced, sdh in found:
+        if (s.kind, forced, sdh) not in brazilian:      # ao lado de uma do Brasil, a outra pode ser a de Portugal: fica "por"
+            lang = full_portuguese(lang)
         sig = ("in", s.kind, lang, forced, sdh)
         same[sig] = same.get(sig, 0) + 1
         tracks.append(Track(s.kind, stream=s.index, codec=s.codec, channels=s.channels,
@@ -237,6 +245,7 @@ class Plan:
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)   # impede de rodar
     used_subtitles: list[Path] = field(default_factory=list)  # arquivos de legenda que entraram no vídeo
+    original: Path | None = None      # o vídeo que foi aberto, se a imagem vem de outro (source): é ele que é trocado
     extra_size: int = 0               # bytes dos áudios que vêm de outros vídeos
     replace_original: bool = False
     trash_subtitles: bool = False
@@ -346,15 +355,20 @@ def audio_shift(t: Track, duration: float) -> str:
 
 
 def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffmpeg",
-          key: EpisodeKey | None = None, output: Path | None = None) -> Plan:
-    """output: caminho final escolhido pela interface (nome do Jellyfin, biblioteca, editado à mão)."""
+          key: EpisodeKey | None = None, output: Path | None = None, original: Path | None = None) -> Plan:
+    """output: caminho final escolhido pela interface (nome do Jellyfin, biblioteca, editado à mão).
+    original: o vídeo que foi aberto, quando a imagem (info) vem de outro."""
     mp4 = opt.container == "mp4"
     out = output or output_path(info, opt, key)
-    if out == info.path and not opt.replace_original:
+    original = original or info.path
+    if out == original and not opt.replace_original:
         out = out.with_name(f"{out.stem} [ApposoFlix]{out.suffix}")
     temp = out.with_name(out.stem + TEMP_TAG + out.suffix)
-    plan = Plan(info, out, temp, [], replace_original=opt.replace_original, trash_subtitles=opt.trash_subtitles)
+    plan = Plan(info, out, temp, [], replace_original=opt.replace_original, trash_subtitles=opt.trash_subtitles,
+                original=original)
     w, err = plan.warnings, plan.errors
+    if out == info.path != original:
+        err.append(f"o arquivo novo ficaria no lugar de {out.name}, de onde vem a imagem: mude o nome ou a pasta")
 
     args = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-nostats"]
     if opt.video == "av1" and opt.av1_encoder == "av1_vaapi":
@@ -384,7 +398,7 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
                 if not t.path.exists():
                     err.append(f"o vídeo de onde vem o áudio não existe mais: {t.path.name}")
                     continue
-                if t.path == out:
+                if t.path == out != original:
                     err.append(f"o arquivo novo ficaria no lugar de {t.path.name}, de onde vem um dos áudios: mude o nome ou a pasta")
                 args += ["-i", str(t.path)]
                 src = f"{next_input}:{t.stream}"

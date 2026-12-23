@@ -276,7 +276,7 @@ class ConferirTest(unittest.TestCase):
         self.settled(ws)
         self.assertEqual(len(ws.episodes), 4)                            # o que não abre fica de fora
         self.assertEqual([ep.checked for ep in ws.episodes], [True, True, False, False])
-        sub = next(t for t in ws.episodes[1].tracks if t.language == "por" and t.kind == "subtitle")
+        sub = next(t for t in ws.episodes[1].tracks if t.language == "pt-br" and t.kind == "subtitle")
         self.assertAlmostEqual(sub.offset, -4.0, delta=0.15)
         self.assertIn("Pronto: sincronia acertada, nome e pasta no padrão", self.status(ws, "E02"))
         self.assertEqual(self.status(ws, "E03"), "⚠ falta legenda em português")
@@ -392,7 +392,7 @@ class ConferirTest(unittest.TestCase):
             ws.apply_to_all()
         self.assertEqual(sorted(asked[0]), ["Aos 4 vídeos", "Cancelar", "Só ao que tem as mesmas faixas"])
         self.assertEqual([ep.checked for ep in ws.episodes], [True, True, False, False, True])
-        shifts = [next((t.offset for t in ep.tracks if t.kind == "subtitle" and t.language == "por"), None) for ep in ws.episodes]
+        shifts = [next((t.offset for t in ep.tracks if t.kind == "subtitle" and t.language == "pt-br"), None) for ep in ws.episodes]
         self.assertEqual(shifts[0], 0)                                    # estava certo: não leva o ajuste do 02
         self.assertAlmostEqual(shifts[4], -4.0, delta=0.15)
         with mock.patch.object(QMessageBox, "exec", answer), \

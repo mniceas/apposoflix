@@ -40,7 +40,7 @@ Estes são os de fábrica. Para trocar, use *Configurações → Atalhos de tecl
 | Marcar ou desmarcar todas as legendas | `Ctrl+Shift+L` |
 | Marcar ou desmarcar todos os áudios | `Ctrl+Shift+A` |
 | Manter só alguns idiomas | `Ctrl+K` |
-| Trazer áudio ou legenda de outro vídeo | `Ctrl+Shift+E` |
+| Adicionar outro vídeo ou áudio | `Ctrl+Shift+E` |
 | Subir a faixa | `Alt+↑` |
 | Descer a faixa | `Alt+↓` |
 | Aplicar a todos os vídeos | `Ctrl+Shift+D` |
@@ -50,5 +50,5 @@ Estes são os de fábrica. Para trocar, use *Configurações → Atalhos de tecl
 |---|---|
 | Processar vídeos marcados | `Ctrl+Enter` |
 | Parar o que está em andamento | `Ctrl+Shift+X` |
-| Testar vídeo + legenda | `Ctrl+P` |
+| Testar um trecho | `Ctrl+P` |
 | Abrir pasta do arquivo gerado | `Ctrl+G` |

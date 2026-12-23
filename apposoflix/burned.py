@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .naming import full_portuguese
 from .probe import MediaInfo
 
 WIDTH = 960               # os quadros são lidos nesta largura (letra de legenda fica com ~25 px de altura)
@@ -147,4 +148,4 @@ def detect(info: MediaInfo, should_stop=lambda: False) -> Burned | None:
     language = language_of(seen)
     if not language and len(seen) < ENOUGH:
         return None                         # poucas linhas sem idioma: pode ser placa, nome, crédito
-    return Burned(language, seen)
+    return Burned(full_portuguese(language, " ".join(seen)), seen)

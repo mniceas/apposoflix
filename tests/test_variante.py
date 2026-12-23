@@ -3,11 +3,13 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
-from apposoflix.naming import SubTags, portuguese_variant
+from apposoflix import naming
+from apposoflix.naming import SubTags, flag, portuguese_variant
 from apposoflix.plan import external_track, find_variants, tracks_from
-from apposoflix.probe import probe
+from apposoflix.probe import MediaInfo, Stream, probe
 
 BR = ["Você está fazendo o quê aqui?", "Eu tô esperando o rei.", "Pra onde você vai?", "Estamos chegando no portão.",
       "Ele está dormindo agora.", "Vocês estão mentindo pra mim.", "Quando eu cheguei, ele estava olhando o mar.",
@@ -27,6 +29,19 @@ class VarianteTest(unittest.TestCase):
         self.assertEqual(portuguese_variant(" ".join(PT * 2)), "pt-pt")
         self.assertIsNone(portuguese_variant("Sim. Não. Quando? Vossa Majestade."), "pouco texto")
         self.assertIsNone(portuguese_variant(" ".join((BR + PT) * 2)), "sem vantagem clara")
+
+    def test_sem_provas_o_nome_vai_completo(self):
+        """Relato do usuário: bandeira do Brasil com "Português" só."""
+        def tracks(*langs):
+            streams = [Stream(i, kind, "x", code, title) for i, (kind, code, title) in enumerate(langs)]
+            return [(t.language, t.final_title()) for t in tracks_from(MediaInfo(Path("a.mkv"), 10, 10, streams=streams))]
+        br = ("pt-br", "Português Brasileiro")
+        self.assertEqual(tracks(("audio", "por", ""), ("subtitle", "por", "")), [br, br])
+        # ao lado de uma que diz ser do Brasil, a outra pode ser a de Portugal: fica sem variante e sem bandeira
+        self.assertEqual([k for k, _ in tracks(("subtitle", "por", ""), ("subtitle", "por", "Brazilian"))], ["por", "pt-br"])
+        self.assertEqual(flag("por"), "por")
+        with mock.patch.object(naming, "PREFERRED", ["pt-pt"]):
+            self.assertEqual(tracks(("audio", "por", "")), [("pt-pt", "Português de Portugal")])
 
     def test_arquivo_e_faixas_do_video(self):
         d = Path(tempfile.mkdtemp())

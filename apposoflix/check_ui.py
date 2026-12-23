@@ -48,6 +48,7 @@ class CheckWindow(QDialog):
     fix = Signal(str, list)                   # obra, [[Found] de cada vídeo]
     opened = Signal()                         # já foram todas
     settings_wanted = Signal(str)
+    working = Signal()                        # começou ou terminou de verificar
 
     def __init__(self, parent, settings: QSettings):
         super().__init__(parent)
@@ -198,6 +199,7 @@ class CheckWindow(QDialog):
         self.scan.result.connect(self._finished)
         self._refresh()
         self.scan.start()
+        self.working.emit()
 
     def stop(self):
         if self.scan is not None:
@@ -266,6 +268,7 @@ class CheckWindow(QDialog):
         stopped, self.scan = self.scan.stop and not self.skip, None
         self.clock.stop()
         self.step, self.changed = None, False
+        self.working.emit()
         if isinstance(out, Exception):
             self._idle(f"Não deu para terminar: {out}")
             return

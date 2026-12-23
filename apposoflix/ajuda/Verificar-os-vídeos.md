@@ -9,7 +9,7 @@ O *Status* de cada vídeo diz se a legenda no seu idioma existe, se é completa 
 
 - Com vários vídeos selecionados, verifica só eles. No botão direito também tem *Verificar legendas*.
 - Onde só há uma legenda, a sincronia é conferida pelo áudio: alguns segundos por vídeo. *Parar* mantém o que já foi visto.
-- *Completa e no tempo* não fala da tradução. Se ela parecer automática e malfeita (“Vamos apenas…”, “eu não acho precisamos…”), o Status avisa *tradução ruim?*, com exemplos ao passar o mouse. Nem toda tradução ruim é percebida: na dúvida, use *Testar vídeo + legenda*.
+- *Completa e no tempo* não fala da tradução. Se ela parecer automática e malfeita (“Vamos apenas…”, “eu não acho precisamos…”), o Status avisa *tradução ruim?*, com exemplos ao passar o mouse. Nem toda tradução ruim é percebida: na dúvida, use *Testar um trecho*.
 - O *×* do painel fecha o resultado.
 
 O botão *Verificar* da barra de cima, abaixo, é para a biblioteca: confere também nomes e pastas e troca os arquivos no lugar.
@@ -50,7 +50,7 @@ A aba traz todos os vídeos com problema. O painel em cima da lista diz quantos 
 | Tradução que parece automática e malfeita (só em português) | *Buscar legendas* ou, se você acha que serve, *Está boa: manter* |
 | Sem legenda | *Buscar legendas* ou *Gerar pelo áudio* |
 | Legenda só em outro idioma | *Traduzir* ou *Buscar legendas* |
-| Sincronia que não deu para confirmar | *Comparar com a transcrição* (cerca de 1 minuto por vídeo). Se nem assim der certeza, veja um trecho em *Testar vídeo + legenda* e clique em *Já conferi: está certa* |
+| Sincronia que não deu para confirmar | *Comparar com a transcrição* (cerca de 1 minuto por vídeo). Se nem assim der certeza, veja um trecho em *Testar um trecho* e clique em *Já conferi: está certa* |
 | Legenda de outro episódio (as falas não batem com o áudio em nenhum ponto) | Aparece depois de *Comparar com a transcrição*. *Buscar legendas* ou *Gerar pelo áudio*; se você conferiu e ela está certa, *Já conferi: está certa* |
 | Áudio de comentários (dois áudios no mesmo idioma com conteúdo diferente) | Se a legenda mostra qual é o do filme, o de comentários já vem desmarcado (marque de volta se quiser). Se não dá para ter certeza, *Ouvir 20 s* e escolha *Tirar este áudio* ou *Já ouvi: pode manter* |
 | Áudio sem idioma | O app descobre pelo nome da faixa (“BR”, “JP”…) ou ouvindo o áudio; se não der, o painel oferece *Descobrir pelo som* e *Dizer o idioma…* |

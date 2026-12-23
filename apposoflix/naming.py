@@ -362,6 +362,13 @@ def portuguese_variant(text: str) -> str | None:
     return None
 
 
+def full_portuguese(key: str, text: str = "") -> str:
+    """"por" sem variante → "pt-br" ou "pt-pt": o texto decide; sem prova, a que a pessoa prefere (de fábrica, a do Brasil)."""
+    if key != "por":
+        return key
+    return portuguese_variant(text) or next((k for k in PREFERRED if k in ("pt-br", "pt-pt")), "pt-br")
+
+
 def subtitle_variant(path: str | Path) -> str | None:
     try:
         return portuguese_variant(_TAGS.sub(" ", read_text(path)))
@@ -370,10 +377,9 @@ def subtitle_variant(path: str | Path) -> str | None:
 
 
 # Bandeiras para o resumo compacto da lista de vídeos (o nome completo fica na dica e no editor).
-# "por" sem variante: 🇧🇷 (o público do app; a variante de Portugal aparece como pt-pt quando o nome
-# da faixa ou do arquivo diz).
+# "por" sem variante não tem bandeira: só sobra quando o vídeo já tem outra igual do Brasil (plan.tracks_from).
 FLAGS = {
-    "pt-br": "🇧🇷", "por": "🇧🇷", "pt-pt": "🇵🇹", "eng": "🇺🇸", "spa": "🇪🇸", "es-419": "🇲🇽", "jpn": "🇯🇵",
+    "pt-br": "🇧🇷", "pt-pt": "🇵🇹", "eng": "🇺🇸", "spa": "🇪🇸", "es-419": "🇲🇽", "jpn": "🇯🇵",
     "fre": "🇫🇷", "ger": "🇩🇪", "ita": "🇮🇹", "kor": "🇰🇷", "chi": "🇨🇳", "rus": "🇷🇺", "ara": "🇸🇦",
     "cze": "🇨🇿", "dan": "🇩🇰", "gre": "🇬🇷", "fin": "🇫🇮", "heb": "🇮🇱", "hrv": "🇭🇷", "hun": "🇭🇺",
     "ind": "🇮🇩", "may": "🇲🇾", "dut": "🇳🇱", "nor": "🇳🇴", "pol": "🇵🇱", "rum": "🇷🇴", "slo": "🇸🇰",

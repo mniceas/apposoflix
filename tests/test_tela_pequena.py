@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -44,9 +45,48 @@ class Base(unittest.TestCase):
 
 
 class TodosOsTamanhosTest(Base):
+    def test_cabe_com_aviso_das_faixas_e_tarefa_em_andamento(self):
+        """O pior caso: painel da verificação, aviso do vídeo 2, tradução e sincronia ao mesmo tempo."""
+        def busy(ws):
+            ws.say("“Kazemori.S01E01.1080p.WEB-DL.DUAL.mkv” entrou nas faixas como vídeo 2. A imagem continua a do vídeo 1: para trocar, "
+                   "marque o vídeo 2 na lista de faixas.", "info", [("Usar a imagem do vídeo 2", lambda: None)], tracks=True)
+            ws.counts.setText("12 vídeos (12 selecionados) · 12 legendas marcadas · 12 legendas de arquivo")
+            ws.doing.setText("Transcrevendo as falas para conferir a sincronia · Kazemori da Montanha S01E01 · 1 de 12 faixas · faltam cerca de 2 min")
+            ws.ai_label.setText("Traduzindo S01E05 (3 de 12) · há 40 s · faltam uns 2 min · 4 na fila")
+            for w in (ws.doing, ws.total, ws.ai_box, ws.cancel):
+                w.show()
+            ws._save_height()
+        self.check(busy)
+
+    def test_aviso_em_janela_baixa_fica_numa_linha(self):
+        A, ws = self.open()
+        ws.fix_bar.hide()
+        self.size(ws, *SIZES["notebook a 125%"])
+        alone = ws.minimumSizeHint().height()
+        text = "Um aviso comprido, que na janela grande quebraria em duas ou três linhas. " * 4
+        ws.say(text, "warning", tracks=True)
+        self.size(ws, *SIZES["notebook a 125%"])
+        self.assertTrue(ws.top_marks.isHidden())
+        self.assertLessEqual(ws.minimumSizeHint().height(), alone + 5, "o aviso não aumenta a janela")
+        self.assertTrue(ws.message.text.text().endswith("…"))
+        self.assertEqual(ws.message.text.toolTip(), text.strip())
+        ws.say(text, "error", tracks=True)
+        self.assertEqual(ws.message.text.text(), text.strip(), "erro aparece inteiro")
+        ws.message.hide()
+        self.assertFalse(ws.top_marks.isHidden(), "fechou o aviso: os botões voltam")
+        ws.say(text, "warning", tracks=True)
+        self.size(ws, *SIZES["Full HD"])
+        self.assertEqual(ws.message.text.text(), text.strip())
+        self.assertFalse(ws.top_marks.isHidden())
+
     def test_cabe_sem_rolar_e_sem_sobrepor(self):
+        self.check()
+
+    def check(self, prepare=None):
         from PySide6.QtWidgets import QAbstractButton, QAbstractItemView, QScrollBar
         A, ws = self.open()
+        if prepare:
+            prepare(ws)
         for name, (w, h) in SIZES.items():
             with self.subTest(name):
                 self.size(ws, w, h)
@@ -124,6 +164,21 @@ class TodosOsTamanhosTest(Base):
 
 
 class TelaPequenaAoAbrirTest(Base):
+    def test_janela_solta_nao_passa_da_tela(self):
+        from PySide6.QtCore import QRect
+        from PySide6.QtWidgets import QApplication
+        from tests.harness import Bench
+        w = Bench(self).window()
+        w.hide()
+        w.screen = lambda: mock.Mock(availableGeometry=lambda: QRect(0, 0, 1024, 576))
+        w.resize(1024, 700)
+        w.show()
+        for _ in range(20):
+            QApplication.instance().processEvents()
+            time.sleep(0.005)
+        self.assertLessEqual(w.height(), 576)
+        self.assertLessEqual(w.width(), 1024)
+
     def test_informacoes_comecam_fechadas(self):
         A, ws = self.open(compact=True)
         self.assertTrue(ws.info.isHidden())

@@ -3,8 +3,8 @@ Clique num vídeo para ver as faixas dele: áudios e legendas, de dentro do víd
 | Coluna | Para que serve |
 |---|---|
 | **Manter** | Desmarcada, a faixa não entra no arquivo novo |
-| **Idioma** | Reconhecido pelo nome do arquivo, pelo nome da faixa ou pelo texto da legenda. Legenda marcada só como "português" tem a variante descoberta pelo texto ("está fazendo", "você" × "está a fazer", "tu"): Brasil ou Portugal |
 | **Nome da faixa** | O texto que o player mostra. Vazio, a faixa vai com o nome do idioma em português ("Coreano", "Português Brasileiro"), que aparece em cinza no campo |
+| **Idioma** | Reconhecido pelo nome do arquivo, pelo nome da faixa ou pelo texto da legenda. Legenda marcada só como "português" tem a variante descoberta pelo texto ("está fazendo", "você" × "está a fazer", "tu"): Brasil ou Portugal; sem pistas, vale a do Brasil |
 | **Padrão** | A que começa ligada; uma por tipo |
 | **Forçada** | Legenda só de placas e falas em outra língua |
 | **Sincronia** | Atraso ou avanço em segundos; *Auto* acerta sozinho |
@@ -13,20 +13,22 @@ As setas mudam a ordem, e o botão no fim da linha toca 20 s do áudio ou mostra
 
 O botão direito numa faixa também a remove, só deste vídeo ou de todos os vídeos da aba. O arquivo original não muda até você processar.
 
-## Áudio de outro vídeo (dublagem)
-Tem a imagem em 4K, mas a dublagem só no 720p? Abra o vídeo em 4K e clique em **Áudio de outro vídeo…**, embaixo das faixas.
+## Juntar dois vídeos (imagem de um, áudio do outro)
+Tem a imagem em 4K, mas a dublagem só no 720p? Abra um deles e clique em **Adicionar vídeo ou áudio…**, embaixo das faixas, ou arraste o outro arquivo até a lista de faixas. Numa temporada, arraste a pasta inteira das dublagens: cada uma entra no seu episódio.
 
-1. Escolha o outro arquivo. Para uma temporada, selecione todos de uma vez: cada um vai para o episódio certo. Também serve um arquivo só de áudio.
-2. Marque o que trazer: áudios e legendas. O áudio no seu idioma já vem marcado se o vídeo não tiver.
-3. O app compara a música e os efeitos dos dois vídeos e acerta a sincronia, mesmo com a dublagem em outro idioma. Leva uns 15 s por episódio.
+1. O outro vídeo entra na lista com tudo o que tem: a imagem, os áudios e as legendas. *Vídeo 1* é o que você abriu, *Vídeo 2* é o adicionado, e cada faixa diz de qual deles veio.
+2. **Escolha a imagem** marcando o vídeo na lista. O ▶ no fim da linha abre cada um no seu player, para comparar.
+3. Deixe marcados os áudios e as legendas que quer. O app compara a música e os efeitos dos dois vídeos e acerta a sincronia, mesmo com a dublagem em outro idioma: uns 15 s por episódio, 30 s num filme. Trocar a imagem refaz a conta sozinho.
 
+Para uma temporada, selecione todos os arquivos de uma vez: cada um vai para o episódio certo, e uma janela pergunta o que trazer. Um arquivo só de áudio também serve.
+
+- **O original é o vídeo que você abriu**: o nome, a pasta e *Mandar o original para a lixeira* valem para ele. O adicionado nunca é alterado nem apagado.
 - **Nada é recomprimido**: o áudio é copiado como está.
-- **Cenas a mais ou a menos** (✂ na Sincronia): o que sobra sai; onde falta dublagem, o áudio fica mudo. Confira perto dos cortes em *Testar vídeo + legenda*, com o áudio selecionado na lista.
+- **Cenas a mais ou a menos** (✂ na Sincronia): o que sobra sai; onde falta dublagem, o áudio fica mudo. Confira perto dos cortes em *Testar um trecho*, com o áudio selecionado na lista.
 - **Outra velocidade** (versões de 25 quadros por segundo): só dá para encaixar recomprimindo aquele áudio. O app pergunta antes.
-- **Abriu o 720p?** Na mesma janela, *Usar também a imagem do outro vídeo* troca a imagem e mantém as faixas que você tinha.
 - Se o Status disser *confira a sincronia*, o som dos dois não bateu: pode ser outro episódio, ou uma versão muito diferente.
 
-Os outros vídeos não são alterados. Um áudio que já está dentro do vídeo, mas fora de tempo, também se acerta com *Auto*, na coluna Sincronia.
+Um áudio que já está dentro do vídeo, mas fora de tempo, também se acerta com *Auto*, na coluna Sincronia.
 
 ## Áudio sem idioma marcado
 Muito vídeo vem com o áudio “indefinido”. Com o modelo de transcrição instalado, o app **ouve 6 trechos** de cada áudio assim, em segundo plano, uns 6 s por vídeo. Quando tem certeza, marca o idioma, e a coluna Status diz *idioma do áudio descoberto*. Na dúvida, não muda nada e mostra o palpite (*talvez japonês, confira*).

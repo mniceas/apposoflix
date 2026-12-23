@@ -161,7 +161,7 @@ class TarefasTest(unittest.TestCase):
         ws._edit(b.tracks[1], forced=True)
         self.assertTrue(b.tracks[1].forced)
         ws.table.selectRow(0)
-        title = ws.tracks.cellWidget(1, self.A.T_TITLE)
+        title = ws.tracks.cellWidget(ws._first_track() + 1, self.A.T_TITLE)
         title.setText("Meu nome")
         # outra tarefa da mesma aba ao mesmo tempo
         ran = []
@@ -232,7 +232,7 @@ class TarefasTest(unittest.TestCase):
         with mock.patch.object(self.A.QMessageBox, "question",
                                lambda *x: (asked.append(x[2]), self.A.QMessageBox.Yes)[1]), \
                 mock.patch.object(self.A, "space_problems", lambda *_: []), \
-                mock.patch.object(self.A, "build", lambda info, tracks, opt, key, output: Plan(info, output, output, [])):
+                mock.patch.object(self.A, "build", lambda info, tracks, opt, key, output, original: Plan(info, output, output, [])):
             ws.start()
         self.assertIn("1 vídeo marcado ainda espera a tradução", asked[0])
         self.assertIn("só o outro?", asked[0])
@@ -289,7 +289,7 @@ class TarefasTest(unittest.TestCase):
         before = bar.value()
         self.assertGreater(before, 0)
         row = len(ep.tracks) - 2
-        ws.tracks.cellWidget(row, self.A.T_KEEP).findChild(QCheckBox).setChecked(True)      # centered(): a caixa fica dentro
+        ws.tracks.cellWidget(ws._first_track() + row, self.A.T_KEEP).findChild(QCheckBox).setChecked(True)      # centered(): a caixa fica dentro
         QTest.qWait(50)
         self.assertTrue(ep.tracks[row].keep)
         self.assertEqual(bar.value(), before)

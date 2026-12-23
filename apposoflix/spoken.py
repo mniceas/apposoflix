@@ -14,6 +14,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from .naming import portuguese_variant
 from .plan import Track
 from .probe import MediaInfo
 
@@ -74,6 +75,7 @@ class Guess:
     votes: int               # trechos que concordam
     heard: int               # trechos em que deu para saber
     detail: str = ""         # para o registro: "jpn×5 kor×1"
+    variant: str = ""        # português: "pt-br" ou "pt-pt", se as falas provam
 
 
 def language_of_text(text: str, whisper_code: str = "") -> str:
@@ -127,17 +129,18 @@ def decide(windows: list[tuple[str, float, str]], expect: str = "") -> Guess | N
         return None
     (best, n), = Counter(votes).most_common(1)
     detail = " ".join(f"{k}×{v}" for k, v in Counter(votes).most_common())
+    variant = (portuguese_variant(" ".join(text for _, _, text in windows)) or "") if "por" in (best, expect) else ""
     if expect and strong[expect] and not (set(strong) - {expect}):
         # a pasta é deste idioma, um trecho prova isso e os votos contrários são fracos (o inglês que o whisper escreve
         # quando não entende a fala): vale o da pasta
-        return Guess(expect, True, Counter(votes)[expect], len(votes), detail)
+        return Guess(expect, True, Counter(votes)[expect], len(votes), detail, variant)
     if n < 2 and len(windows) > 1 and expect != best:
         # um trecho só com fala (episódio quase todo música): palpite, se nada diz outra coisa
-        return Guess(best, False, n, len(votes), detail) if strong[best] and len(votes) == 1 else None
+        return Guess(best, False, n, len(votes), detail, variant) if strong[best] and len(votes) == 1 else None
     need = 3 if len(windows) >= 4 else min(2, len(windows))
     if expect == best and not (set(strong) - {best}):
         need = 1                       # a pasta toda é deste idioma e nada aqui diz outra coisa (episódio com muita música)
-    return Guess(best, strong[best] >= need and n >= 0.75 * len(votes), n, len(votes), detail)
+    return Guess(best, strong[best] >= need and n >= 0.75 * len(votes), n, len(votes), detail, variant)
 
 
 STRONG_P = 0.75

@@ -140,7 +140,7 @@ def _mux(plan: Plan, replace_original: bool, progress, should_stop) -> Path:
         log.warning("ffmpeg saiu com código %s\n%s", code, "\n".join(stderr.strip().splitlines()[-15:]))
         raise RuntimeError(stderr.strip().splitlines()[-1] if stderr.strip() else f"ffmpeg saiu com código {code}")
 
-    src, final = plan.source.path, plan.output
+    src, final = plan.original or plan.source.path, plan.output
     if final == src:
         # Mesmo nome do original: ele precisa sair antes. Se a lixeira falhar, o novo fica ao lado com outro nome
         # (nunca apaga o original sem lixeira, nunca deixa o ".apposoflix-tmp" escondido).

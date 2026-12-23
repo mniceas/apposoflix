@@ -183,7 +183,7 @@ class FluxosTest(unittest.TestCase):
 
     def row_of(self, kind, lang):
         ep = self.ws.current
-        return next(i for i, t in enumerate(ep.tracks) if t.kind == kind and t.language == lang)
+        return self.ws._first_track() + next(i for i, t in enumerate(ep.tracks) if t.kind == kind and t.language == lang)
 
     def test_editar_faixas_e_aplicar_a_todos(self):
         from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit
@@ -193,7 +193,7 @@ class FluxosTest(unittest.TestCase):
         self.b.app.processEvents()
         r = self.row_of("audio", "eng")
         self.cell(r, A.T_KEEP, QCheckBox).setChecked(False)                  # tira o áudio inglês
-        r = self.row_of("audio", "por")
+        r = self.row_of("audio", "pt-br")
         self.cell(r, A.T_DEFAULT, QCheckBox).setChecked(True)                # português padrão
         r = self.row_of("subtitle", "eng")
         lang = self.cell(r, A.T_LANG, QComboBox)

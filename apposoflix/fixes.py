@@ -15,12 +15,12 @@ RIGHT = ("Já conferi: está certa", "dialog-ok-apply", "confirmar")
 BUTTONS = {"legenda": (SEARCH, MAKE), "literal": (SEARCH, ("Está boa: manter", "dialog-ok-apply", "aceitar")),
            "traduzir": (("Traduzir", "translate", "traduzir"), SEARCH),
            "duvida": (("Comparar com a transcrição", "audio-input-microphone", "comparar"), RIGHT),
-           "incerta": (("Testar vídeo + legenda", "media-playback-start", "testar"), RIGHT),
+           "incerta": (("Testar um trecho", "media-playback-start", "testar"), RIGHT),
            "idioma_legenda": (("Dizer o idioma…", "preferences-desktop-locale", "idioma_legenda"),),
            "idioma_audio": (("Descobrir pelo som", "audio-input-microphone", "ouvir_idioma"),
                             ("Dizer o idioma…", "preferences-desktop-locale", "idioma_audio")),
            "obra": (("Identificar a obra…", "edit-find", "identificar"),),
-           "episodio": (("Testar vídeo + legenda", "media-playback-start", "testar"), SEARCH, MAKE, RIGHT),
+           "episodio": (("Testar um trecho", "media-playback-start", "testar"), SEARCH, MAKE, RIGHT),
            "comentario": (("Ouvir 20 s", "media-playback-start", "ouvir"), ("Tirar este áudio", "list-remove", "tirar_audio"),
                           ("Já ouvi: pode manter", "dialog-ok-apply", "manter_audio"))}
 OTHER_EPISODE = "a legenda parece ser de outro episódio (as falas não batem com o áudio em nenhum ponto)"

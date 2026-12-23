@@ -13,7 +13,7 @@ _OURS = re.compile(r" \[((OpenSubtitles|SubDL) \d+|transcrição|transcrição e
 KINDS = (("legendas", "Legendas baixadas, traduzidas e transcritas"),
          ("tmdb", "Pôsteres e informações do TMDB"),
          ("buscas", "Buscas de legendas"),
-         ("amostras", "Trechos do “Testar vídeo + legenda”"))
+         ("amostras", "Trechos do “Testar um trecho”"))
 
 
 def files(settings: QSettings, kind: str) -> list[Path]:

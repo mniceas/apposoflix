@@ -5,7 +5,7 @@ Vale para séries, filmes, animes e qualquer outro vídeo. O exemplo é uma temp
 3. **Clique num vídeo** e ajuste as faixas embaixo: o que manter, idioma, nome, padrão e forçada.
 4. **Repita nos outros** com *Aplicar a todos os vídeos*.
 5. **Espere a sincronia.** As legendas novas são conferidas sozinhas; o resultado aparece na coluna *Status*.
-6. **Teste antes**, se quiser: *Testar vídeo + legenda* abre 1min30 no seu player.
+6. **Teste antes**, se quiser: *Testar um trecho* abre 1min30 no seu player.
 7. **Escolha onde salvar**, em *Saída desta aba*. Veja [[Organizar a biblioteca]].
 8. **Processar vídeos marcados.**
 

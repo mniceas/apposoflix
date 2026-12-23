@@ -77,7 +77,7 @@ class MuxTest(unittest.TestCase):
         info, tracks = self.tracks()
         desc = [(t.kind, t.external, t.language, t.default, t.forced) for t in tracks]
         self.assertEqual(desc, [
-            ("audio", False, "por", False, False),
+            ("audio", False, "pt-br", False, False),
             ("audio", False, "jpn", False, False),
             ("subtitle", False, "eng", False, False),     # estava padrão; a pt-BR nova assume
             ("subtitle", True, "eng", False, False),
