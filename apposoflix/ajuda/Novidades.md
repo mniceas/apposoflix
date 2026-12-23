@@ -1,24 +1,14 @@
-# Novidades da versão 0.6.6
+# Novidades da versão 0.6.7
 
 As versões anteriores, com os pacotes para baixar, estão nas [releases do GitHub](https://github.com/mniceas/apposoflix/releases). Para atualizar sem sair do app: o botão **Procurar atualização**, no canto direito da barra de cima (veja [[Instalação]]).
 
-## Juntar dois vídeos
-- **O outro vídeo entra inteiro na lista de faixas**: a imagem, os áudios e as legendas dele. *Vídeo 1* é o que você abriu, *Vídeo 2* é o adicionado, e cada faixa diz de onde veio (veja [[Faixas e idiomas]]).
-- **Escolha a imagem na própria lista**: marque o vídeo que quer, e os áudios e legendas acompanham em sincronia. Dá para voltar quando quiser.
-- **Arraste até as faixas** o arquivo, vários arquivos ou a **pasta inteira das dublagens**: cada um vai para o seu episódio, mesmo com nomes diferentes.
-- **Numeração corrida**: a dublagem *13, 14, 15* encontra os episódios *S02E01, 02, 03*. Com duas temporadas abertas, vale a do vídeo selecionado.
-
-## Saber o que está acontecendo
-- **Barra de status**: ao lado da barra de andamento aparece a tarefa, o vídeo e o tempo.
-- **Ícone na barra de tarefas** (KDE): se mexe em qualquer tarefa demorada, e não só ao processar.
-- **Avisos sobre as faixas** ficam logo acima delas e somem quando você escolhe outro vídeo.
-
-## Na janela
-- *Testar vídeo + legenda* agora é **Testar um trecho**: também serve para conferir só o áudio.
-- O nome da faixa vem antes do idioma.
-- **"Português" diz qual é**: do Brasil ou de Portugal, pelo texto da legenda. Sem pistas, vale o do Brasil.
-- **Telas pequenas**: os avisos ocupam uma linha, e a janela não abre mais alta que a tela.
+## Atualizar sem sair do app
+- **O Flatpak se atualiza sozinho**: clique em *Atualizar agora* e, no fim, em **Reabrir agora**. Não passa mais pelo Discover. Vale para as próximas versões, a partir desta.
+- **Um painel no lugar da janela**: as novidades descem do próprio botão, que fica pintado de verde. Clicar fora fecha, e o andamento aparece no botão enquanto você usa o app.
+- **Pular esta versão** tira o verde do botão até sair a próxima.
+- **O Discover também avisa** das versões novas do ApposoFlix.
 
 ## Correções
-- O verde no ícone da barra de tarefas não sai mais do quadrado.
-- A linha do botão de testar não encosta mais na seta.
+- Atualizar pelo Discover podia deixar duas cópias do app, e a antiga continuava abrindo. Se foi o seu caso, veja [[Instalação]].
+- O painel de novidades não mostra mais uma imagem quebrada nem uma barra de rolagem horizontal.
+- Em janelas estreitas, o botão de atualizar não sai mais da barra.

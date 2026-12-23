@@ -301,6 +301,11 @@ def button(role: str) -> str:
             f" QPushButton:disabled {{ background: transparent; color: {off}; border: 1px solid {edge}; }}")
 
 
+def tool_button(role: str) -> str:
+    """O mesmo, para um botão da barra de ferramentas."""
+    return button(role).replace("QPushButton", "QToolButton").replace("padding: 6px 14px", "padding: 4px 10px; font-weight: bold")
+
+
 # ------------------------------------------------------------------ troca de tema com o app aberto
 
 class _Watcher(QObject):

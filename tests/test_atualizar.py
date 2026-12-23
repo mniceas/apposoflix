@@ -11,14 +11,25 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QObject, QSettings, Signal  # noqa: E402
+from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from apposoflix import __version__, config, updates  # noqa: E402
+from apposoflix.update_ui import UpdatePanel  # noqa: E402
 
 PACKAGE = b"pacote de mentira " * 5000
 RELEASE = {"tag_name": "v99.1.0", "html_url": "https://example.invalid/r", "body": "## Novidades\n- coisa nova",
            "assets": []}
+
+
+class FakePortal(QObject):
+    progress, done = Signal(float), Signal(str)
+
+    def start(self):
+        self.started = True
+
+    def close(self):
+        self.closed = True
 
 
 class FakeGitHub(BaseHTTPRequestHandler):
@@ -135,13 +146,15 @@ class AtualizarTest(unittest.TestCase):
         self.assertIn("99.1.0", w.update_button.text())
         self.assertIn("99.1.0", w.ws.hint.text())
         self.assertEqual(config.update_status(self.settings)[0], "erro")          # Status mostra que há versão nova
-        from apposoflix.update_ui import UpdateDialog
-        d = UpdateDialog(w, w.pending_release, self.settings, kind="flatpak")
+        d = UpdatePanel(w, w.pending_release, self.settings, kind="flatpak")
         self.addCleanup(d.deleteLater)
         self.assertTrue(d.go.isEnabled())
         with mock.patch("apposoflix.update_ui.downloads_folder", lambda: Path(self.tmp.name)), \
+                mock.patch("apposoflix.update_ui.flatpak_update.PortalUpdate", FakePortal), \
+                mock.patch("apposoflix.update_ui.flatpak_update.per_user", lambda: False), \
                 mock.patch("apposoflix.update_ui.QDesktopServices.openUrl") as opened:
             d.start()
+            d.portal.done.emit("sem repositório")                     # o portal não deu: baixa o pacote
             while d.getter is not None:
                 self.app.processEvents()
                 d.getter and d.getter.wait(50)
@@ -154,10 +167,10 @@ class AtualizarTest(unittest.TestCase):
         self.assertEqual(self.settings.value("atualizacoes/pular"), "99.1.0")
 
     def test_rpm_instala_com_dnf(self):
-        from apposoflix.update_ui import UpdateDialog
         r = updates.latest(self.api)
-        d = UpdateDialog(None, r, self.settings, kind="rpm")
-        self.addCleanup(d.deleteLater)
+        parent = QWidget()
+        d = UpdatePanel(parent, r, self.settings, kind="rpm")
+        self.addCleanup(parent.deleteLater)
         calls = []
 
         def run(cmd, **_):
@@ -171,12 +184,13 @@ class AtualizarTest(unittest.TestCase):
                 d.getter and d.getter.wait(50)
         self.assertEqual(calls[0][:4], ["pkexec", "dnf", "install", "-y"])
         self.assertTrue(calls[0][4].endswith(".noarch.rpm"))
-        self.assertIn("Instalado", d.how.text())
+        self.assertIn("instalada", d.how.text())
+        self.assertEqual(d.go.text(), "Reabrir agora")
 
     def test_codigo_fonte_nao_baixa(self):
-        from apposoflix.update_ui import UpdateDialog
-        d = UpdateDialog(None, updates.latest(self.api), self.settings, kind="source")
-        self.addCleanup(d.deleteLater)
+        parent = QWidget()
+        d = UpdatePanel(parent, updates.latest(self.api), self.settings, kind="source")
+        self.addCleanup(parent.deleteLater)
         self.assertFalse(d.go.isEnabled())
         self.assertIn("git pull", d.how.text())
 
@@ -189,6 +203,99 @@ class AtualizarTest(unittest.TestCase):
         self.assertIn("versão mais nova", w.ws.message.text.text())
         self.assertEqual(w.ws.message.kind, "positive")
         self.assertEqual(w.update_button.text(), "Procurar atualização")
+
+    def test_flatpak_instala_sem_sair_do_app(self):
+        A, w = self._window()
+        w.pending_release = updates.latest(self.api)
+        with mock.patch.object(updates, "how_installed", lambda: "flatpak"), \
+                mock.patch("apposoflix.update_ui.flatpak_update.PortalUpdate", FakePortal), \
+                mock.patch("apposoflix.update_ui.QDesktopServices.openUrl") as opened:
+            w.open_update()
+            p = w.update_panel
+            p.go.click()
+            self.assertTrue(p.portal.started)
+            p.portal.progress.emit(0.5)
+            self.assertEqual(w.update_button.text(), "Baixando… 50%")
+            p.portal.done.emit("")
+        opened.assert_not_called()
+        self.assertFalse(p.running())
+        self.assertEqual(p.go.text(), "Reabrir agora")
+        self.assertIn("Reabrir", w.update_button.text())
+        with mock.patch("apposoflix.update_ui.reopen") as again:
+            with mock.patch.object(w, "_may_quit", lambda: False):
+                p.go.click()
+            again.assert_not_called()                                 # a pessoa desistiu de fechar
+            p.go.click()
+            again.assert_called_once_with("flatpak")
+
+    def test_flatpak_do_usuario_nao_vira_duas_copias(self):
+        """O Discover instala para o sistema todo; a cópia do usuário (antiga) continuaria abrindo."""
+        parent = QWidget()
+        self.addCleanup(parent.deleteLater)
+        d = UpdatePanel(parent, updates.latest(self.api), self.settings, kind="flatpak")
+        d.path = Path(self.tmp.name) / "x.flatpak"
+        with mock.patch("apposoflix.update_ui.flatpak_update.per_user", lambda: True), \
+                mock.patch("apposoflix.update_ui.QDesktopServices.openUrl") as opened:
+            d._hand_over()
+        opened.assert_not_called()
+        self.assertIn("flatpak install --user", QApplication.clipboard().text())
+
+    def test_onde_o_flatpak_esta_instalado(self):
+        from apposoflix.flatpak_update import per_user
+        info = Path(self.tmp.name) / "info"
+        for path, mine in (("/var/lib/flatpak/app/x/files", False), ("/casa/eu/.local/share/flatpak/app/x/files", True)):
+            info.write_text(f"[Instance]\napp-path={path}\n")
+            self.assertEqual(per_user(str(info)), mine)
+        self.assertFalse(per_user(str(info) + "-nao-existe"))
+
+    def test_painel_desce_do_botao(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+        A, w = self._window()
+        w.resize(1300, 800)
+        w.show()
+        self.app.processEvents()
+        w.pending_release = updates.latest(self.api)
+        w._show_update()
+        b = w.update_button
+        self.assertIn("background", b.styleSheet(), "pintado, para chamar a atenção")
+        self.app.processEvents()
+        b.click()
+        p = w.update_panel
+        self.app.processEvents()
+        self.assertTrue(p.isVisible())
+        self.assertFalse(p.isWindow(), "dentro da janela, não é outra")
+        under = b.mapTo(w, b.rect().bottomRight())
+        self.assertGreaterEqual(p.box.y(), under.y())
+        self.assertLessEqual(abs(p.box.geometry().right() - under.x()), 8)
+        for size in ((700, 500), (1300, 800)):
+            w.resize(*size)
+            self.app.processEvents()
+            self.assertTrue(w.rect().contains(p.box.geometry()), size)
+            self.assertEqual(w.version_label.isVisible(), size[0] >= 1180)
+        QTest.mouseClick(p, Qt.LeftButton, Qt.NoModifier, QPoint(20, 400))
+        self.assertTrue(p.isHidden(), "clicar fora fecha")
+        b.click()
+        self.assertTrue(p.isVisible())
+        QTest.keyClick(p.go, Qt.Key_Escape)
+        self.assertTrue(p.isHidden(), "Esc fecha")
+        # fechado no meio do download: o botão mostra o andamento
+        p.getter, p.fraction = mock.Mock(), 0.42
+        p.moved.emit()
+        self.assertEqual(b.text(), "Baixando… 42%")
+        p._done(None, "sem internet")
+        self.assertTrue(p.isVisible(), "o erro abre o painel de novo")
+        self.assertIn("sem internet", p.how.text())
+        p.skip()
+        self.assertTrue(p.isHidden())
+        self.assertNotIn("background", b.styleSheet(), "pulou esta versão: não chama mais a atenção")
+        self.assertIn("99.1.0", b.text())
+        w.hide()
+
+    def test_novidades_sem_o_que_nao_interessa(self):
+        from apposoflix.update_ui import clean_notes
+        text = "*Lema.*\n\n![Tela](https://x/y.png)\n\nResumo com *ênfase*.\n\n## Novo\n- item\n\n## Instalar\n    flatpak install\n\n## SHA-256\nabc"
+        self.assertEqual(clean_notes(text), "Resumo com *ênfase*.\n\n### Novo\n- item")
 
     def test_novidades_na_ajuda(self):
         A, w = self._window()

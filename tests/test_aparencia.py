@@ -217,8 +217,8 @@ class JanelaCentralizadaTest(unittest.TestCase):
         self.assertEqual(result, MessageBox.No, "Esc numa pergunta Sim/Não é Não, como na QMessageBox")
 
     def test_o_app_usa_a_centralizada(self):
-        from apposoflix import app, dialogos, report, settings_ui, update_ui
-        for module in (app, report, settings_ui, update_ui):
+        from apposoflix import app, dialogos, report, settings_ui
+        for module in (app, report, settings_ui):
             self.assertIs(module.QMessageBox, dialogos.MessageBox, module.__name__)
 
 if __name__ == "__main__":

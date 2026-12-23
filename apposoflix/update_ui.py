@@ -1,18 +1,15 @@
-"""Janela "Nova versão": as novidades da release, e atualizar sem sair do app (ver updates.py)."""
+"""Painel da versão nova, embaixo do botão de atualizar: as novidades, e atualizar sem sair do app (ver updates.py)."""
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QTextBrowser,
-                               QVBoxLayout)
-from .dialogos import MessageBox as QMessageBox, fit, header   # janelas de aviso centralizadas
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QTextBrowser, QToolButton, QVBoxLayout, QWidget
 
-from . import __version__, logbook, tema, updates
-
-APP = "ApposoFlix"
+from . import __version__, flatpak_update, logbook, tema, updates
 
 
 class Getter(QThread):
@@ -53,22 +50,58 @@ def downloads_folder() -> Path:
     return Path(where) if where else Path.home() / "Downloads"
 
 
-class UpdateDialog(QDialog):
-    def __init__(self, parent, release: updates.Release, settings, kind: str | None = None):
+def clean_notes(text: str) -> str:
+    """As novidades da release para o painel: sem a imagem e o lema do começo, nem as instruções de instalar e os SHA-256 do fim."""
+    text = re.split(r"(?m)^## (?:Instalar|SHA-256)\b", text)[0]
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
+    text = re.sub(r"\A\s*\*[^*\n]+\*\s*\n", "", text)
+    return re.sub(r"(?m)^## ", "### ", text).strip()
+
+
+class UpdatePanel(QWidget):
+    """Painel que desce do botão de atualizar, dentro da janela. Clicar fora, × ou Esc fecha; o download continua, com o andamento
+    no botão. O próprio widget cobre a janela inteira, transparente, só para receber o clique de fora."""
+    WIDTH, HEIGHT = 480, 560
+    reopen = Signal()                     # instalada: fechar esta e abrir a nova
+    moved = Signal()                      # o andamento mudou, ou a versão foi pulada: o botão da barra se redesenha
+
+    def __init__(self, parent, release: updates.Release, settings, kind: str | None = None, button=None):
         super().__init__(parent)
-        tema.links(self)
-        self.release, self.settings = release, settings
+        self.release, self.settings, self.button = release, settings, button
         self.kind = kind or updates.how_installed()
         self.asset = updates.pick(release, self.kind) if self.kind != "source" else None
         self.getter: Getter | None = None
-        self.setWindowTitle(f"Nova versão do {APP}")
-        fit(self, 640, 620)
-        lay = QVBoxLayout(self)
-        header(lay, "system-software-update", f"Versão {release.version} disponível", f"Você tem a {__version__}.")
-        notes = QTextBrowser()
-        notes.setOpenExternalLinks(True)
-        notes.setMarkdown(release.notes or "A release não tem notas.")
-        lay.addWidget(notes, 1)
+        self.portal: flatpak_update.PortalUpdate | None = None
+        self.path: Path | None = None     # plano B do Flatpak: pacote já baixado e conferido
+        self.installed = False
+        self.fraction = 0.0
+        self.box = QFrame(self)
+        self.box.setObjectName("atualizar")
+        tema.style(self.box, lambda: f"#atualizar {{ background: palette(window); border: 1px solid {tema.css('positive')}; border-radius: 8px; }}")
+        lay = QVBoxLayout(self.box)
+        lay.setContentsMargins(16, 12, 12, 14)
+        lay.setSpacing(10)
+        top = QHBoxLayout()
+        title = QLabel(f"Versão {release.version} disponível")
+        font = title.font()
+        font.setBold(True)
+        font.setPointSizeF(font.pointSizeF() * 1.25)
+        title.setFont(font)
+        close = QToolButton()
+        close.setIcon(QIcon.fromTheme("window-close"))
+        close.setAutoRaise(True)
+        close.setToolTip("Fechar")
+        close.setAccessibleName("Fechar")
+        close.clicked.connect(self.hide)
+        top.addWidget(title, 1)
+        top.addWidget(close)
+        lay.addLayout(top)
+        lay.addWidget(QLabel(f"Você tem a {__version__}."))
+        self.notes = QTextBrowser()
+        self.notes.setOpenExternalLinks(True)
+        self.notes.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.notes.setMarkdown(clean_notes(release.notes) or "A release não tem notas.")
+        lay.addWidget(self.notes, 1)
         self.how = QLabel(self._how_text())
         self.how.setWordWrap(True)
         lay.addWidget(self.how)
@@ -76,72 +109,189 @@ class UpdateDialog(QDialog):
         self.bar.setRange(0, 100)
         self.bar.hide()
         lay.addWidget(self.bar)
-        row = QHBoxLayout()
         self.go = QPushButton("Atualizar agora")
-        self.go.setDefault(True)
+        self.go.setMinimumHeight(38)
         self.go.setEnabled(self.asset is not None)
         self.go.clicked.connect(self.start)
-        web = QPushButton("Ver no GitHub")
-        web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(release.url)))
-        skip = QPushButton("Pular esta versão")
-        skip.setToolTip("Não avisa mais desta versão; a próxima avisa de novo")
-        skip.clicked.connect(self.skip)
-        self.later = QPushButton("Agora não")
-        self.later.clicked.connect(self.reject)
-        row.addStretch(1)
-        for b in (self.go, web, skip, self.later):
-            row.addWidget(b)
-        row.addStretch(1)
+        tema.style(self.go, lambda: tema.button("positive"))
+        lay.addWidget(self.go)
+        row = QHBoxLayout()
+        self.web = QPushButton("Ver no GitHub")
+        self.web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(release.url)))
+        self.pass_btn = QPushButton("Pular esta versão")
+        self.pass_btn.setToolTip("O botão deixa de chamar a atenção para esta versão; a próxima avisa de novo")
+        self.pass_btn.clicked.connect(self.skip)
+        row.addWidget(self.web, 1)
+        row.addWidget(self.pass_btn, 1)
         lay.addLayout(row)
+        tema.links(self.box)
+        self.hide()
+
+    # lugar na janela
+
+    def open(self):
+        self.place()
+        self.show()
+        self.raise_()
+        self.go.setFocus()
+
+    def place(self):
+        """Embaixo do botão, encostado na direita dele, sem sair da janela."""
+        area = self.parentWidget().rect()
+        self.setGeometry(area)
+        right, top = area.right() - 6, 6
+        if self.button is not None and self.button.isVisible():
+            corner = self.button.mapTo(self.parentWidget(), self.button.rect().bottomRight())
+            right, top = min(right, corner.x()), corner.y() + 6
+        w = min(self.WIDTH, area.width() - 12)
+        h = min(self.HEIGHT, area.height() - top - 8)
+        self.box.setGeometry(max(6, right - w), top, w, h)
+
+    def mousePressEvent(self, e):
+        self.hide()                       # clicou fora do quadro
+        e.accept()
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.hide()
+        else:
+            super().keyPressEvent(e)
+
+    # atualizar
 
     def _how_text(self) -> str:
         if self.kind == "source":
             return "Você está rodando pelo código-fonte: atualize com git pull (ou baixe a release pelo GitHub)."
         if self.asset is None:
             return "Esta release não tem o pacote para o seu jeito de instalar: veja no GitHub."
-        size = f"{self.asset.size / 1e6:.0f} MB" if self.asset.size else ""
+        size = f"{self.asset.size / 1e6:.0f} MB" if self.asset.size else "alguns MB"
         if self.kind == "flatpak":
-            return (f"Baixa o pacote Flatpak ({size}) para Downloads, confere o SHA-256 da release e abre o instalador do sistema: "
-                    "lá é só clicar em Instalar. Depois feche e abra o app de novo.")
-        return (f"Baixa o pacote RPM ({size}), confere o SHA-256 da release e instala com o dnf: o sistema pede a senha de "
-                "administrador. Depois feche e abra o app de novo.")
+            return "Baixa e instala aqui mesmo. Na primeira vez, o sistema pode perguntar se o app pode se atualizar."
+        return f"Baixa o pacote ({size}), confere e instala. O sistema pede a senha de administrador."
+
+    def running(self) -> bool:
+        return self.getter is not None or self.portal is not None
+
+    def label(self) -> str:
+        """O que o botão da barra mostra."""
+        if self.installed:
+            return f"Reabrir na {self.release.version}"
+        if self.running():
+            return "Instalando…" if (self.kind == "rpm" or self.portal) and self.fraction >= 1 else f"Baixando… {self.fraction * 100:.0f}%"
+        return f"Instalar a {self.release.version}" if self.path else f"Atualizar para a {self.release.version}"
 
     def skip(self):
         self.settings.setValue("atualizacoes/pular", self.release.version)
-        self.reject()
+        self.hide()
+        self.moved.emit()
 
     def start(self):
-        if self.asset is None or self.getter is not None:
+        if self.installed:
+            self.reopen.emit()
             return
+        if self.path is not None and self.path.exists():
+            self._hand_over()
+            return
+        if self.asset is None or self.running():
+            return
+        self.path, self.fraction = None, 0.0
+        self.notes.setFocus()             # senão o foco pula para "Ver no GitHub", que acende como se fosse a ação principal
         self.go.setEnabled(False)
+        self.bar.setValue(0)
         self.bar.show()
-        self.how.setText("Baixando…")
+        self.how.setText("Baixando… Pode fechar este painel e continuar usando o app.")
+        if self.kind == "flatpak":
+            self.portal = flatpak_update.PortalUpdate(self)
+            self.portal.progress.connect(self._progress)
+            self.portal.done.connect(self._portal_done)
+            self.portal.start()
+        else:
+            self._download()
+        self.moved.emit()
+
+    def _download(self):
         self.getter = Getter(self.asset, downloads_folder(), self.kind)
-        self.getter.progress.connect(lambda f: self.bar.setValue(int(f * 100)))
+        self.getter.progress.connect(self._progress)
         self.getter.done.connect(self._done)
         self.getter.start()
 
+    def _portal_done(self, error: str):
+        if self.portal is None:
+            return
+        self.portal.deleteLater()
+        self.portal = None
+        if error:                         # cópia ainda sem o repositório, permissão nova, resposta "não"…: baixa o pacote
+            logbook.log.warning("atualizar pelo portal: %s", error)
+            self.fraction = 0.0
+            self.bar.setValue(0)
+            self._download()
+        else:
+            self._ready()
+        self.moved.emit()
+
+    def _ready(self):
+        self.installed = True
+        self.bar.hide()
+        self.how.setText(f"A {self.release.version} está instalada. Reabra o ApposoFlix para usá-la.")
+        self.go.setText("Reabrir agora")
+        self.go.setEnabled(True)
+        self.pass_btn.hide()
+
+    def _progress(self, f: float):
+        whole = int(f * 100)
+        if whole != self.bar.value():     # o download avisa a cada 64 KB
+            self.fraction = f
+            self.bar.setValue(whole)
+            if f >= 1 and self.kind == "rpm":
+                self.how.setText("Instalando… O sistema pede a senha de administrador.")
+            self.moved.emit()
+
     def _done(self, path, error: str):
+        if self.getter is None:
+            return
         self.getter.wait()
         self.getter = None
         self.bar.hide()
+        self.go.setEnabled(self.asset is not None)
         if error:
             self.how.setText(f"Não deu: {error}." + (f"\nO pacote ficou em {path}." if path else ""))
-            self.go.setEnabled(self.asset is not None)
-            return
-        if self.kind == "flatpak":
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
-            self.how.setText(f"Pacote baixado e conferido: {path}\nNa janela do instalador, clique em Instalar. Depois feche e "
-                             "abra o ApposoFlix de novo. Se o instalador não abrir, dê dois cliques no arquivo.")
+        elif self.kind == "flatpak":
+            self.path = path
+            self._hand_over()
         else:
-            self.how.setText("Instalado. Feche e abra o ApposoFlix de novo para usar a versão nova.")
-        self.later.setText("Fechar")
+            self._ready()
+        self.moved.emit()
+        if error and self.isHidden():
+            self.open()                   # fechou o painel durante o download: o erro não pode passar em branco
 
-    def reject(self):
+    def _hand_over(self):
+        """Plano B do Flatpak. O Discover instala para o sistema todo: quem tem o app só no seu usuário ficaria com duas cópias, e
+        abriria sempre a antiga."""
+        if flatpak_update.per_user():
+            command = f'flatpak install --user -y "{self.path}"'
+            QGuiApplication.clipboard().setText(command)
+            self.how.setText("Desta vez não deu para instalar daqui. O pacote já foi baixado e conferido: cole este comando no "
+                             f"terminal (já está copiado) e depois feche e abra o ApposoFlix.\n{command}")
+            self.go.setText("Copiar o comando de novo")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.path)))
+        self.how.setText(f"Desta vez não deu para instalar daqui. Na janela do instalador, clique em Instalar; depois feche e abra o "
+                         f"ApposoFlix. Se ela não abrir, dê dois cliques em {self.path.name}, na pasta {self.path.parent.name}.")
+        self.go.setText("Abrir o instalador de novo")
+
+    def shutdown(self):
+        """O app vai fechar: para o download (o pedaço baixado não fica)."""
         if self.getter is not None:
-            if QMessageBox.question(self, APP, "Parar o download?") != QMessageBox.Yes:
-                return
             self.getter.stop = True
-            self.getter.wait()
-            self.getter = None
-        super().reject()
+            self.getter.wait(3000)
+        if self.portal is not None:
+            self.portal.close()
+
+
+def reopen(kind: str) -> None:
+    """Abre a versão instalada; quem chama já está fechando esta."""
+    if kind == "flatpak":
+        flatpak_update.reopen()
+    else:
+        subprocess.Popen(["apposoflix"], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)

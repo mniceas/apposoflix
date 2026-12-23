@@ -6730,6 +6730,7 @@ class MainWindow(QMainWindow):
         config.apply_languages(self.settings)
         config.apply_media(self.settings)
         self.checker: CheckWindow | None = None
+        self.update_panel = None         # update_ui.UpdatePanel, criado no primeiro clique
         self.first_fix = None            # a primeira das abas que a verificação está abrindo
         self.taskbar = TaskbarProgress()
         installer().ended.connect(self._model_ended)
@@ -6812,29 +6813,61 @@ class MainWindow(QMainWindow):
             self.ws.hint.setText(f"Versão {release.version} do {APP} disponível: botão “Atualizar” no canto direito da barra.")
 
     def _show_update(self):
-        """Sem versão nova: "Procurar atualização" (pergunta na hora). Com versão nova: "Atualizar para a X", em verde."""
+        """Sem versão nova: "Procurar atualização" (pergunta na hora). Com versão nova: "Atualizar para a X", pintado de verde (menos
+        se a pessoa pulou essa versão); baixando, o andamento."""
         from .updates import newer
-        r, b = getattr(self, "pending_release", None), self.update_button
+        r, b, panel = getattr(self, "pending_release", None), self.update_button, self.update_panel
         b.setToolButtonStyle(Qt.ToolButtonIconOnly if compact_screen() else Qt.ToolButtonTextBesideIcon)
+        plain = QIcon.fromTheme("system-software-update", QIcon.fromTheme("view-refresh"))
         known = r.version if r else str(self.settings.value("atualizacoes/ultima", "") or "")
         if not (known and newer(known)):         # a última conferência já achou uma nova: verde desde a abertura
             b.setText("Procurar atualização")
             b.setToolTip("Pergunta ao GitHub se há uma versão nova do app")
             b.setAccessibleName(b.text())
+            b.setIcon(plain)
             tema.style(b, "")
             return
-        b.setText(f"Atualizar para a {known}")
+        b.setText(panel.label() if panel is not None else f"Atualizar para a {known}")
         b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         b.setToolTip(f"Versão {known} disponível: ver as novidades e instalar")
         b.setAccessibleName(b.text())
-        tema.style(b, lambda: f"QToolButton {{ color: {tema.css('positive')}; font-weight: bold; }}")
+        skipped = str(self.settings.value("atualizacoes/pular", "") or "") == known and not (panel is not None and panel.running())
+        b.setIcon(plain if skipped else tema.tinted("system-software-update", tema.button_colors("positive")[1]))
+        if skipped != getattr(self, "_update_plain", None) or not b.styleSheet():
+            self._update_plain = skipped
+            tema.style(b, "" if skipped else lambda: tema.tool_button("positive"))
 
     def open_update(self):
-        from .update_ui import UpdateDialog
+        """O painel com as novidades desce do botão; clicar no botão outra vez o fecha."""
+        from .update_ui import UpdatePanel
         if self.pending_release is None:
             self._check_updates(manual=True)
             return
-        UpdateDialog(self, self.pending_release, self.settings).exec()
+        if self.update_panel is not None and self.update_panel.release.version != self.pending_release.version \
+                and not self.update_panel.running():
+            self.update_panel.deleteLater()
+            self.update_panel = None
+        if self.update_panel is None:
+            self.update_panel = UpdatePanel(self, self.pending_release, self.settings, button=self.update_button)
+            self.update_panel.moved.connect(self._show_update)
+            self.update_panel.reopen.connect(self._reopen_updated)
+        if self.update_panel.isHidden():
+            self.update_panel.open()
+        else:
+            self.update_panel.hide()
+
+    def _reopen_updated(self):
+        """Fecha (perguntando, se há trabalho a perder) e abre a versão que acabou de ser instalada."""
+        from .update_ui import reopen
+        kind = self.update_panel.kind
+        if self.close():
+            reopen(kind)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.version_action.setVisible(self.width() >= 1180)      # estreita: o botão de atualizar não pode sair da barra
+        if self.update_panel is not None and not self.update_panel.isHidden():
+            self.update_panel.place()
 
     def _check_accounts(self):
         """Confere as contas pela internet em segundo plano, no máximo a cada accounts.EVERY (não pesa ao abrir)."""
@@ -6930,7 +6963,7 @@ class MainWindow(QMainWindow):
         self.version_label = QLabel(f"Versão atual: {__version__}")
         self.version_label.setEnabled(False)             # cinza: só informação
         self.version_label.setContentsMargins(0, 0, 6, 0)
-        tb.addWidget(self.version_label)
+        self.version_action = tb.addWidget(self.version_label)
         b = QToolButton()
         b.setAutoRaise(True)
         b.setFocusPolicy(Qt.NoFocus)
@@ -7405,6 +7438,8 @@ class MainWindow(QMainWindow):
         busy = [ws.display_name() for ws in self.workspaces() if ws.busy_muxing() or ws.busy_ai()]
         if installer().running():
             busy.append("instalando o modelo")
+        if self.update_panel is not None and self.update_panel.running():
+            busy.append("baixando a atualização")
         return confirm_loss(self, busy, self.workspaces(), "Parar e sair" if busy else "Sair sem processar")
 
     def closeEvent(self, e):
@@ -7416,6 +7451,8 @@ class MainWindow(QMainWindow):
         if self.checker is not None:
             self.checker.stop()
         installer().stop()                     # o Ollama guarda o que já baixou
+        if self.update_panel is not None:
+            self.update_panel.shutdown()
         for ws in self.workspaces():
             ws.shutdown()
         self.taskbar.update(None)

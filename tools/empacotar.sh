@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 ALVO=${1:-tudo}
 VERSAO=$(python3 -c 'import apposoflix; print(apposoflix.__version__)')
 APP=io.github.mniceas.ApposoFlix
+REPO_URL=https://mniceas.github.io/apposoflix-flatpak/   # de onde o app instalado se atualiza (tools/publicar_flatpak.sh)
+CHAVE="${APPOSOFLIX_CHAVE:-$HOME/.local/share/apposoflix-assinatura}"   # chave privada: nunca no git; guardar uma cópia
 mkdir -p dist
 
 arquivos() {  # o que vai para o pacote (sem notas locais, testes de mídia e saídas)
@@ -43,9 +45,14 @@ whisper_() {  # RPM só com o whisper-cli; muda raramente
 }
 
 flatpak_() {
-    flatpak-builder --user --force-clean --repo=build/repo --install-deps-from=flathub \
+    [ -d "$CHAVE" ] || { echo "falta a chave de assinatura em $CHAVE: sem ela, quem já tem o app não consegue atualizar" >&2; exit 1; }
+    local id
+    id=$(gpg --show-keys --with-colons packaging/apposoflix-flatpak.gpg | awk -F: '/^fpr/{print $10; exit}')
+    flatpak-builder --user --force-clean --repo=build/repo --gpg-sign="$id" --gpg-homedir="$CHAVE" --install-deps-from=flathub \
         build/flatpak packaging/$APP.yml
-    flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+    # --repo-url liga o app instalado ao repositório (também o de quem instala por cima de uma versão antiga)
+    flatpak build-bundle --repo-url="$REPO_URL" --gpg-keys=packaging/apposoflix-flatpak.gpg \
+        --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
         build/repo "dist/ApposoFlix-$VERSAO.flatpak" $APP
 }
 
