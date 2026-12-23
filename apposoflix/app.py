@@ -6,6 +6,7 @@ nome da aba e a soma de todas vira a barra verde no ícone da barra de tarefas.
 """
 from __future__ import annotations
 
+import copy
 import functools
 import html
 import math
@@ -631,6 +632,51 @@ class TranscribeWorker(Worker):
         self.finished.emit()
 
 
+class ReadWorker(Worker):
+    """Legenda de imagem (PGS, de Blu-ray) → texto (SRT), com os mesmos tempos."""
+    started_ep = Signal(object)
+    progress = Signal(object, float)
+    done = Signal(object, object, object, str, str)   # Episode, Track (a de imagem), Path|None, idioma, erro
+    finished = Signal()
+
+    def __init__(self, jobs, folder: Path):
+        super().__init__()
+        self.jobs, self.folder = jobs, folder
+        self.stop = False
+
+    @guarded
+    def work(self):
+        from .ocr import OcrError, available, find_language, ocr_track
+        from .subshift import retimed_cues
+        from .transcribe import transcript_code, write_srt
+        for ep, track in self.jobs:
+            if self.stop:
+                break
+            self.started_ep.emit(ep)
+            lang = track.language
+            try:
+                source = track
+                if lang == "und":
+                    lang = find_language(ep.info, track) or "und"
+                    if available(lang):
+                        source = copy.copy(track)
+                        source.language = lang
+                cues = ocr_track(ep.info, source, lambda f, e=ep: self.progress.emit(e, f), lambda e=ep: self.halted(e))
+                cues = retimed_cues(cues, track)
+                if not cues:
+                    raise OcrError("nenhuma fala ficou dentro do tempo do vídeo")
+                n = f" {track.stream}" if not track.external and sum(t.image and t.language == track.language for t in ep.tracks or []) > 1 else ""
+                dest = self.folder / f"{ep.pair.video.stem}{n and ' faixa'}{n} [lida da imagem].{transcript_code(lang)}.srt"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(write_srt(cues), encoding="utf-8")
+                self.done.emit(ep, track, dest, lang, "")
+            except Exception as e:  # noqa: BLE001
+                if not self.halted(ep):
+                    self.problem(e)
+                self.done.emit(ep, track, None, lang, str(e))
+        self.finished.emit()
+
+
 class DonorWorker(Worker):
     """Lê os outros vídeos (de onde vêm a dublagem e as legendas) e, depois da escolha, tira deles as legendas."""
     done = Signal(object, object, str)           # Episode, MediaInfo | [Track], erro
@@ -866,7 +912,7 @@ class TranslateWorker(Worker):
 
     @guarded
     def work(self):
-        from .subshift import retime
+        from .subshift import retimed_cues
         from .transcribe import subtitle_cues, write_srt
         from .translate import model_for, translate_cues
         for ep, track in self.jobs:
@@ -880,14 +926,7 @@ class TranslateWorker(Worker):
                 out = translate_cues(cues, track.language, model_for(self.model), scene=self.scene(ep),
                                      reviewer=model_for(self.reviewer) if self.reviewer else None,
                                      progress=lambda f, e=ep: self.progress.emit(e, f), should_stop=lambda e=ep: self.halted(e))
-                if track.retimed:                         # a tradução já sai com a sincronia da original
-                    kept = []
-                    for c in out:
-                        t = retime(c.start, c.end, track.offset, track.scale, track.segments)
-                        if t is not None:
-                            c.start, c.end = t
-                            kept.append(c)
-                    out = kept
+                out = retimed_cues(out, track)            # a tradução já sai com a sincronia da original
                 dest = self.folder / f"{ep.pair.video.stem} [tradução].pt-BR.srt"
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text(write_srt(out), encoding="utf-8")
@@ -1002,15 +1041,20 @@ class ModelDownloadWorker(Worker):
     done = Signal(str)          # erro ("" = ok)
     finished = Signal()
 
-    def __init__(self):
+    def __init__(self, extra: str = ""):
         super().__init__()
+        self.extra = extra              # chave de extras.EXTRAS; "" = o modelo da transcrição
         self.stop = False
 
     @guarded
     def work(self):
+        from . import extras
         from .transcribe import download_model
         try:
-            download_model(self.progress.emit, lambda: self.stop)
+            if self.extra:
+                extras.install(self.extra, self.progress.emit, lambda: self.stop)
+            else:
+                download_model(self.progress.emit, lambda: self.stop)
             self.done.emit("")
         except Exception as e:  # noqa: BLE001
             self.problem(e)
@@ -1053,7 +1097,7 @@ DOING = {ProbeWorker: ("Lendo o arquivo", True), DonorWorker: ("Lendo as faixas"
          DownloadWorker: ("Baixando legendas", True), MuxWorker: ("Processando", True), CheckWorker: ("Verificando as legendas", False),
          SyncWorker: ("Sincronizando", False), LanguageWorker: ("Ouvindo o idioma do áudio", False),
          BurnedWorker: ("Procurando legenda na imagem", False)}
-AI_WORKERS = (TranscribeWorker, TranslateWorker, ModelDownloadWorker)     # demorados: têm a fila deles
+AI_WORKERS = (TranscribeWorker, TranslateWorker, ReadWorker, ModelDownloadWorker)     # demorados: têm a fila deles
 _THREADS: list[tuple] = []     # (thread, trabalho) vivos: a aba pode fechar antes de o trabalho perceber
 
 
@@ -4440,6 +4484,9 @@ class Workspace(QWidget):
                 m.addAction("Gerar legenda pelo áudio, na língua falada" + n, lambda: self.transcribe(ready))
                 m.addAction(QIcon.fromTheme("translate", QIcon.fromTheme("preferences-desktop-locale")),
                             "Traduzir legenda para português (Brasil)" + n, lambda: self.translate(ready))
+                if any(is_pgs(t) for ep in ready for t in ep.tracks):
+                    m.addAction(QIcon.fromTheme("text-x-generic"), "Transformar legenda de imagem em texto (SRT)" + n,
+                                lambda: self.read_images(ready))
             series = [ep for ep in sel if ep.pair.key is not None]
             if series:
                 m.addAction(QIcon.fromTheme("edit-rename"), "Mudar a temporada" + (f" ({len(series)})" if len(series) > 1 else "") + "…",
@@ -4715,6 +4762,10 @@ class Workspace(QWidget):
             m.addSeparator()
         if t is not None:
             self.tracks.selectRow(r)
+            if is_pgs(t):
+                m.addAction(QIcon.fromTheme("text-x-generic"), "Transformar em texto (SRT)", lambda: self.read_images([ep], source=t))
+                if len(self.episodes) > 1:
+                    m.addAction("Transformar em texto as legendas de imagem de todos os vídeos da aba", lambda: self.read_images(self.episodes))
             if t.kind == "subtitle" and t.image and t.language not in ("pt-br", "por"):
                 m.addAction(QIcon.fromTheme("translate", QIcon.fromTheme("preferences-desktop-locale")),
                             "Ler esta legenda de imagem e traduzir para português (Brasil)",
@@ -6064,6 +6115,84 @@ class Workspace(QWidget):
         self._next_ai()
         self._ai_notice(worker, f"{len(self.transcribed)} legenda{plural_s(len(self.transcribed))} gerada{plural_s(len(self.transcribed))} pelo áudio.")
 
+    # ---------------------------------------------------------------- legenda de imagem → texto (Tesseract)
+
+    @staticmethod
+    def images_to_read(tracks: list[Track]) -> list[Track]:
+        """As de imagem marcadas; sem nenhuma marcada, a do idioma principal (ou a primeira)."""
+        found = [t for t in tracks if is_pgs(t)]
+        return [t for t in found if t.keep] or [t for t in found if is_main(t.language)][:1] or found[:1]
+
+    def read_images(self, eps, source: Track | None = None):
+        from . import extras
+        from .ocr import _library, available, readable
+        eps = self._not_pending([ep for ep in eps if ep.tracks is not None and ep.info])
+        if not eps:
+            return
+        found = [(ep, t) for ep in eps for t in ([source] if source is not None else self.images_to_read(ep.tracks))]
+        jobs = [(ep, t) for ep, t in found if readable(t.language)]
+        if not jobs:
+            self.say("Ainda não sei ler legenda de imagem em " + ", ".join(sorted({language_name(t.language) for _, t in found})) + "."
+                     if found else "Nenhum desses vídeos tem legenda de imagem de Blu-ray (PGS). As de DVD (VobSub) ainda não dá para ler.",
+                     "warning")
+            return
+        if _library() is None:
+            self.say("Para ler legendas de imagem falta a biblioteca Tesseract. Ela vem junto no Flatpak do ApposoFlix; no Fedora: "
+                     "sudo dnf install tesseract-libs", "warning")
+            return
+        if any(not available(t.language) for _, t in jobs) or (any(t.language == "und" for _, t in jobs)
+                                                               and extras.installed("leitura") is None):
+            size = extras.EXTRAS["leitura"].size / 1e6
+            if QMessageBox.question(self, APP, "Para ler essa legenda faltam os dados do idioma.\n\nBaixar agora o extra “Leitura de "
+                                    f"legendas de imagem” ({size:.0f} MB, do repositório oficial do Tesseract)? É só uma vez, e dá para "
+                                    "remover em Configurações → Tradução e transcrição.") != QMessageBox.Yes:
+                return
+            self._download_model_then(lambda: self.read_images(eps, source), "leitura")
+            return
+        folder = subtitles_dir(self.settings, "geradas")
+
+        def start(jobs):
+            self.read_done, self.ai_finished = 0, set()
+            self._spawn(ReadWorker(jobs, folder), self._read_finished, done=self._image_read,
+                        started_ep=lambda ep: self._ai_step(ep, "lendo a legenda de imagem"),
+                        progress=lambda ep, f: self._ai_step(ep, "lendo a legenda de imagem", f))
+        self._queue_ai(jobs, start, "na fila da leitura…")
+
+    def _image_read(self, ep, source, path, language, error):
+        if ep not in self.episodes or (path is None and self.ai.worker.stop):
+            return
+        self.ai_finished.add(id(ep))
+        if path is None:
+            self._set_status(ep, f"leitura: {error}")
+            return
+        was = next((t for t in ep.tracks if t.path == Path(path)), None)
+        ep.tracks[:] = [t for t in ep.tracks if t is not was]             # lida de novo: entra a versão nova
+        default = source.default or bool(was and was.default)
+        before = len(ep.tracks)
+        self._add_track(ep, Path(path), origin=False, sync=False)
+        if len(ep.tracks) > before:
+            t = ep.tracks[-1]
+            if source.language != "und":
+                t.language = source.language         # senão, vale o que o texto mostrou (com a variante do português)
+            t.title, t.forced, t.sdh = source.title, source.forced, source.sdh
+            if default:                              # a de texto assume o lugar da de imagem
+                for o in ep.tracks:
+                    if o.kind == "subtitle":
+                        o.default = o is t
+            source.keep = source.default = False
+            self.read_done += 1
+        self._set_status(ep, "legenda de imagem virou texto")
+        self._mark(ep)
+        self._refresh_tracks(ep)
+
+    def _read_finished(self):
+        self._ai_ended()
+        worker, n = self.ai.worker, self.read_done
+        text = f"{n} legenda{plural_s(n)} de imagem {'virou' if n == 1 else 'viraram'} texto."
+        self.hint.setText(text + " Confira as falas (📄): a leitura pode trocar uma letra ou outra.")
+        self._next_ai()
+        self._ai_notice(worker, text)
+
     # ---------------------------------------------------------------- tradução (Ollama)
 
     def _translation_ready(self) -> bool:
@@ -6208,27 +6337,27 @@ class Workspace(QWidget):
         if not self.busy_ai() and not worker.stop:
             self.work_done.emit(f"{self.display_name()}: legendas prontas", text)
 
-    def _download_model_then(self, after):
+    def _download_model_then(self, after, extra: str = ""):
         if self.ai.running():
-            self.hint.setText("Espere a tradução terminar para baixar o modelo de transcrição.")
+            self.hint.setText("Espere a tarefa atual terminar para baixar.")
             return
         self.model_error = ""
 
         def step(f):
-            self.ai_label.setText("Baixando o modelo de transcrição")
+            self.ai_label.setText("Baixando os dados de leitura" if extra else "Baixando o modelo de transcrição")
             self.ai_progress.setValue(round(f * 100))
 
         def finished():
             if self.ai.worker.stop:
-                self.hint.setText("Download do modelo parado.")
+                self.hint.setText("Download parado.")
             elif self.model_error:
-                self.say(f"Não deu para baixar o modelo: {self.model_error}", "error")
+                self.say(f"Não deu para baixar: {self.model_error}", "error")
             else:
-                self.hint.setText("Modelo baixado.")
+                self.hint.setText("Download concluído.")
                 after()
             self._next_ai()
         step(0)
-        self._spawn(ModelDownloadWorker(), finished, progress=step, done=lambda err: setattr(self, "model_error", err))
+        self._spawn(ModelDownloadWorker(extra), finished, progress=step, done=lambda err: setattr(self, "model_error", err))
 
     # ---------------------------------------------------------------- aplicar a vários
 

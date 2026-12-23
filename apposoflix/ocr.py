@@ -92,6 +92,11 @@ def find_tessdata(lang: str) -> Path | None:
     return None
 
 
+def readable(language: str) -> bool:
+    """Idioma que dá para ler (com ou sem os dados dele neste computador)."""
+    return language in TESS_LANG
+
+
 def available(language: str) -> bool:
     lang = TESS_LANG.get(language)
     return bool(lang and find_tessdata(lang) and _library())
@@ -297,8 +302,19 @@ def tidy(text: str, english: bool = True) -> str:
             # o "i" inicial das letras sem serifa vira "I" no meio da frase ("What Is this?")
             line = re.sub(r"(?<=[a-z,] )(Is|If|In|It|Into|Its|Sir)\b", lambda m: m.group(1).lower(), line)
             line = re.sub(r"^\.\. ?(?=\w)", "...", line)
+        else:                                       # o "e" e o "o" inclinados viram "€" e "O"
+            line = re.sub(r"€(?= ?[^\W\d])", "e", line)
+            line = re.sub(r"(?<=[A-Za-zÀ-ÿ])O(?=[a-zà-ÿ])", "o", line)
+            line = re.sub(r"(?<=[a-zà-ÿ] )O(?= [a-zà-ÿ])", "o", line)
         lines.append(line)
     return "\n".join(lines)
+
+
+def find_language(info: MediaInfo, track: Track) -> str:
+    """Idioma de uma legenda de imagem que não diz qual é: lê umas falas com os dados de inglês (servem para qualquer
+    língua de letras latinas, só perdem acentos) e olha as palavras. "" se não der para saber."""
+    from .burned import language_of
+    return language_of([c.text for c in ocr_track(info, track, limit=60)])
 
 
 def ocr_track(info: MediaInfo, track: Track, progress=None, should_stop=lambda: False, limit: int = 0) -> list[Cue]:

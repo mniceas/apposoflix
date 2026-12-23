@@ -252,7 +252,8 @@ def start_dir(settings: QSettings) -> str:
 OUTPUT_CHOICES = {
     "container": (("MKV (aceita tudo)", "mkv"), ("MP4", "mp4")),
     "compress": (("Não (rápido, sem perda)", None), ("AV1 alta qualidade", "high"),
-                 ("AV1 equilibrado (~10–15%)", "balanced"), ("AV1 compacto", "compact")),
+                 ("AV1 equilibrado (~10–15%)", "balanced"), ("AV1 compacto", "compact"),
+                 ("AV1 mais rápido (1/3 menos tempo, arquivo um pouco maior)", "fast")),
     "out_mode": (("Na mesma pasta do vídeo", "same"), ("Numa pasta nova junto do vídeo", "subfolder"),
                  ("Em outra pasta…", "custom"), ("Pastas %DO%, junto do vídeo", "library_here"),
                  ("Na biblioteca %DO%", "library")),
@@ -270,7 +271,7 @@ def output_choices(key: str) -> tuple:
 
 
 # na aba a coluna é estreita: o nome curto na opção e o completo na dica
-SHORT_CHOICES = {"compress": {None: "Não (sem perda)", "balanced": "AV1 equilibrado"},
+SHORT_CHOICES = {"compress": {None: "Não (sem perda)", "balanced": "AV1 equilibrado", "fast": "AV1 mais rápido"},
                  "out_mode": {"same": "Na mesma pasta", "subfolder": "Numa pasta nova", "library_here": "Pastas %DO%", "library": "Biblioteca %DO%"},
                  "name_mode": {"{jellyfin}": "Padrão %DO%"},
                  "title_mode": {"keep": "Manter o atual", "name": "Usar o nome novo"}}

@@ -145,3 +145,16 @@ def read_cues(path: Path) -> list[tuple[float, float]]:
                 except (AttributeError, ValueError):
                     pass
     return [(a, b) for a, b in out if b > a]
+
+
+def retimed_cues(cues: list, track) -> list:
+    """As falas com a sincronia da faixa (offset, scale, segments); as de cenas que o vídeo não tem saem."""
+    if not track.retimed:
+        return cues
+    kept = []
+    for c in cues:
+        t = retime(c.start, c.end, track.offset, track.scale, track.segments)
+        if t is not None:
+            c.start, c.end = t
+            kept.append(c)
+    return kept

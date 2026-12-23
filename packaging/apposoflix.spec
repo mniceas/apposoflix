@@ -1,5 +1,5 @@
 Name:           apposoflix
-Version:        0.6.9
+Version:        0.6.10
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
 # o app é GPL-3.0-only; o pykakasi que vai junto é GPL-3.0-or-later
@@ -25,6 +25,7 @@ Recommends:     glib2
 # ler legenda de imagem (PGS de Blu-ray) como texto
 Recommends:     tesseract-libs
 Recommends:     tesseract-langpack-eng
+Recommends:     tesseract-langpack-por
 # gerar legenda pelo áudio (whisper-cli)
 Recommends:     apposoflix-whisper
 
@@ -71,6 +72,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 %{_datadir}/apposoflix/
 
 %changelog
+* Wed Dec 23 2026 Matheus Nicéas - 0.6.10-1
+- Legenda de imagem (PGS) vira texto; leitura também em português
+- Opção de compressão AV1 mais rápida
+
 * Wed Dec 23 2026 Matheus Nicéas - 0.6.9-1
 - Etiquetas de MKV alteradas no próprio arquivo, sem copiar o vídeo
 - Nomes de grupo e de site saem do nome das faixas; pastas abrem mais rápido

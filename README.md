@@ -12,6 +12,7 @@ organiza **tudo de uma vez**, de um filme só a uma coleção inteira. Gera MKV 
 
 - **Juntar legendas em lote**: cada uma vai para o seu filme ou episódio, mesmo com nomes diferentes.
 - **Escolher áudios e legendas**: manter, ordenar, marcar padrão e forçada, e aplicar a todos os vídeos.
+- **Transformar legenda de imagem** (Blu-ray) em texto.
 - **Juntar dois vídeos**: a imagem de um arquivo com o áudio e as legendas de outro, já em sincronia.
 - **Sincronizar sozinho**: corrige atraso, taxa de quadros e legenda de outra versão do vídeo.
 - **Buscar legendas** no OpenSubtitles, com a mais parecida com o seu vídeo já recomendada.
@@ -30,11 +31,11 @@ Baixe em [releases](https://github.com/mniceas/apposoflix/releases/latest).
 
 **Flatpak** (qualquer distribuição):
 
-    flatpak install --user ApposoFlix-0.6.9.flatpak
+    flatpak install --user ApposoFlix-0.6.10.flatpak
 
 **RPM** (Fedora; o segundo pacote é opcional, para gerar legenda pelo áudio):
 
-    sudo dnf install ./apposoflix-0.6.9-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
+    sudo dnf install ./apposoflix-0.6.10-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
 
 ## Aprender a usar
 

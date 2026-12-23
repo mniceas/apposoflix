@@ -1345,7 +1345,7 @@ class SettingsDialog(QDialog):
         for r, e in enumerate(extras.EXTRAS.values()):
             has = extras.installed(e.key) is not None
             state = ("✔ sim" if extras.removable(e.key) else "✔ pelo sistema") if has else "não"
-            for c, text in enumerate((e.title, size_text(extras.used(e.key) or e.size), state, e.what)):
+            for c, text in enumerate((e.title, small_size(extras.used(e.key) or e.size), state, e.what)):
                 item = QTableWidgetItem(text)
                 item.setData(Qt.UserRole, e.key)
                 t.setItem(r, c, item)
@@ -1393,7 +1393,7 @@ class SettingsDialog(QDialog):
             QMessageBox.information(self, self.windowTitle(), "Espere a tradução ou a transcrição terminar.")
             return
         e = extras.EXTRAS[key]
-        if QMessageBox.question(self, self.windowTitle(), f"Remover “{e.title}” e liberar {size_text(extras.used(key))}?\n\n"
+        if QMessageBox.question(self, self.windowTitle(), f"Remover “{e.title}” e liberar {small_size(extras.used(key))}?\n\n"
                                 "Dá para instalar de novo aqui quando quiser.") != QMessageBox.Yes:
             return
         installer().start(EXTRA + key, remove=True)

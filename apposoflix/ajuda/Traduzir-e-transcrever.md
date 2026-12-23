@@ -10,8 +10,19 @@ Os comandos estão no botão direito dos vídeos:
 | Nenhuma legenda | *Gerar legenda em português pelo áudio* (transcreve e traduz) |
 | Nenhuma, e você quer na língua falada | *Gerar legenda pelo áudio, na língua falada* |
 | Só legenda de imagem (PGS, de Blu-ray) em inglês | *Traduzir*: o texto é lido antes com o Tesseract |
+| Legenda de imagem no seu idioma | *Transformar legenda de imagem em texto (SRT)* |
 
 A tradução é sempre para português do Brasil, o único idioma em que foi testada.
+
+## Legenda de imagem vira texto
+As legendas de Blu-ray (PGS) são **imagens**, não texto: não dá para editar, não cabem em MP4 e alguns aparelhos não mostram. Clique com o botão direito na legenda, ou nos vídeos da lista, e escolha **Transformar em texto (SRT)**.
+
+- A legenda nova entra como faixa, com os mesmos tempos e no lugar da de imagem, que fica desmarcada. Nada muda no vídeo até você processar.
+- Leva poucos segundos por filme (cerca de 900 falas em 4 a 14 s) e roda no seu computador.
+- Lê português, inglês, espanhol, francês, alemão e italiano. Se faltar um idioma, o app oferece um download de 14 MB, que você remove quando quiser em *Configurações → Tradução e transcrição → Extras opcionais*.
+- Pode trocar uma letra ou outra, principalmente em itálico: confira as falas (📄).
+
+As de DVD (VobSub) ainda não dá para ler.
 
 ## Outros idiomas: japonês, chinês, coreano, hindi…
 A transcrição entende dezenas de idiomas. Antes de transcrever, o app **ouve o áudio** para saber a língua falada (veja [[Faixas e idiomas]]). Assim a abertura cantada ou um trecho em outra língua não engana o modelo.

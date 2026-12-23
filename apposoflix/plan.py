@@ -29,7 +29,10 @@ AV1_PRESETS = {
     "high":     {"libsvtav1": 26, "av1_vaapi": 75},
     "balanced": {"libsvtav1": 32, "av1_vaapi": 95},
     "compact":  {"libsvtav1": 38, "av1_vaapi": 125},
+    "fast":     {"libsvtav1": 32, "av1_vaapi": 95},       # na placa de vídeo, igual ao equilibrado
 }
+# Medido em 7 vídeos 1080p (8 s cada), 8 × 6: 34% menos tempo, arquivo 7–28% maior e VMAF 0,3–1,2 menor → só como opção
+AV1_SPEED = {"fast": "8"}
 # Códigos ISO 639-2 → chave em LANGUAGES (para mostrar o nome do idioma das faixas do vídeo)
 _CODE_TO_KEY = {"por": "por", "pob": "pt-br", "eng": "eng", "spa": "spa", "jpn": "jpn", "fre": "fre", "fra": "fre",
                 "ger": "ger", "deu": "ger", "ita": "ita", "kor": "kor", "chi": "chi", "zho": "chi", "rus": "rus"}
@@ -230,7 +233,7 @@ class Options:
     container: str = "mkv"                  # mkv | mp4
     video: str = "copy"                     # copy | av1
     av1_encoder: str = "libsvtav1"          # libsvtav1 (CPU, menor e melhor) | av1_vaapi (GPU, ~10x mais rápida)
-    av1_preset: str = "balanced"            # high | balanced | compact (ver AV1_PRESETS)
+    av1_preset: str = "balanced"            # high | balanced | compact | fast (ver AV1_PRESETS)
     output_mode: str = "same"               # same (pasta do vídeo) | subfolder (pasta nova lá dentro) | custom
     output_dir: Path | None = None          # para custom
     source_root: Path | None = None         # custom: recria as subpastas a partir daqui (S1/, S2/…)
@@ -438,7 +441,7 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
             continue
         name = t.path.name if t.external else f"{language_name(t.language)} {t.describe_format()}"
         if t.kind == "subtitle" and mp4 and t.image:
-            w.append(f"legenda de imagem ({name}) não cabe em MP4: ficou de fora (use MKV)")
+            w.append(f"legenda de imagem ({name}) não cabe em MP4: ficou de fora (use MKV" + (", ou botão direito nela → Transformar em texto)" if t.codec in ("hdmv_pgs_subtitle", "pgssub", "sup") else ")"))
             continue
         if t.kind == "audio" and mp4 and t.codec in MP4_BAD_AUDIO:
             err.append(f"o áudio {name} não é compatível com MP4 (use MKV para não recomprimir)")
@@ -525,7 +528,7 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
             args += ["-vf", "format=nv12|vaapi,hwupload", "-c:v", "av1_vaapi", "-rc_mode", "CQP",
                      "-global_quality", str(q)]
         else:
-            args += ["-c:v", "libsvtav1", "-crf", str(q), "-preset", "6",
+            args += ["-c:v", "libsvtav1", "-crf", str(q), "-preset", AV1_SPEED.get(opt.av1_preset, "6"),
                      "-pix_fmt", "yuv420p10le", "-svtav1-params", "tune=0"]
     else:
         args += ["-c:v", "copy"]

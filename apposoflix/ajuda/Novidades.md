@@ -1,8 +1,13 @@
-# Novidades da versão 0.6.9
+# Novidades da versão 0.6.10
 
 As versões anteriores, com os pacotes para baixar, estão nas [releases do GitHub](https://github.com/mniceas/apposoflix/releases). Para atualizar sem sair do app: o botão **Procurar atualização**, no canto direito da barra de cima (veja [[Instalação]]).
 
 ## Nesta versão
+- **Legenda de imagem vira texto**: as legendas de Blu-ray (PGS) viram SRT em segundos, com os mesmos tempos. Dá para editar, traduzir e usar em MP4. Botão direito na legenda, ou em vários vídeos de uma vez. Veja [[Traduzir e transcrever]].
+- **Lê português, inglês, espanhol, francês, alemão e italiano**. Se faltar um idioma, o app oferece baixar (14 MB), e dá para remover.
+- **AV1 mais rápido**: uma opção nova em *Comprimir vídeo*, com 1/3 menos tempo e arquivo um pouco maior. Veja [[Formatos e compressão]].
+
+## Etiquetas na hora (0.6.9)
 - **Etiquetas na hora, sem copiar o vídeo**: quando só mudam idioma, nome, padrão ou forçada de um MKV que você ia substituir, o app altera o próprio arquivo, em menos de um segundo. Vídeo, áudio e legendas não são tocados, e o app confere o resultado; se algo não bate, desfaz. Veja [[Faixas e idiomas]].
 - **Nomes de faixa limpos**: "[Grupo]_CR_AAC" e "DTS 1509 Kbps" viram o nome do idioma. Nomes úteis, como "Comentários do diretor", ficam. A verificação da biblioteca também aponta esses vídeos.
 - **Pastas abrem até 5 vezes mais rápido**: os vídeos são lidos em paralelo. Listas com centenas de vídeos não prendem mais a janela.
@@ -18,8 +23,3 @@ As versões anteriores, com os pacotes para baixar, estão nas [releases do GitH
 - **Um painel no lugar da janela**: as novidades descem do próprio botão, que fica pintado de verde. Clicar fora fecha, e o andamento aparece no botão enquanto você usa o app.
 - **Pular esta versão** tira o verde do botão até sair a próxima.
 - **O Discover também avisa** das versões novas do ApposoFlix.
-
-## Correções
-- Atualizar pelo Discover não mudava a versão, ou deixava duas cópias do app. Se foi o seu caso, veja [[Instalação]].
-- O painel de novidades não mostra mais uma imagem quebrada nem uma barra de rolagem horizontal.
-- Em janelas estreitas, o botão de atualizar não sai mais da barra.

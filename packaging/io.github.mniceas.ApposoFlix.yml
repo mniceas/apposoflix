@@ -111,7 +111,7 @@ modules:
       - /bin/main
       - /bin/bench
 
-  # OCR das legendas de imagem (PGS de Blu-ray): só a biblioteca do Tesseract e os dados de inglês
+  # OCR das legendas de imagem (PGS de Blu-ray): só a biblioteca do Tesseract e os dados de português e inglês
   - name: leptonica
     buildsystem: cmake-ninja
     builddir: true
@@ -154,11 +154,14 @@ modules:
   - name: tessdata
     buildsystem: simple
     build-commands:
-      - install -Dm644 eng.traineddata -t /app/share/tessdata
+      - install -Dm644 eng.traineddata por.traineddata -t /app/share/tessdata
     sources:
       - type: file
         url: https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/eng.traineddata
         sha256: 7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2
+      - type: file
+        url: https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/por.traineddata
+        sha256: c4932b937207a9514b7514d518b931a99938c02a28a5a5a553f8599ed58b7deb
 
   # nomes japoneses em letras latinas ("黄金の風" → "ougon no kaze"), para achar a temporada pelo nome; só Python
   - name: pykakasi

@@ -1,4 +1,5 @@
 """Leitura de legenda de imagem (PGS) montada aqui mesmo, sem arquivo de verdade."""
+import itertools
 import struct
 import unittest
 from pathlib import Path
@@ -17,8 +18,12 @@ def seg(pts, kind, body):
 def rle(img):
     out = bytearray()
     for row in img:
-        for c in row:
-            out += bytes([c]) if c else b"\x00\x01"
+        for c, run in itertools.groupby(row):
+            n = len(list(run))
+            while n > 0:                      # até 63 por vez: 0, quantos (transparente) ou 0, 0x80 + quantos, cor
+                k = min(n, 63)
+                out += bytes([0, 0x80 | k, c]) if c else bytes([0, k])
+                n -= k
         out += b"\x00\x00"
     return bytes(out)
 
