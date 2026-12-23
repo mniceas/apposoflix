@@ -450,6 +450,47 @@ class ConferirTest(unittest.TestCase):
         self.settled(w.ws)
         self.assertEqual(len(w.ws.episodes), 4)
 
+    def test_por_problema_uma_aba_para_todos(self):
+        """Duas séries com o mesmo problema: uma aba só, e só aquele problema entra nela."""
+        from PySide6.QtCore import Qt
+        other = self.root / "Séries/Kazemori/Season 01/Kazemori S01E01.mkv"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(self.made["S01E03.mkv"])
+        w = self.window()
+        w.check_library()
+        c = w.checker
+        c.by.setCurrentIndex(c.by.findData("problema"))
+        c.go.click()
+        self.wait(lambda: c.scan is None)
+        groups = {c.tree.topLevelItem(i).data(0, Qt.UserRole + 1): c.tree.topLevelItem(i) for i in range(c.tree.topLevelItemCount())}
+        only = next(g for t, g in groups.items() if t and t.startswith("Legenda só em outro idioma"))
+        self.assertEqual((only.childCount(), only.text(1)), (2, "Kazemori, Teste"))
+        self.assertTrue(any(t and t.startswith("Nome ou pasta") for t in groups))         # sem o ano: outro grupo
+        only.setCheckState(0, Qt.Checked)
+        self.assertEqual(c.open_btn.text(), "Corrigir os marcados (2)")
+        c.open_btn.click()
+        ws = w.ws
+        self.settled(ws)
+        self.assertEqual((len(w.workspaces()), sorted(ep.pair.video.name for ep in ws.episodes)), (1, ["Kazemori S01E01.mkv", "Teste S01E03.mkv"]))
+        text, buttons = self.bar(ws)
+        self.assertIn("Legenda só em outro idioma", text)
+        self.assertTrue({"Traduzir", "Buscar legendas"} <= set(buttons))
+        self.assertEqual(ws.fix_roots, {})                                               # o nome não estava no pedido: ninguém muda de pasta
+        self.assertEqual(ws.planned_output(ws.episodes[0]), ws.episodes[0].pair.video)
+        # a escolha fica lembrada, e um vídeo marcado em dois problemas entra uma vez só
+        c = w._checker()
+        self.assertTrue(c.by_problem())
+
+    def test_problemas_separados(self):
+        from apposoflix.check import Found
+        from apposoflix.check_ui import ORDER, SHORT, lacks
+        v = Path("/x/a.mkv")
+        for kind in SHORT:                                                                # todo tipo tem título e lugar na ordem
+            for title in lacks([Found(v, kind, "áudio sem idioma, título interno de download")]):
+                self.assertTrue(any(title.startswith(o) for o in ORDER), title)
+        got = lacks([Found(v, "dados", "áudio sem idioma, título interno de download"), Found(v, "sem", "nenhuma legenda")])
+        self.assertEqual([f[0].reason for f in got.values()], ["áudio sem idioma", "título interno de download", "nenhuma legenda"])
+
     def test_um_arquivo_certo(self):
         good = self.root / "Séries/Boa (2020)/Season 01/Boa S01E01.mkv"
         good.parent.mkdir(parents=True)

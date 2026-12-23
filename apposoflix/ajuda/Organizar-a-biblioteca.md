@@ -34,7 +34,18 @@ Em *Configurações → Pastas → Organizar para*. No *Automático*, o app usa 
 Trocar de programa não renomeia o que já existe: se a obra já tem pasta com o número do TMDB, os episódios novos vão para ela.
 
 ### O que é o `[tmdbid-…]`?
-É o número da obra no TMDB. Não é obrigatório, mas o programa de mídia o usa para identificar a obra certa sem depender do nome, o que evita confusão com remakes, títulos repetidos e nomes traduzidos. Ele aparece só no nome da pasta. Sem a chave do TMDB configurada, a pasta sai sem o número.
+É o número da obra no TMDB. Não é obrigatório, mas o programa de mídia o usa para identificar a obra certa sem depender do nome, o que evita confusão com remakes, títulos repetidos e nomes traduzidos. Ele aparece no nome da pasta e no arquivo `.nfo` (abaixo). Sem a chave do TMDB configurada, a pasta sai sem o número.
+
+### O arquivo `.nfo`
+Junto do vídeo pronto, o app grava um arquivo pequeno só com o número da obra: `tvshow.nfo` na pasta da série, ou `Filme.nfo` ao lado do filme. Com ele, o programa de mídia acha a obra certa mesmo que o nome da pasta não ajude, e baixa ele mesmo o pôster e a sinopse. Testado no Jellyfin 12.4; no Kodi, Emby e Plex ainda não.
+
+- Precisa da obra identificada no TMDB. Um `.nfo` que já existe nunca é trocado.
+- Se a pasta não tem o nome da série (Downloads, por exemplo), o `tvshow.nfo` não é gravado: valeria para tudo o que está ali.
+- Para vídeos que você não vai processar: botão direito → *Gravar o código da obra (.nfo)*.
+- Se a obra saiu errada, apague o `.nfo` antes de corrigir no programa de mídia: ele vale mais do que a busca.
+- Para desligar: *Configurações → Pastas*.
+
+O pôster e a sinopse não são gravados porque os termos do TMDB não permitem guardá-los.
 
 Evite renomear a pasta depois que ela já está na biblioteca: o programa pode tratá-la como uma obra nova.
 

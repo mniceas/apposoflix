@@ -1,8 +1,12 @@
-# Novidades da versão 0.6.10
+# Novidades da versão 0.6.11
 
 As versões anteriores, com os pacotes para baixar, estão nas [releases do GitHub](https://github.com/mniceas/apposoflix/releases). Para atualizar sem sair do app: o botão **Procurar atualização**, no canto direito da barra de cima (veja [[Instalação]]).
 
 ## Nesta versão
+- **Lista do que falta, por problema**: em *Verificar → Biblioteca*, escolha *Mostrar: Por problema*. Todos os vídeos sem legenda no seu idioma, ou com áudio sem idioma, abrem juntos numa aba só, com o botão que resolve todos de uma vez. Veja [[Verificar os vídeos]].
+- **Código da obra junto do vídeo**: um arquivo `.nfo` pequeno diz ao programa de mídia qual é a série ou o filme, e ele baixa pôster e sinopse mesmo que o nome da pasta não ajude. Dá para desligar. Veja [[Organizar a biblioteca]].
+
+## Legenda de imagem vira texto (0.6.10)
 - **Legenda de imagem vira texto**: as legendas de Blu-ray (PGS) viram SRT em segundos, com os mesmos tempos. Dá para editar, traduzir e usar em MP4. Botão direito na legenda, ou em vários vídeos de uma vez. Veja [[Traduzir e transcrever]].
 - **Lê português, inglês, espanhol, francês, alemão e italiano**. Se faltar um idioma, o app oferece baixar (14 MB), e dá para remover.
 - **AV1 mais rápido**: uma opção nova em *Comprimir vídeo*, com 1/3 menos tempo e arquivo um pouco maior. Veja [[Formatos e compressão]].

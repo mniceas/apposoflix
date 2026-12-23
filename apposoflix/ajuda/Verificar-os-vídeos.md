@@ -34,6 +34,9 @@ Se for uma série só, ela já abre, com **uma aba por temporada**. Se forem vá
 
 ![Resultado por série e filme](verificar.jpg)
 
+### O mesmo problema na biblioteca inteira
+Em *Mostrar*, troque *Por série ou filme* por **Por problema**. A lista passa a ter um grupo para cada coisa que falta: sem legenda no seu idioma, áudio sem idioma marcado, nome fora do padrão… Marque um grupo (ou só alguns vídeos dele) e clique em *Corrigir os marcados*: todos abrem juntos numa aba, e o botão do painel vale para todos de uma vez. A correção mexe só no problema escolhido; por exemplo, dizer o idioma do áudio não muda nenhum vídeo de pasta.
+
 ## 3. Resolva o que falta
 A aba traz todos os vídeos com problema. O painel em cima da lista diz quantos estão prontos e o que falta, com o botão que resolve cada coisa. A coluna *Status* mostra o mesmo, vídeo a vídeo.
 

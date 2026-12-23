@@ -72,6 +72,11 @@ def tags_in_place(settings: QSettings) -> bool:
     return settings.value("saida/so_etiquetas", True, type=bool)
 
 
+def write_nfo(settings: QSettings) -> bool:
+    """Deixar junto do vídeo pronto um .nfo só com o código da obra no TMDB (nfo.py)."""
+    return settings.value("pastas/nfo", True, type=bool)
+
+
 def only_my_languages(settings: QSettings) -> bool:
     """Abrir os vídeos só com as legendas dos idiomas preferidos marcadas."""
     return settings.value("legendas/so_meus_idiomas", False, type=bool)

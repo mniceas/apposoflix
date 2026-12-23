@@ -4,19 +4,20 @@ Não altera nada: cada obra marcada abre numa aba, com o que dá para resolver j
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QMenu, QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem,
+    QCheckBox, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QMenu, QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget,
 )
 
 from . import config, library, tema
 from .check import Found, What, check
 from .library import identify
-from .naming import episode_key
+from .naming import PREFERRED, episode_key, in_text
 from .settings_ui import Check
 from .steps import Step
 
@@ -26,6 +27,31 @@ SHORT = {"erro": "não abriu", "sincronia": "fora de sincronia", "maquina": "leg
          "dados": "dados incompletos", "comentario": "áudio de comentários", "nomes": "nome ou pasta fora do padrão"}
 MOVIES = "Filmes"
 SEASON = " — temporada "
+NO_AUDIO = "áudio sem idioma"
+
+
+def lacks(found: list[Found]) -> dict[str, list[Found]]:
+    """Os problemas de um vídeo, um grupo para cada: título na lista “por problema” → o que corrigir (só daquilo)."""
+    main = in_text(PREFERRED[0])
+    titles = {"sem": f"Sem legenda em {main}", "outro": f"Legenda só em outro idioma, falta em {main}",
+              "semidioma": "Legenda sem idioma marcado", "sincronia": "Legenda fora de sincronia", "maquina": "Legenda automática com defeito",
+              "literal": "Tradução parece ruim", "solta": "Legenda em arquivo separado, fora do vídeo", "duvida": "Sincronia sem certeza",
+              "comentario": "Áudio de comentários", "nomes": "Nome ou pasta fora do padrão", "erro": "Não abriu"}
+    out: dict[str, list[Found]] = {}
+    for f in found:
+        if f.kind == "dados":                        # junta coisas diferentes num item só
+            audio, rest = NO_AUDIO in f.reason, ", ".join(x for x in f.reason.split(", ") if x != NO_AUDIO)
+            if audio:
+                out["Áudio sem idioma marcado"] = [replace(f, reason=NO_AUDIO)]
+            if rest:
+                out["Título, nome ou idioma das faixas por arrumar"] = [replace(f, reason=rest)]
+        elif f.kind != "ok":
+            out[titles[f.kind]] = [f]
+    return out
+
+
+ORDER = ("Sem legenda", "Legenda só", "Áudio sem", "Legenda sem", "Legenda fora", "Legenda automática", "Tradução", "Legenda em", "Sincronia",
+         "Áudio de", "Título", "Nome", "Não abriu")
 
 
 def work_of(video: Path) -> str:
@@ -64,6 +90,7 @@ class CheckWindow(QDialog):
         self.skip = self.changed = False      # pulou a segunda parte; a lista está atrasada
         self.clock = QTimer(self, interval=1000)
         self.clock.timeout.connect(self._tick)
+        self.shown: dict[str, dict[Path, list[Found]]] = {}      # o que está na lista: grupo → vídeo → achados
         self.straight = False                 # pasta ou arquivo: uma obra só com problema já abre na aba
         lay = QVBoxLayout(self)
         self.head = QLabel()
@@ -118,6 +145,20 @@ class CheckWindow(QDialog):
         lay.addLayout(row)
         lay.addWidget(self.now)
 
+        self.by = QComboBox()
+        self.by.addItem("Por série ou filme", "obra")
+        self.by.addItem("Por problema", "problema")
+        self.by.setToolTip("Por série ou filme: cada obra abre numa aba, com tudo o que ela precisa.\n"
+                           "Por problema: todos os vídeos com o mesmo problema, da biblioteca inteira, abrem juntos numa aba só e são\n"
+                           "resolvidos de uma vez. A correção mexe só nesse problema.")
+        self.by.setCurrentIndex(max(self.by.findData(settings.value("janela/verificar_por", "obra")), 0))
+        self.by.currentIndexChanged.connect(self._regroup)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Mostrar:"))
+        row.addWidget(self.by)
+        row.addStretch(1)
+        lay.addLayout(row)
+
         self.tree = QTreeWidget()
         self.tree.setItemDelegateForColumn(0, tema.CheckGap(self.tree))
         self.tree.setHeaderLabels(["Série ou filme", "O que foi encontrado"])
@@ -131,8 +172,7 @@ class CheckWindow(QDialog):
         self.tree.customContextMenuRequested.connect(self._menu)
         lay.addWidget(self.tree, 1)
         row = QHBoxLayout()
-        tip = QLabel("Cada série ou temporada abre numa aba, com o que dá para resolver já resolvido. Nada muda nos arquivos antes de você "
-                     "clicar em Processar.")
+        tip = self.tip = QLabel()
         tip.setWordWrap(True)
         tema.style(tip, "color: palette(placeholder-text);")
         row.addWidget(tip, 1)
@@ -144,6 +184,7 @@ class CheckWindow(QDialog):
         for b in (self.go, self.halt, self.open_btn):
             b.setAutoDefault(False)
         self.resize(940, 640)
+        self._name_view()
         self.library()
 
     # ---------------------------------------------------------------- o que verificar
@@ -245,7 +286,36 @@ class CheckWindow(QDialog):
             self.now.setText(self.step.text())
         if self.changed:
             self.changed = False
-            self._fill(self.works())
+            self._fill(self.groups())
+
+    def by_problem(self) -> bool:
+        return self.by.currentData() == "problema"
+
+    def _name_view(self):
+        problem = self.by_problem()
+        self.tree.setHeaderLabels(["Problema", "Série ou filme"] if problem else ["Série ou filme", "O que foi encontrado"])
+        self.tip.setText(("Os vídeos marcados abrem juntos numa aba, e o painel dela traz o botão que resolve todos de uma vez. " if problem else
+                          "Cada série ou temporada abre numa aba, com o que dá para resolver já resolvido. ")
+                         + "Nada muda nos arquivos antes de você clicar em Reprocessar.")
+
+    def _regroup(self, *_):
+        self.settings.setValue("janela/verificar_por", self.by.currentData())
+        self._name_view()
+        self.tree.clear()                     # o que estava marcado era de outro jeito de separar
+        self._fill(self.groups())
+        self._refresh()
+
+    def groups(self) -> dict[str, list[list[Found]]]:
+        return self.problems() if self.by_problem() else self.works()
+
+    def problems(self) -> dict[str, list[list[Found]]]:
+        """Problema → os vídeos da biblioteca inteira que têm ele, cada um só com esse problema."""
+        out: dict[str, list[list[Found]]] = {}
+        for video in sorted(self.results):
+            for title, found in lacks(self.results[video]).items():
+                out.setdefault(title, []).append(found)
+        rank = lambda title: next(i for i, start in enumerate(ORDER) if title.startswith(start))   # noqa: E731
+        return dict(sorted(out.items(), key=lambda x: rank(x[0])))
 
     def works(self) -> dict[str, list[list[Found]]]:
         """Obra (ou temporada, se houver mais de uma) → vídeos com problema, em ordem."""
@@ -273,7 +343,7 @@ class CheckWindow(QDialog):
             self._idle(f"Não deu para terminar: {out}")
             return
         works = self.works()
-        self._fill(works)
+        self._fill(self.groups())
         bad = sum(map(len, works.values()))
         if not out:
             self._idle("Nenhum vídeo encontrado.")
@@ -304,15 +374,20 @@ class CheckWindow(QDialog):
         blocked = self.tree.blockSignals(True)
         groups = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
         was_open = {g.data(0, Qt.UserRole + 1): g.isExpanded() for g in groups}          # a lista se refaz enquanto a pessoa mexe
-        chosen = {f[0].video for videos in self.checked().values() for f in videos}
+        chosen = {(title, f[0].video) for title, videos in self.checked().items() for f in videos}
         scroll = self.tree.verticalScrollBar().value()
         self.tree.clear()
+        self.shown = {title: {f[0].video: f for f in videos} for title, videos in works.items()}
+        problem = self.by_problem()
         for title, videos in works.items():
             kinds: dict[str, int] = {}
             for found in videos:
                 for f in found:
                     kinds[f.kind] = kinds.get(f.kind, 0) + 1
             text = " · ".join(f"{kinds[k]} {SHORT[k]}" for k in SHORT if k in kinds)
+            if problem:
+                names = list(dict.fromkeys(self._name(f[0].video) for f in videos))
+                text = ", ".join(names[:4]) + (f" e mais {len(names) - 4}" if len(names) > 4 else "")
             g = QTreeWidgetItem(self.tree, [f"{title} ({len(videos)})", text])
             font = g.font(0)
             font.setBold(True)
@@ -322,13 +397,14 @@ class CheckWindow(QDialog):
             g.setFlags(g.flags() | Qt.ItemIsAutoTristate | Qt.ItemIsUserCheckable)
             for found in videos:
                 v = found[0].video
-                it = QTreeWidgetItem(g, [v.name, " · ".join(SHORT[k] for k in SHORT if any(f.kind == k for f in found))])
+                it = QTreeWidgetItem(g, [v.name, f"{self._name(v)} — {found[0].reason}" if problem else
+                                         " · ".join(SHORT[k] for k in SHORT if any(f.kind == k for f in found))])
                 it.setData(0, Qt.UserRole, v)
                 it.setToolTip(0, str(v))
                 it.setToolTip(1, "\n".join(f"{SHORT[f.kind]}: {f.reason}" for f in found))
                 if found[0].kind != "erro":
-                    it.setCheckState(0, Qt.Checked if v in chosen else Qt.Unchecked)
-            g.setExpanded(was_open.get(title, len(works) <= 2))
+                    it.setCheckState(0, Qt.Checked if (title, v) in chosen else Qt.Unchecked)
+            g.setExpanded(was_open.get(title, not problem and len(works) <= 2))
         right = [v for v, f in self.results.items() if f[0].kind == "ok"]
         if right:
             g = QTreeWidgetItem(self.tree, [f"Tudo certo ({len(right)})", ""])
@@ -338,20 +414,24 @@ class CheckWindow(QDialog):
         self.tree.verticalScrollBar().setValue(scroll)
         self.tree.blockSignals(blocked)
 
+    @staticmethod
+    def _name(video: Path) -> str:
+        return identify(video, episode_key(video)).title
+
     def checked(self) -> dict[str, list[list[Found]]]:
         out = {}
         for i in range(self.tree.topLevelItemCount()):
             g = self.tree.topLevelItem(i)
             title = g.data(0, Qt.UserRole + 1)
             if title is not None:
-                chosen = [self.results[g.child(j).data(0, Qt.UserRole)] for j in range(g.childCount())
+                chosen = [self.shown[title][g.child(j).data(0, Qt.UserRole)] for j in range(g.childCount())
                           if g.child(j).flags() & Qt.ItemIsUserCheckable and g.child(j).checkState(0) == Qt.Checked]
                 if chosen:
                     out[title] = chosen
         return out
 
     def _refresh(self, *_):
-        n = sum(map(len, self.checked().values())) if self.scan is None else 0
+        n = len({f[0].video for videos in self.checked().values() for f in videos}) if self.scan is None else 0
         self.open_btn.setEnabled(n > 0)
         self.open_btn.setText("Corrigir os marcados" + (f" ({n})" if n else ""))
         self.go.setEnabled(self.scan is None and (self.straight or any(cb.isChecked() for cb in self.shelves.values())))
@@ -359,7 +439,14 @@ class CheckWindow(QDialog):
     # ---------------------------------------------------------------- abrir para corrigir
 
     def _open_checked(self):
-        self._open(self.checked())
+        chosen = self.checked()
+        if self.by_problem():                 # uma aba para tudo; quem está em dois problemas entra uma vez, com os dois
+            merged: dict[Path, list[Found]] = {}
+            for videos in chosen.values():
+                for found in videos:
+                    merged.setdefault(found[0].video, []).extend(found)
+            chosen = {" + ".join(chosen): list(merged.values())} if merged else {}
+        self._open(chosen)
 
     def _open(self, works: dict[str, list[list[Found]]]):
         for title, videos in works.items():

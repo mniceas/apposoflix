@@ -937,6 +937,12 @@ class SettingsDialog(QDialog):
         self.media_note = note("")
         f.addRow(self.media_note)
         self._media_example()
+        self.nfo = QCheckBox("Gravar junto do vídeo um arquivo .nfo com o código da obra")
+        self.nfo.setChecked(config.write_nfo(s))
+        self.nfo.setToolTip("Com o código, o programa de mídia acha a obra certa e baixa ele mesmo pôster e sinopse, mesmo que o nome da\n"
+                            "pasta não ajude. Vale para os vídeos processados com a obra identificada no TMDB. Um .nfo que já existe nunca\n"
+                            "é trocado. Pôster e sinopse não são gravados: os termos do TMDB não permitem guardá-los.")
+        f.addRow("", self.nfo)
         lay.addWidget(box)
         box = Card("Bibliotecas")
         v = QVBoxLayout(box)
@@ -1596,6 +1602,7 @@ class SettingsDialog(QDialog):
         s.setValue("aparencia/escuro", self.dark_at.time().toString("HH:mm"))
         s.setValue("idiomas/metadados", self.meta.currentData())
         s.setValue("pastas/programa", self.media.currentData())
+        s.setValue("pastas/nfo", self.nfo.isChecked())
         config.save_libraries(s, self.shelves.shelves())
         for key, w in self.folders.items():
             s.setValue(f"pastas/{key}", w.text())

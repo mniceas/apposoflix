@@ -34,10 +34,10 @@ from PySide6.QtWidgets import (
 )
 from .dialogos import MessageBox as QMessageBox, fit, header   # janelas de aviso centralizadas
 
-from . import __version__, cartao, config, donor, fixes, library, logbook, mediaserver, mkvedit, mkvindex, naming, notify, priority, tema
+from . import __version__, cartao, config, donor, fixes, library, logbook, mediaserver, mkvedit, mkvindex, naming, nfo, notify, priority, tema
 from .autosync import other_episode
 from .cartao import Card, Splitter
-from .check import JUNK_NAMES, SMALL
+from .check import SMALL
 from .check_ui import CheckWindow
 from .config import (
     libraries, online_config, output_key, quota_text, remember_quota, start_dir,
@@ -3635,7 +3635,7 @@ class Workspace(QWidget):
         self.fix_roots = {v: next((d for d in shelves_ if v.is_relative_to(d)), None) for v in self.findings} if move else {}
         place = ("library" if shelves_ else "library_here") if move else "same"
         for box, value in ((self.out_mode, place), (self.name_mode, "{jellyfin}" if move else "{name}"),
-                           (self.title_mode, "name" if move or any(x.kind == "dados" and x.reason != JUNK_NAMES for f in found for x in f) else "keep"),
+                           (self.title_mode, "name" if move or any(x.kind == "dados" and "título" in x.reason for f in found for x in f) else "keep"),
                            (self.compress, None),
                            (self.container, "mp4" if all(v.suffix.lower() == ".mp4" for v in self.findings) else "mkv")):
             box.setCurrentIndex(next(i for i in range(box.count()) if box.itemData(i) == value))
@@ -4487,6 +4487,10 @@ class Workspace(QWidget):
                 if any(is_pgs(t) for ep in ready for t in ep.tracks):
                     m.addAction(QIcon.fromTheme("text-x-generic"), "Transformar legenda de imagem em texto (SRT)" + n,
                                 lambda: self.read_images(ready))
+            known = [ep for ep in sel if ep.ident and ep.ident.tmdb_id]
+            if known:
+                m.addAction(QIcon.fromTheme("document-save"), "Gravar o código da obra (.nfo)" + (f" ({len(known)})" if len(known) > 1 else ""),
+                            lambda: self.write_nfo(known))
             series = [ep for ep in sel if ep.pair.key is not None]
             if series:
                 m.addAction(QIcon.fromTheme("edit-rename"), "Mudar a temporada" + (f" ({len(series)})" if len(series) > 1 else "") + "…",
@@ -6544,6 +6548,8 @@ class Workspace(QWidget):
                          original=ep.pair.video)
             plan.undo_dir = config.cache_dir() / "etiquetas"
             plan.tidy_root = self.fix_roots.get(ep.pair.video) or self._tidy_root(ep, plan.output, opt)
+            if config.write_nfo(self.settings):
+                plan.nfo = self._nfo_files(ep, plan.output)
             if plan.output in outputs:
                 plan.errors.append(f"mesmo nome de saída de {outputs[plan.output]}")
             outputs[plan.output] = ep.pair.video.name
@@ -6602,6 +6608,29 @@ class Workspace(QWidget):
         self._spawn(MuxWorker(jobs, heavy), self._all_done, started_ep=self._mux_started, progress=self._mux_progress,
                     ep_done=self._ep_done)
         self.progress_changed.emit()
+
+    @staticmethod
+    def _nfo_files(ep: Episode, video: Path) -> list:
+        names = [ep.work.title, ep.work.original_title] if ep.work else []
+        return nfo.files(video, ep.ident, [n for n in names if n])
+
+    def write_nfo(self, eps: list):
+        """Botão direito: grava o código da obra ao lado dos vídeos como eles estão agora, sem processar."""
+        wanted = {}
+        for ep in eps:
+            wanted.update(self._nfo_files(ep, Path(ep.done_output) if ep.done_output else ep.pair.video))
+        try:
+            n = nfo.write(list(wanted.items()))
+        except OSError as e:
+            self.say(f"Não deu para gravar o .nfo: {e.strerror or e}", "error")
+            return
+        kept = len(wanted) - n
+        if not wanted:
+            self.say("Nada a gravar: a pasta não tem o nome da série, e um .nfo ali valeria para tudo o que está nela.", "warning")
+        else:
+            self.say((many(n, "arquivo .nfo gravado", "arquivos .nfo gravados") + "." if n else "")
+                     + (" " if n and kept else "") + (many(kept, "já existia e ficou", "já existiam e ficaram") + " como estava"
+                                                       + ("." if kept == 1 else "m.") if kept else ""), "positive" if n else "info")
 
     def _mux_started(self, ep):
         self.job_fraction = 0.0

@@ -264,6 +264,7 @@ class Plan:
     new_title: str | None = None            # com tags: o título do arquivo (None = o mesmo)
     undo_dir: Path | None = None            # onde guardar o cabeçalho antigo enquanto grava
     tagged: bool = False                    # o runner alterou o próprio arquivo
+    nfo: list[tuple[Path, str]] = field(default_factory=list)     # (arquivo, texto) com o código da obra, gravados no fim (nfo.py)
     # Passos antes do ffmpeg principal (legendas com tempo ajustado), numa pasta temporária
     workdir: Path | None = None
     prepare: list[tuple] = field(default_factory=list)   # ("extract", vídeo, índice, destino) | ("shift", origem, destino, s)

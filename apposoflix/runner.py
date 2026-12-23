@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from .logbook import log
-from . import mkvedit
+from . import mkvedit, nfo
 from .plan import Plan
 from .probe import ProbeError
 from .subshift import shift_file
@@ -195,6 +195,11 @@ def _mux(plan: Plan, replace_original: bool, progress, should_stop) -> Path:
 def _finish(plan: Plan, src: Path, final: Path, replace_original: bool, progress) -> Path:
     if replace_original and plan.tidy_root is not None:
         _tidy(plan, src, final)
+    if plan.nfo:
+        try:
+            nfo.write(plan.nfo)
+        except OSError as e:                # o vídeo está pronto: não é motivo para dar erro
+            plan.warnings.append(f"não deu para gravar o .nfo ({_short(e)})")
     if plan.trash_subtitles:
         # Só depois do vídeo pronto. Falha aqui não desfaz nada: vira aviso.
         for sub in plan.used_subtitles:
