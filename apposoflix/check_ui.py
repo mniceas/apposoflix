@@ -21,7 +21,7 @@ from .settings_ui import Check
 from .steps import Step
 
 # tipo → como aparece na lista; a ordem é a da gravidade
-SHORT = {"erro": "não abriu", "sincronia": "fora de sincronia", "maquina": "legenda automática com defeito", "outro": "legenda só em outro idioma",
+SHORT = {"erro": "não abriu", "sincronia": "fora de sincronia", "maquina": "legenda automática com defeito", "literal": "tradução parece ruim", "outro": "legenda só em outro idioma",
          "sem": "sem legenda", "solta": "legenda solta", "duvida": "sincronia sem certeza", "semidioma": "legenda sem idioma marcado",
          "dados": "dados incompletos", "comentario": "áudio de comentários", "nomes": "nome ou pasta fora do padrão"}
 MOVIES = "Filmes"

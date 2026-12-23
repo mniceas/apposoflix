@@ -128,7 +128,7 @@ def english_model(lang: str) -> Path | None:
 
 def pick_audio(tracks: list[Track]) -> Track | None:
     """Áudio a transcrever: o original (de preferência não português, já que a ideia é traduzir), mantido."""
-    audios = [t for t in tracks if t.kind == "audio"]
+    audios = [t for t in tracks if t.kind == "audio" and t.donor is None]
     if not audios:
         return None
     kept = [t for t in audios if t.keep] or audios

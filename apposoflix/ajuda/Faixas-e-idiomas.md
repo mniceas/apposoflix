@@ -13,6 +13,21 @@ As setas mudam a ordem, e o botão no fim da linha toca 20 s do áudio ou mostra
 
 O botão direito numa faixa também a remove, só deste vídeo ou de todos os vídeos da aba. O arquivo original não muda até você processar.
 
+## Áudio de outro vídeo (dublagem)
+Tem a imagem em 4K, mas a dublagem só no 720p? Abra o vídeo em 4K e clique em **Áudio de outro vídeo…**, embaixo das faixas.
+
+1. Escolha o outro arquivo. Para uma temporada, selecione todos de uma vez: cada um vai para o episódio certo. Também serve um arquivo só de áudio.
+2. Marque o que trazer: áudios e legendas. O áudio no seu idioma já vem marcado se o vídeo não tiver.
+3. O app compara a música e os efeitos dos dois vídeos e acerta a sincronia, mesmo com a dublagem em outro idioma. Leva uns 15 s por episódio.
+
+- **Nada é recomprimido**: o áudio é copiado como está.
+- **Cenas a mais ou a menos** (✂ na Sincronia): o que sobra sai; onde falta dublagem, o áudio fica mudo. Confira perto dos cortes em *Testar vídeo + legenda*, com o áudio selecionado na lista.
+- **Outra velocidade** (versões de 25 quadros por segundo): só dá para encaixar recomprimindo aquele áudio. O app pergunta antes.
+- **Abriu o 720p?** Na mesma janela, *Usar também a imagem do outro vídeo* troca a imagem e mantém as faixas que você tinha.
+- Se o Status disser *confira a sincronia*, o som dos dois não bateu: pode ser outro episódio, ou uma versão muito diferente.
+
+Os outros vídeos não são alterados. Um áudio que já está dentro do vídeo, mas fora de tempo, também se acerta com *Auto*, na coluna Sincronia.
+
 ## Áudio sem idioma marcado
 Muito vídeo vem com o áudio “indefinido”. Com o modelo de transcrição instalado, o app **ouve 6 trechos** de cada áudio assim, em segundo plano, uns 6 s por vídeo. Quando tem certeza, marca o idioma, e a coluna Status diz *idioma do áudio descoberto*. Na dúvida, não muda nada e mostra o palpite (*talvez japonês, confira*).
 

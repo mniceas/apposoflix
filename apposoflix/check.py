@@ -16,6 +16,7 @@ from . import mkvindex
 from .library import guess_year, show_year
 from .logbook import hide_files, problem
 from .match import Pair, pair, scan
+from .literal import looks_bad
 from .naming import PREFERRED, guess_language, in_text, is_main, is_season_dir
 from .plan import TEXT_SUB_CODECS, Track, best_main, language_key, language_name, tracks_from
 from .probe import MediaInfo, ProbeError, probe
@@ -29,7 +30,7 @@ LOOP = 8
 ROUND = 0.6
 
 # tipos de problema: sincronia, maquina (legenda automática com defeito), outro (só em outro idioma), sem, solta (arquivo à parte),
-# duvida (sincronia que não deu para confirmar), semidioma, dados, nomes, erro; "ok" = nada a corrigir
+# literal (tradução automática malfeita), duvida (sincronia que não deu para confirmar), semidioma, dados, nomes, erro; "ok" = nada a corrigir
 
 
 @dataclass
@@ -278,8 +279,12 @@ def look(p: Pair, what: What = What(), roots: list[Path] = ()) -> tuple[list[Fou
     main, listen = best_main(tracks), None
     if what.deep and main is not None and not main.image and kind in ("ok", "solta"):
         from .transcribe import subtitle_cues
+        poor = ""
         try:
-            bad = machine_made(subtitle_cues(info, main))
+            cues = subtitle_cues(info, main)
+            bad = machine_made(cues)
+            if main.language in ("pt-br", "por"):
+                poor = looks_bad([c.text for c in cues])
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
             problem("ler a legenda", e)
             bad = ""
@@ -288,8 +293,17 @@ def look(p: Pair, what: What = What(), roots: list[Path] = ()) -> tuple[list[Fou
             if main.external:
                 kind = "ok"                                 # solta e com defeito: não é para juntar, é para trocar
         else:
+            if poor:
+                out.append(Found(p.video, "literal", poor, subs, main, changes))
+
             def in_time() -> list[Found]:
+                nonlocal reason
                 state, why = timing(info, tracks, main)
+                if state == "ok":
+                    reason += ", no tempo certo"
+                    for f in out:                           # ouvida depois: o resultado já estava montado
+                        if f.kind == "ok":
+                            f.reason += ", no tempo certo"
                 if state == "fora":
                     return [Found(p.video, "sincronia", why, subs, main, changes)]
                 return [Found(p.video, "duvida", why, subs, changes=changes)] if state == "duvida" else []

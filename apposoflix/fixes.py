@@ -12,7 +12,8 @@ from .plan import Track
 SEARCH = ("Buscar legendas", "edit-find", "buscar")
 MAKE = ("Gerar pelo áudio", "audio-input-microphone", "gerar")
 RIGHT = ("Já conferi: está certa", "dialog-ok-apply", "confirmar")
-BUTTONS = {"legenda": (SEARCH, MAKE), "traduzir": (("Traduzir", "translate", "traduzir"), SEARCH),
+BUTTONS = {"legenda": (SEARCH, MAKE), "literal": (SEARCH, ("Está boa: manter", "dialog-ok-apply", "aceitar")),
+           "traduzir": (("Traduzir", "translate", "traduzir"), SEARCH),
            "duvida": (("Comparar com a transcrição", "audio-input-microphone", "comparar"), RIGHT),
            "incerta": (("Testar vídeo + legenda", "media-playback-start", "testar"), RIGHT),
            "idioma_legenda": (("Dizer o idioma…", "preferences-desktop-locale", "idioma_legenda"),),
@@ -42,12 +43,15 @@ def _lines(path: Path, _changed: int) -> int:
     return len(parse_srt(path.read_text(encoding="utf-8", errors="replace"))) if path.suffix.lower() == ".srt" else 0
 
 
-def complete(t: Track, duration: float) -> bool:
-    """Legenda de verdade, mesmo marcada como forçada (há quem marque para o programa de mídia sempre mostrar)."""
+def complete(t: Track, duration: float, counts: dict[int, int] | None = None) -> bool:
+    """Legenda de verdade, mesmo marcada como forçada (há quem marque para o programa de mídia sempre mostrar).
+    counts: faixa do vídeo → quantas falas."""
     if not t.forced:
         return True
-    if not t.external or not duration:
+    if not duration:
         return False
+    if not t.external:
+        return (counts or {}).get(t.stream, 0) / (duration / 60) >= FULL
     try:
         return _lines(t.path, t.path.stat().st_mtime_ns) / (duration / 60) >= FULL
     except OSError:
@@ -55,11 +59,13 @@ def complete(t: Track, duration: float) -> bool:
 
 
 def state(found: list[Found], tracks: list[Track], identified: bool, confirmed: bool = False, duration: float = 0,
-          compared: str = "", audio_ok: bool = False) -> tuple[list[str], list[tuple[str, str]]]:
+          compared: str = "", audio_ok: bool = False, counts: dict[int, int] | None = None,
+          accepted: bool = False, poor: set | frozenset = frozenset()) -> tuple[list[str], list[tuple[str, str]]]:
     """(já resolvido, [(o que falta, explicação)]) deste vídeo, com as faixas como estão agora.
-    compared: o que a comparação com a transcrição respondeu, quando não deu certeza."""
+    compared: o que a comparação com a transcrição respondeu, quando não deu certeza.
+    poor: (arquivo, faixa) das legendas com tradução malfeita."""
     main = in_text(PREFERRED[0])
-    good = any(t.kind == "subtitle" and t.keep and complete(t, duration) and is_main(t.language)
+    good = any(t.kind == "subtitle" and t.keep and complete(t, duration, counts) and is_main(t.language)
                and not condemned(found, t) for t in tracks)
     done, todo = [], []
     for f in found:
@@ -72,6 +78,15 @@ def state(found: list[Found], tracks: list[Track], identified: bool, confirmed: 
                 done.append("legenda com defeito trocada")
             else:
                 todo.append(("legenda", f"trocar a legenda automática com defeito ({f.reason})"))
+        elif f.kind == "literal":
+            other = any(t.kind == "subtitle" and t.keep and complete(t, duration, counts) and is_main(t.language)
+                        and t.default and (t.path, t.stream) not in poor | {(f.fix.path, f.fix.stream)} for t in tracks)
+            if other:
+                done.append("legenda com tradução ruim trocada")
+            elif accepted:
+                done.append("tradução aceita por você")
+            else:
+                todo.append(("literal", f"uma tradução melhor (parece automática e malfeita: {f.reason})"))
         elif f.kind in ("outro", "sem"):
             if good:
                 done.append(f"legenda em {main}")
@@ -116,6 +131,25 @@ def state(found: list[Found], tracks: list[Track], identified: bool, confirmed: 
             else:
                 todo.append(("obra", "identificar a obra, para montar o nome e a pasta"))
     return list(dict.fromkeys(done)), todo
+
+
+SHORT = {"legenda": "falta legenda", "traduzir": "só em outro idioma", "duvida": "conferir sincronia", "incerta": "conferir sincronia",
+         "episodio": "de outro episódio?", "idioma_legenda": "legenda sem idioma", "idioma_audio": "áudio sem idioma",
+         "comentario": "ouvir os áudios", "literal": "tradução ruim?", "obra": "identificar a obra"}
+
+
+def brief(found: list[Found], done: list[str], todo: list[tuple[str, str]]) -> str:
+    """O Status quando a verificação é feita na própria aba: curto, para caber na coluna. O detalhe fica na dica."""
+    if todo:
+        return "⚠ " + "; ".join(dict.fromkeys(SHORT[kind] for kind, _ in todo))
+    if done:
+        return "✔ " + done[0].split(" (")[0]
+    reason = found[0].reason
+    if "na imagem" in reason:
+        return "✔ legenda na imagem"
+    if reason.startswith("áudio"):
+        return "✔ " + reason.split(",")[0]
+    return "✔ completa e no tempo" if "no tempo certo" in reason else "✔ tem legenda"
 
 
 def status(done: list[str], todo: list[tuple[str, str]]) -> str:

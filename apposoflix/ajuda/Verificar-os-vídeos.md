@@ -2,6 +2,18 @@ Para os vídeos que **você já tem**: acha problemas na legenda, no nome e nos 
 
 O app olha **só o que você apontar**, nunca o computador inteiro. Verificar não altera nada.
 
+## Pasta já aberta: Verificar legendas
+Abriu uma pasta normalmente e quer saber como estão as legendas? Clique em **Verificar legendas**, em cima da lista. Não abre outra aba nem muda as suas opções de saída.
+
+O *Status* de cada vídeo diz se a legenda no seu idioma existe, se é completa e se está no tempo certo. O painel em cima da lista mostra o que falta, com o botão que resolve (*Buscar legendas*, *Gerar pelo áudio*, *Traduzir*…). O que o app consegue acertar sozinho, como a sincronia, já vem acertado e com o vídeo marcado; os que estão certos ficam como estavam.
+
+- Com vários vídeos selecionados, verifica só eles. No botão direito também tem *Verificar legendas*.
+- Onde só há uma legenda, a sincronia é conferida pelo áudio: alguns segundos por vídeo. *Parar* mantém o que já foi visto.
+- *Completa e no tempo* não fala da tradução. Se ela parecer automática e malfeita (“Vamos apenas…”, “eu não acho precisamos…”), o Status avisa *tradução ruim?*, com exemplos ao passar o mouse. Nem toda tradução ruim é percebida: na dúvida, use *Testar vídeo + legenda*.
+- O *×* do painel fecha o resultado.
+
+O botão *Verificar* da barra de cima, abaixo, é para a biblioteca: confere também nomes e pastas e troca os arquivos no lugar.
+
 ## 1. Escolha o que verificar
 No botão *Verificar* da barra de cima:
 
@@ -11,7 +23,7 @@ No botão *Verificar* da barra de cima:
 | **Uma pasta…** | Uma série, uma temporada ou um filme. Sempre completa |
 | **Um ou mais arquivos…** | Só os vídeos escolhidos. Sempre completa |
 
-Para um vídeo que já está na lista, clique nele com o botão direito e em *Verificar este vídeo…*.
+Para um vídeo que já está na lista, clique nele com o botão direito e em *Verificar e corrigir no lugar, em outra aba…*.
 
 ## 2. Veja o resultado
 A verificação tem duas partes, com o tempo que falta:
@@ -35,6 +47,7 @@ A aba traz todos os vídeos com problema. O painel em cima da lista diz quantos 
 | Legenda sem idioma marcado | O app descobre pelo nome da faixa (“BR Completa”) ou pelo texto; se não der, o painel pergunta |
 | Título interno de download | Já vem trocado |
 | Legenda automática com defeito (falas em laço, tempos inventados) | *Buscar legendas* ou *Gerar pelo áudio* |
+| Tradução que parece automática e malfeita (só em português) | *Buscar legendas* ou, se você acha que serve, *Está boa: manter* |
 | Sem legenda | *Buscar legendas* ou *Gerar pelo áudio* |
 | Legenda só em outro idioma | *Traduzir* ou *Buscar legendas* |
 | Sincronia que não deu para confirmar | *Comparar com a transcrição* (cerca de 1 minuto por vídeo). Se nem assim der certeza, veja um trecho em *Testar vídeo + legenda* e clique em *Já conferi: está certa* |

@@ -77,6 +77,7 @@ class CompararTest(Base):
     def open(self, answers):
         from apposoflix.check import Found
         ws = self.workspace()
+        ws.in_place = True                     # aba aberta pelo menu Verificar
         for ep in ws.episodes:
             ep.tracks.append(Track("subtitle", path=self.sub(), language="pt-br"))
             ws.findings[ep.pair.video] = [Found(ep.pair.video, "duvida", "o áudio não deu certeza")]
@@ -103,6 +104,11 @@ class CompararTest(Base):
         self.assertEqual(kind, "incerta")
         self.assertIn("+80,00 s, sem certeza", text)
         self.assertIn("+80,00 s", ws._info_cell(second)[0])
+        ws.in_place = False                    # verificada na própria aba: Status curto, a resposta inteira na dica
+        short, tip = ws._info_cell(second)
+        self.assertEqual(short, "⚠ conferir sincronia")
+        self.assertIn("+80,00 s", tip)
+        ws.in_place = True
         self.assertFalse(second.tracks[-1].retimed)
         self.assertIn("1 já no tempo certo, 1 incerta", ws.hint.text())
         ws._fix_action("confirmar", [second])

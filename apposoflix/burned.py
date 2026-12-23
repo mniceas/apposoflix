@@ -47,10 +47,12 @@ def _band(path, at: float) -> np.ndarray | None:
 def letters(band: np.ndarray) -> np.ndarray | None:
     """Texto preto em fundo branco com só as letras de legenda (claras, com contorno escuro), ou None se não há."""
     bright, dark = band > 190, band < 70
-    near = np.zeros_like(dark)
-    for dy in range(-3, 4):                 # escuro a até 3 px (o contorno das letras)
-        for dx in range(-3, 4):
-            near |= np.roll(np.roll(dark, dy, 0), dx, 1)
+    if bright.mean() < 0.002:               # nada claro o bastante: nem precisa procurar o contorno
+        return None
+    # escuro a até 3 px (o contorno das letras): primeiro na vertical, depois na horizontal. São 14 passos em vez de 49 × 2, e cada
+    # um disputa a vez com a janela
+    column = np.logical_or.reduce([np.roll(dark, d, 0) for d in range(-3, 4)])
+    near = np.logical_or.reduce([np.roll(column, d, 1) for d in range(-3, 4)])
     ink = bright & near
     share = ink.mean()
     if not 0.002 <= share <= 0.12:

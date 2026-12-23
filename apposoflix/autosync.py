@@ -215,7 +215,7 @@ def pick_reference(tracks: list[Track], target: Track) -> Track | None:
         # a legenda do vídeo no mesmo idioma tende a ter as falas cortadas igual; senão a original/inglês
         subs.sort(key=lambda t: (t.language != target.language, t.language != "eng", t.image, t.sdh))
         return subs[0]
-    audios = [t for t in tracks if t.kind == "audio"]
+    audios = [t for t in tracks if t.kind == "audio" and t.donor is None]
     if not audios:
         return None
     other = [t for t in audios if t.language[:2] != target.language[:2]]
@@ -224,6 +224,16 @@ def pick_reference(tracks: list[Track], target: Track) -> Track | None:
 
 def sync(info: MediaInfo, tracks: list[Track], target: Track, reference: Track | None = None,
          ffmpeg: str = "ffmpeg") -> SyncResult:
+    by_sound = None
+    if target.kind == "audio" or target.donor is not None:       # veio de outro vídeo: compara o som dos dois
+        from .dubsync import sync_audio
+        try:
+            by_sound = sync_audio(info, tracks, target.donor or info, target if target.kind == "audio" else None)
+        except SyncError:
+            if target.kind == "audio":
+                raise
+        if target.kind == "audio" or (by_sound is not None and by_sound.reliable):
+            return by_sound
     cues = track_cues(info, target, ffmpeg)
     if reference is None:
         left = list(tracks)

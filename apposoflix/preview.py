@@ -16,6 +16,7 @@ _TAGS = re.compile(r"\{[^}]*\}|<[^>]*>")
 def audio_clip(info: MediaInfo, track: Track, folder: Path, seconds: int = 20) -> Path:
     """Recorta um trecho do áudio (sem recomprimir) a ~1/3 do vídeo, onde quase sempre tem fala."""
     folder.mkdir(parents=True, exist_ok=True)
+    info = track.donor or info
     start = max(0, int(info.duration * 0.33)) if info.duration > 120 else 0
     dst = folder / f"{info.path.stem[:60]} - faixa {track.stream} ({track.language}).mka"
     r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", str(start), "-i", str(info.path),
@@ -114,9 +115,19 @@ def peek_spots(info: MediaInfo, sub: Track | None) -> list[tuple[str, float]]:
                   for s, o, _ in cuts[::step]]
 
 
+def _at(t: Track, moment: float) -> float:
+    """Em que ponto do arquivo de origem está o que se ouve neste momento do vídeo."""
+    pieces = [(s, o) for s, o in t.segments if o is not None] or [(0.0, 0.0)]
+    offset = pieces[0][1]
+    for s, o in pieces:
+        if s + o + t.offset <= moment:
+            offset = o
+    return (moment - offset - t.offset) / t.scale
+
+
 def video_clip(info: MediaInfo, tracks: list[Track], sub: Track | None, folder: Path, start: float,
-               seconds: int = 90) -> Path:
-    """Trecho do vídeo (sem recomprimir) com o áudio padrão e a legenda já ajustada, para abrir no player."""
+               seconds: int = 90, audio: Track | None = None) -> Path:
+    """Trecho do vídeo (sem recomprimir) com o áudio escolhido (ou o padrão) e a legenda já ajustada, para abrir no player."""
     from .subshift import retime
     from .transcribe import Cue, subtitle_cues, write_srt
     folder.mkdir(parents=True, exist_ok=True)
@@ -125,11 +136,21 @@ def video_clip(info: MediaInfo, tracks: list[Track], sub: Track | None, folder: 
     start = min(max(0.0, start), max(0.0, info.duration - 20))
     start = keyframe_before(info.path, start) + SEEK_SLACK if start > 0 else 0.0
     audios = [t for t in tracks if t.kind == "audio" and t.keep]
-    audio = next((t for t in audios if t.default), audios[0] if audios else None)
+    audio = audio or next((t for t in audios if t.default), audios[0] if audios else None)
     dst = folder / f"teste {int(start) // 60:02d}m{int(start) % 60:02d} {info.path.stem[:60]}.mkv"
     cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", f"{start:.3f}",
            "-i", str(info.path)]
-    maps = ["-map", "0:v:0"] + (["-map", f"0:{audio.stream}"] if audio else [])
+    maps, moved, inputs = ["-map", "0:v:0"], [], 1
+    if audio is not None and (audio.donor is not None or audio.retimed):      # de outro vídeo, ou com a sincronia mudada
+        at = _at(audio, start)
+        cmd += [*(["-ss", f"{at:.3f}"] if at > 0 else ["-itsoffset", f"{-at:.3f}"]), "-i", str((audio.donor or info).path)]
+        maps += ["-map", f"1:{audio.stream}"]
+        moved = ["-bsf:a", "noise=drop='lt(pts*tb,0)'"]
+        if audio.scale != 1:
+            moved += ["-filter:a", f"atempo={1 / audio.scale:.6f}", "-c:a", "aac", "-b:a", "256k"]
+        inputs = 2
+    elif audio is not None:
+        maps += ["-map", f"0:{audio.stream}"]
     text = folder / "teste.srt"
     codec = "copy"
     if sub is not None and not sub.image:
@@ -142,11 +163,11 @@ def video_clip(info: MediaInfo, tracks: list[Track], sub: Track | None, folder: 
             raise RuntimeError("essa legenda não tem falas nesse trecho do vídeo; escolha outro trecho na seta do botão")
         text.write_text(write_srt(cues), encoding="utf-8")
         cmd += ["-i", str(text)]
-        maps += ["-map", "1:0"]
+        maps += ["-map", f"{inputs}:0"]
         codec = "srt"
     elif sub is not None and not sub.external:
         maps += ["-map", f"0:{sub.stream}"]            # legenda de imagem: vai como está
-    cmd += maps + ["-map_chapters", "-1", "-t", str(seconds), "-c", "copy", "-c:s", codec, "-disposition:s:0", "default", str(dst)]
+    cmd += maps + ["-map_chapters", "-1", "-t", str(seconds), "-c", "copy", *moved, "-c:s", codec, "-disposition:s:0", "default", str(dst)]
     if sub is None:
         cmd.remove("-disposition:s:0")
         cmd.remove("default")

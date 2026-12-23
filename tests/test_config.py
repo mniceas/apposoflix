@@ -226,7 +226,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(w.tabs.count(), 2)
         w.actions_by_name["proxima_aba"].trigger()
         self.assertEqual(w.tabs.currentIndex(), 0)
-        for name in ("marcar_arquivos", "marcar_legendas", "marcar_audios", "manter_idiomas", "adicionar_legenda",
+        for name in ("marcar_arquivos", "marcar_legendas", "marcar_audios", "manter_idiomas", "adicionar_legenda", "faixas_de_outro",
                      "subir_faixa", "descer_faixa", "aplicar_todos", "sincronizar", "traduzir", "transcrever",
                      "processar", "parar", "testar", "pasta_gerado"):        # sem vídeo: não fazem nada, sem erro
             w.actions_by_name[name].trigger()

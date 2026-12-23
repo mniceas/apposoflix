@@ -45,7 +45,13 @@ class MessageBox(QMessageBox):
                 continue
             label.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
             label.setWordWrap(True)
-            label.setMinimumWidth(min(WIDTH, max(label.fontMetrics().horizontalAdvance(label.text()[:60]), 240)))
+            # A QMessageBox desliga a quebra de linha do texto de cima e só a liga de volta se ele passar de uns 500 px. Uma largura
+            # mínima menor que o texto fazia ela achar que cabia, e a frase saía cortada: nele, só alarga os curtos.
+            longest = max(label.fontMetrics().horizontalAdvance(line) for line in label.text().split("\n"))
+            if longest < 240:
+                label.setMinimumWidth(240)
+            elif label is info:
+                label.setMinimumWidth(min(WIDTH, longest))
             grid.addWidget(label, row, 0)
             row += 1
         if text is not None and info is not None and info.text() and "<" not in text.text():

@@ -76,6 +76,7 @@ class Track:
     # faixas do vídeo por idioma/forçada/SDH + ordem entre as iguais; legendas de arquivo pelo nome
     origin: tuple = ()
     slot: tuple = ()               # faixas do vídeo: (tipo, posição) — reserva se o idioma não bater
+    donor: MediaInfo | None = field(default=None, compare=False, repr=False)   # veio de outro vídeo (áudio: path é ele; legenda: já extraída)
     was_default: bool = field(default=False, compare=False)    # era a padrão antes de desmarcar todas
 
     @property
@@ -89,7 +90,7 @@ class Track:
     @property
     def image(self) -> bool:
         if self.external:
-            return self.path.suffix.lower() == ".sup"
+            return self.kind == "subtitle" and self.path.suffix.lower() == ".sup"
         return self.codec in IMAGE_SUB_CODECS
 
     def auto_title(self) -> str:
@@ -108,7 +109,7 @@ class Track:
         return self.title or self.auto_title()
 
     def describe_format(self) -> str:
-        if self.external:
+        if self.external and self.kind == "subtitle":
             return self.path.suffix.lower().lstrip(".")
         parts = [FORMAT_NAMES.get(self.codec, self.codec)]
         if self.channels:
@@ -236,6 +237,7 @@ class Plan:
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)   # impede de rodar
     used_subtitles: list[Path] = field(default_factory=list)  # arquivos de legenda que entraram no vídeo
+    extra_size: int = 0               # bytes dos áudios que vêm de outros vídeos
     replace_original: bool = False
     trash_subtitles: bool = False
     tidy_root: Path | None = None     # ao trocar o original de lugar: apaga as pastas que ficarem vazias até esta
@@ -300,6 +302,7 @@ def estimate_size(plan: "Plan", opt: Options) -> int:
     size = plan.source.size or plan.source.path.stat().st_size
     if opt.video == "av1":
         size = int(size * 0.35)   # AV1 fica bem menor; margem folgada
+    size += plan.extra_size
     size += sum(p.stat().st_size for p in plan.used_subtitles if p.exists())
     return size
 
@@ -323,6 +326,23 @@ def space_problems(plans: list["Plan"], opt: Options, margin: int = 2 * 1024**3)
 
 TEXT_SUB_CODECS = {"subrip": ".srt", "srt": ".srt", "ass": ".ass", "ssa": ".ass", "webvtt": ".srt", "mov_text": ".srt",
                    "text": ".srt"}
+
+
+def audio_shift(t: Track, duration: float) -> str:
+    """Muda os tempos de um áudio sem recomprimir (filtro nos pacotes): tira as cenas a mais e o que passaria do começo ou do fim.
+    Os trechos têm o mesmo sentido dos das legendas (subshift.piece_offset): no tempo do arquivo de origem × scale."""
+    segments = list(t.segments) or [(0.0, 0.0)]
+    shift = f"{(segments[0][1] or 0.0) + t.offset:.3f}"
+    gone = [] if segments[0][1] is not None else [(0.0, segments[1][0] if len(segments) > 1 else 1e9)]
+    for (start, o), after in zip(segments[1:], segments[2:] + [(1e9, 0.0)]):
+        if o is None:
+            gone.append((start, after[0] + 0.04))       # um pacote de folga: os dois lados não podem se sobrepor
+        else:
+            shift = f"if(gte(T,{start:.3f}),{o + t.offset:.3f},{shift})"
+    # o último trecho é o de fora: if(t≥c, C, if(t≥b, B, A))
+    drop = [f"lt(T+({shift}),0)"] + ([f"gt(T+({shift}),{duration:.3f})"] if duration else []) \
+        + [f"between(T,{a:.3f},{b:.3f})" for a, b in gone]
+    return f"noise=drop='{'+'.join(drop).replace('T', 'pts*tb')}',setts=ts='TS+({shift.replace('T', 'TS*TB')})/TB'"
 
 
 def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffmpeg",
@@ -358,7 +378,21 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
             continue
         if t.kind == "audio" and mp4 and t.codec in MP4_BAD_AUDIO:
             err.append(f"o áudio {name} não é compatível com MP4 (use MKV para não recomprimir)")
-        if t.external:
+        if t.kind == "audio":
+            src = f"0:{t.stream}"
+            if t.donor is not None:
+                if not t.path.exists():
+                    err.append(f"o vídeo de onde vem o áudio não existe mais: {t.path.name}")
+                    continue
+                if t.path == out:
+                    err.append(f"o arquivo novo ficaria no lugar de {t.path.name}, de onde vem um dos áudios: mude o nome ou a pasta")
+                args += ["-i", str(t.path)]
+                src = f"{next_input}:{t.stream}"
+                next_input += 1
+                plan.extra_size += int(info.duration * 80_000)       # até ~640 kbps
+            if t.scale != 1:
+                w.append(f"o áudio {name} foi recomprimido (vinha de uma versão com outra velocidade)")
+        elif t.external:
             if not t.path.exists():
                 err.append(f"a legenda {t.path.name} não existe mais")
                 continue
@@ -434,6 +468,12 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
         if mp4 and videos and videos[0].codec == "hevc":
             args += ["-tag:v", "hvc1"]  # para tocar direto em players da Apple/navegadores
     args += ["-c:a", "copy"]
+    for n, (t, _) in enumerate(audios):
+        if t.scale != 1:                # outra velocidade (25 × 23,976 quadros): só recomprimindo
+            args += [f"-filter:a:{n}", f"atempo={1 / t.scale:.6f}", f"-c:a:{n}",
+                     *(("eac3", f"-b:a:{n}", "640k") if t.channels > 2 else ("aac", f"-b:a:{n}", "256k"))]
+        if t.retimed:
+            args += [f"-bsf:a:{n}", audio_shift(t, info.duration)]
     if not mp4 and info.attachments:
         args += ["-c:t", "copy"]
 
@@ -593,7 +633,7 @@ def apply_to(source: list[Track], target: list[Track], sync: bool = True) -> tup
         for t in matches:
             touched.add(id(t))
             t.keep, t.language, t.forced, t.sdh = s.keep, s.language, s.forced, s.sdh
-            if sync and not (s.segments or t.segments):     # sincronia por trechos é de cada episódio: não se copia
+            if sync and not (s.segments or t.segments or s.donor):     # sincronia por trechos é de cada episódio: não se copia
                 t.offset, t.scale = s.offset, s.scale
             if copy_default[s.kind]:
                 t.default = s.default

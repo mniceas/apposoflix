@@ -139,3 +139,29 @@ class SetinhaDarklyTest(unittest.TestCase):
         tema.apply_style("Fusion")
         b.app.processEvents()
         self.assertEqual(w.help_btn.minimumWidth(), 0, "nos outros estilos a seta é a deles")
+
+
+class TextoInteiroTest(unittest.TestCase):
+    def test_pergunta_nao_corta_o_texto(self):
+        """Uma frase de umas 90 letras aparecia pela metade: a janela ficava com uma linha só."""
+        from PySide6.QtCore import QRect, Qt
+        from PySide6.QtWidgets import QApplication, QLabel
+        from apposoflix.dialogos import MessageBox
+        app = QApplication.instance() or QApplication([])
+        for size in (3, 45, 60, 75, 90, 110, 160, 600):
+            text = ("palavra comprida e outra " * 30)[:size].strip() + "?"
+            for info in ("", "explicação de baixo " * 12):
+                box = MessageBox(MessageBox.Question, "ApposoFlix", text, MessageBox.Yes | MessageBox.No)
+                box.setInformativeText(info)
+                box.show()
+                for _ in range(5):
+                    app.processEvents()
+                for name in ("qt_msgbox_label", "qt_msgbox_informativelabel"):
+                    label = box.findChild(QLabel, name)
+                    if label is None or not label.text():
+                        continue
+                    flags = Qt.TextWordWrap if label.wordWrap() else 0
+                    need = label.fontMetrics().boundingRect(QRect(0, 0, label.width(), 9999), int(flags), label.text())
+                    self.assertLessEqual(need.width(), label.width() + 2, (size, name))
+                    self.assertLessEqual(need.height(), label.height() + 2, (size, name))
+                box.close()
