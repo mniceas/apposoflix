@@ -56,6 +56,13 @@ Logotipo de canal, placa e nome no canto não contam: só texto no meio da tela,
 ## Aplicar a todos
 Arrume um episódio e clique em **Aplicar a todos os vídeos**. As faixas casam pelo idioma e pelas marcações, não só pela posição, então funciona quando os episódios têm faixas diferentes. Uma faixa que o modelo não tem segue o que você escolheu para o mesmo idioma; se você deixou só algumas legendas, as de idiomas que o modelo nem tem também saem. Com vários vídeos selecionados (Ctrl ou Shift), vale só para eles.
 
+## Repetir as escolhas de uma série
+Quando um episódio fica pronto, o app guarda as escolhas de faixas daquela série: quais ficaram, idiomas, nomes e a padrão. Ao abrir outros episódios dela, como a próxima temporada, ele oferece **Repetir as escolhas**. Nada muda sem você clicar, e o *Desfazer* volta ao que estava.
+
+- Também está no botão direito da lista de vídeos.
+- A sincronia não é repetida, porque é de cada episódio. Legendas e áudios trazidos à mão também não.
+- Para desligar ou esquecer o que foi guardado: *Configurações → Idiomas e legendas*.
+
 ## Manter só alguns idiomas
 *Manter idiomas…* tira de uma vez o que não interessa, num vídeo ou na aba toda. Para os vídeos já abrirem assim, ligue *Abrir os vídeos só com as legendas dos meus idiomas marcadas* em *Configurações → Idiomas e legendas*.
 

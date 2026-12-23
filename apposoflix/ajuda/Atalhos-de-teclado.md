@@ -6,6 +6,7 @@ Estes são os de fábrica. Para trocar, use *Configurações → Atalhos de tecl
 | Abrir pasta | `Ctrl+O` |
 | Abrir várias pastas | `Ctrl+Shift+O` |
 | Adicionar arquivos | `Ctrl+I` |
+| Abrir os vídeos que chegaram | sem atalho |
 | Verificar a biblioteca | `Ctrl+Shift+B` |
 | Verificar uma pasta | sem atalho |
 | Verificar arquivos | sem atalho |

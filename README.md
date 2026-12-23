@@ -21,6 +21,7 @@ organiza **tudo de uma vez**, de um filme só a uma coleção inteira. Gera MKV 
   ou solta, e nomes fora do padrão. Já resolve o que dá e mostra o que falta.
 - **Organizar para Jellyfin, Plex, Emby ou Kodi**: pastas e nomes no padrão, na biblioteca certa, com pôster e dados do TMDB.
 - **Comprimir em AV1**, se quiser economizar espaço.
+- **Avisar quando chega um vídeo novo** em Downloads e repetir as escolhas de faixas de cada série.
 - **Trabalhar em abas**, com vários trabalhos ao mesmo tempo, no tema que você quiser, claro ou escuro.
 
 Os originais não são alterados: só vão para a lixeira se você pedir.
@@ -31,11 +32,11 @@ Baixe em [releases](https://github.com/mniceas/apposoflix/releases/latest).
 
 **Flatpak** (qualquer distribuição):
 
-    flatpak install --user ApposoFlix-0.6.11.flatpak
+    flatpak install --user ApposoFlix-0.6.12.flatpak
 
 **RPM** (Fedora; o segundo pacote é opcional, para gerar legenda pelo áudio):
 
-    sudo dnf install ./apposoflix-0.6.11-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
+    sudo dnf install ./apposoflix-0.6.12-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
 
 ## Aprender a usar
 

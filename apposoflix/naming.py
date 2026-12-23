@@ -108,7 +108,28 @@ def series_name(path: str | Path) -> str:
     parent = Path(path).parent
     if is_season_dir(parent.name) and parent.parent.name:
         return clean_release_name(parent.parent.name)
+    if parent in LOOSE or parent.name.strip().lower() in _MIXED or parent == Path.home():
+        return _name_before_episode(Path(path).stem) or clean_release_name(parent.name)
     return clean_release_name(parent.name)
+
+
+# pastas com vídeos de várias obras: o nome delas não é o da série. LOOSE: a pasta vigiada, que tem o nome que a pessoa quis
+LOOSE: set[Path] = set()
+_MIXED = {"downloads", "download", "baixados", "transferências", "transferencias", "torrents", "torrent", "completos", "complete", "completed",
+          "vídeos", "videos", "séries", "series", "animes", "anime", "doramas", "desenhos", "tv", "tv shows", "shows",
+          "área de trabalho", "desktop"}
+
+
+def _name_before_episode(stem: str) -> str:
+    """"[Grupo] Kazemori - 05 [1080p]" → "Kazemori"; "" se o arquivo só tem o número."""
+    quiet = _NOISE.sub(lambda m: " " * len(m.group()), stem)
+    for i, pat in enumerate(_PATTERNS):
+        m = pat.search(stem if i < 2 else quiet)
+        if m:
+            name = _GROUP.sub("", stem[:m.start()].rstrip() + " ").strip(" -._([")
+            name = clean_release_name(name) if name else ""
+            return name if len(name) > 1 and not name.isdigit() else ""
+    return ""
 
 
 def episode_key(path: str | Path) -> EpisodeKey | None:

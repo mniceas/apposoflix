@@ -1,8 +1,13 @@
-# Novidades da versão 0.6.11
+# Novidades da versão 0.6.12
 
 As versões anteriores, com os pacotes para baixar, estão nas [releases do GitHub](https://github.com/mniceas/apposoflix/releases). Para atualizar sem sair do app: o botão **Procurar atualização**, no canto direito da barra de cima (veja [[Instalação]]).
 
 ## Nesta versão
+- **Aviso de vídeo novo em Downloads**: com o app aberto, ele avisa quando um vídeo termina de baixar, com um botão para abrir. Também avisa dos que chegaram enquanto estava fechado. Vem desligado: ligue em *Configurações → Pastas*. Veja [[Primeiros passos]].
+- **Escolhas de faixas por série**: o app lembra quais áudios e legendas você deixou em cada série. Ao abrir a próxima temporada, oferece **Repetir as escolhas**, com *Desfazer*. Veja [[Faixas e idiomas]].
+- Episódio solto em Downloads é reconhecido pelo nome do arquivo; antes, a série podia sair como "Downloads".
+
+## Lista do que falta (0.6.11)
 - **Lista do que falta, por problema**: em *Verificar → Biblioteca*, escolha *Mostrar: Por problema*. Todos os vídeos sem legenda no seu idioma, ou com áudio sem idioma, abrem juntos numa aba só, com o botão que resolve todos de uma vez. Veja [[Verificar os vídeos]].
 - **Código da obra junto do vídeo**: um arquivo `.nfo` pequeno diz ao programa de mídia qual é a série ou o filme, e ele baixa pôster e sinopse mesmo que o nome da pasta não ajude. Dá para desligar. Veja [[Organizar a biblioteca]].
 

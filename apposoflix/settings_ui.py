@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 from .dialogos import MessageBox as QMessageBox, fit   # janelas de aviso centralizadas
 
-from . import config, logbook, storage, tema
+from . import choices, config, logbook, storage, tema
 from .cartao import Card, Flow, Pages
 from .config import CONSUMERS_URL, SESSION, online_config, quota_text, remember_quota, tmdb_key, translate_config
 from .galeria import SchemeGallery
@@ -902,6 +902,18 @@ class SettingsDialog(QDialog):
                                  "nome, padrão ou forçada. Vídeo, áudio e legendas não são tocados, e por isso não vai cópia para a\n"
                                  "lixeira. O app confere o arquivo depois e, se algo não bater, desfaz. Desmarcado: sempre copia.")
         f.addRow("", self.in_place)
+        self.series = QCheckBox("Lembrar as escolhas de faixas de cada série")
+        self.series.setChecked(config.remember_choices(s))
+        self.series.setToolTip("Quando um episódio fica pronto, o app guarda quais faixas ficaram, os idiomas, os nomes e a padrão. Ao abrir\n"
+                               "outros episódios da série, oferece repetir; nada muda sem você clicar. A sincronia não entra.")
+        row = QHBoxLayout()
+        row.addWidget(self.series)
+        row.addStretch(1)
+        self.forget_series = QPushButton("Esquecer")
+        self.forget_series.clicked.connect(self._forget_series)
+        row.addWidget(self.forget_series)
+        f.addRow("", row)
+        self._count_series()
         self.meta = QComboBox()
         self.meta.addItem("O mesmo do aplicativo (Português do Brasil)", "")
         for code, name in config.METADATA_CHOICES:
@@ -911,6 +923,17 @@ class SettingsDialog(QDialog):
         f.addRow("Metadados (TMDB):", self.meta)
         lay.addWidget(box)
         lay.addWidget(note("A tradução automática é sempre para português (Brasil), o único idioma em que ela foi testada."))
+
+    def _count_series(self):
+        n = choices.count(choices.store_path(self.settings))
+        self.forget_series.setText(f"Esquecer {n} série{'s' if n > 1 else ''}" if n else "Nenhuma guardada")
+        self.forget_series.setEnabled(n > 0)
+
+    def _forget_series(self):
+        if QMessageBox.question(self, self.windowTitle(), "Esquecer as escolhas de faixas guardadas de todas as séries?\n\n"
+                                "Os vídeos não mudam.") == QMessageBox.Yes:
+            choices.forget(choices.store_path(self.settings))
+            self._count_series()
 
     # ---------------------------------------------------------------- pastas
 
@@ -950,6 +973,17 @@ class SettingsDialog(QDialog):
                          "a do tipo dela. Anime e dorama são reconhecidos pelo TMDB."))
         self.shelves = ShelfList(config.libraries(s))
         v.addWidget(self.shelves)
+        lay.addWidget(box)
+        box = Card("Vídeos novos")
+        f = QFormLayout(box)
+        self.watch = QCheckBox("Avisar quando chegar um vídeo novo na pasta de downloads")
+        self.watch.setChecked(config.watch_folder(s) is not None)
+        self.watch.setToolTip("Com o app aberto, olha a pasta a cada 30 segundos e avisa quando um vídeo termina de baixar, com um botão\n"
+                              "para abrir. Ao abrir o app, avisa dos que chegaram enquanto ele estava fechado. Só lê nomes, tamanhos e datas.")
+        f.addRow(self.watch)
+        field(f, "vigiada", "Pasta:", "Downloads")
+        self.folders["vigiada"].setEnabled(self.watch.isChecked())
+        self.watch.toggled.connect(self.folders["vigiada"].setEnabled)
         lay.addWidget(box)
         box = Card("Outras pastas")
         f = QFormLayout(box)
@@ -1603,6 +1637,8 @@ class SettingsDialog(QDialog):
         s.setValue("idiomas/metadados", self.meta.currentData())
         s.setValue("pastas/programa", self.media.currentData())
         s.setValue("pastas/nfo", self.nfo.isChecked())
+        s.setValue("pastas/vigiar", self.watch.isChecked())
+        s.setValue("idiomas/lembrar_series", self.series.isChecked())
         config.save_libraries(s, self.shelves.shelves())
         for key, w in self.folders.items():
             s.setValue(f"pastas/{key}", w.text())

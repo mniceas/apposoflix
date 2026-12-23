@@ -19,7 +19,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as clone
 from datetime import datetime
 from pathlib import Path
 
@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 from .dialogos import MessageBox as QMessageBox, fit, header   # janelas de aviso centralizadas
 
-from . import __version__, cartao, config, donor, fixes, library, logbook, mediaserver, mkvedit, mkvindex, naming, nfo, notify, priority, tema
+from . import __version__, cartao, choices, config, donor, fixes, library, logbook, mediaserver, mkvedit, mkvindex, naming, nfo, notify, priority, tema, watch
 from .autosync import other_episode
 from .cartao import Card, Splitter
 from .check import SMALL
@@ -2524,6 +2524,8 @@ class Workspace(QWidget):
     def __init__(self, settings: QSettings):
         super().__init__()
         self.settings = settings
+        self.choices_offered: set[Path] = set()     # vídeos em que já ofereci repetir as escolhas de faixas
+        self.choices_made: dict[int, tuple] = {}    # vídeo processando → (obra, modelo), guardado quando ficar pronto
         self.auto = Lane()                    # sincronia das legendas novas: não ocupa a aba
         self.auto_queue: list[tuple[Episode, Track]] = []
         self.listen_queue: list[tuple[Episode, Track, bool]] = []      # áudios para descobrir o idioma (pedido à mão?)
@@ -4424,6 +4426,53 @@ class Workspace(QWidget):
     def _metadata_finished(self):
         self.meta_state = ""
         self._show_info()
+        self._offer_choices()
+
+    # ---------------------------------------------------------------- escolhas de faixas da série (choices.py)
+
+    def _choices_for(self, eps: list) -> list[tuple]:
+        """[(vídeo, faixas como ficariam)] dos que mudariam com o que foi escolhido antes nesta série."""
+        if self.in_place:                                   # Verificar: ali só se corrige o que ele achou
+            return []
+        eps = [ep for ep in eps if ep.tracks and ep.info and not ep.done_output and ep in self.episodes]
+        new = choices.propose(choices.store_path(self.settings), [(ep.ident, ep.tracks) for ep in eps])
+        return [(ep, tracks) for ep, tracks in zip(eps, new) if tracks is not None]
+
+    def _offer_choices(self):
+        """Ao abrir: a pessoa já escolheu faixas para esta série? Oferece repetir, uma vez por vídeo em cada aba."""
+        if not config.remember_choices(self.settings):
+            return
+        fresh = [ep for ep in self.episodes if ep.ident and ep.pair.video not in self.choices_offered]
+        found = self._choices_for(fresh)
+        if not found:
+            return
+        titles = list(dict.fromkeys(ep.ident.title for ep, _ in found))
+        self.choices_offered.update(ep.pair.video for ep in fresh)
+        names = " e ".join(f"“{t}”" for t in titles) if len(titles) < 3 else f"{len(titles)} séries"
+        self.say(f"Você já escolheu as faixas de {names} antes. Repetir em {many_videos(len(found))}?", "info",
+                 [("Repetir as escolhas", lambda: self.repeat_choices([ep for ep, _ in found]))])
+
+    def repeat_choices(self, eps: list):
+        if self.busy_muxing():
+            self.hint.setText("Espere terminar o processamento desta aba.")
+            return
+        found = self._choices_for(eps)
+        if not found:
+            self.hint.setText("As faixas já estão como você escolheu antes.")
+            return
+        before = [(ep, [clone(t) for t in ep.tracks], ep.checked) for ep, _ in found]
+        for ep, tracks in found:
+            choices.put(ep.tracks, tracks)
+            self._mark(ep, True)
+        self._show_tracks()
+
+        def undo():
+            for ep, tracks, checked in before:
+                if ep in self.episodes and not ep.done_output:
+                    choices.put(ep.tracks, tracks)
+                    self._mark(ep, checked)
+            self._show_tracks()
+        self.say(f"Escolhas repetidas em {many_videos(len(found))}. Confira as faixas antes de processar.", "positive", [("Desfazer", undo)])
 
     def identify_dialog(self):
         ep = self.current
@@ -4495,6 +4544,10 @@ class Workspace(QWidget):
             if series:
                 m.addAction(QIcon.fromTheme("edit-rename"), "Mudar a temporada" + (f" ({len(series)})" if len(series) > 1 else "") + "…",
                             lambda: self._fix_season(series))
+            again = self._choices_for(ready)
+            if again:
+                m.addAction(QIcon.fromTheme("edit-copy"), "Repetir as escolhas de faixas desta série"
+                            + (f" ({len(again)})" if len(again) > 1 else ""), lambda: self.repeat_choices([ep for ep, _ in again]))
             if ready:
                 m.addAction(QIcon.fromTheme("checkbox"), "Verificar legendas" + n, lambda: self.check_here(ready))
             m.addAction("Verificar e corrigir no lugar, em outra aba" + n + "…",
@@ -6602,6 +6655,12 @@ class Workspace(QWidget):
             return
         for ep, plan in jobs:
             self._set_status(ep, "na fila" + (" — " + plan.warnings[0] if plan.warnings else ""), tip="\n".join(plan.warnings))
+        self.choices_made = {}
+        if config.remember_choices(self.settings) and not self.in_place:
+            for ep, _ in jobs:
+                model = choices.pack(ep.tracks) if ep.ident and ep.ident.kind == "serie" else None
+                if model:
+                    self.choices_made[id(ep)] = (ep.ident, model)
         self.jobs_total, self.jobs_done, self.job_fraction = len(jobs), 0, 0.0
         self.jobs_ok, self.jobs_bad = 0, 0
         heavy = "" if opt.video != "av1" else "gpu" if opt.av1_encoder == "av1_vaapi" else "cpu"
@@ -6662,6 +6721,12 @@ class Workspace(QWidget):
         return bool(self.episodes) and all(ep.done_output for ep in self.episodes)
 
     def _all_done(self):
+        try:
+            choices.remember(choices.store_path(self.settings),
+                             [self.choices_made[id(ep)] for ep in self.episodes if ep.done_output and id(ep) in self.choices_made])
+        except OSError as e:
+            logbook.problem("guardar as escolhas da série", e)
+        self.choices_made = {}
         ok = self.jobs_ok                    # só os desta rodada (a aba pode ter outros já prontos de antes)
         self.finished_note = f"{ok}/{self.jobs_total}"
         self.hint.setText("Concluído: " + ("vídeo pronto." if ok == self.jobs_total == 1 else f"{ok} de {many(self.jobs_total, 'vídeo', 'vídeos')}."))
@@ -6885,6 +6950,7 @@ class Workspace(QWidget):
         self._hint()
         self._show_target()
         QTimer.singleShot(0, self.fetch_metadata)
+        QTimer.singleShot(0, self._offer_choices)
         if self.after_open is not None:
             QTimer.singleShot(50, self._run_after_open)
 
@@ -6962,6 +7028,83 @@ class MainWindow(QMainWindow):
         self.pending_release = None
         QTimer.singleShot(UPDATES_DELAY, self._check_updates)
         self._whats_new()
+        self.watch: watch.Watch | None = None        # pasta vigiada (Configurações → Pastas)
+        self.watch_check: Check | None = None
+        self.arrived: list[Path] = []                # chegaram e ainda não foram abertos
+        self.watch_timer = QTimer(self, interval=watch.EVERY * 1000)
+        self.watch_timer.timeout.connect(self._look_watched)
+        self.apply_watch()
+
+    # ---------------------------------------------------------------- pasta vigiada
+
+    def apply_watch(self):
+        """Liga, desliga ou troca a pasta vigiada conforme as Configurações."""
+        folder = config.watch_folder(self.settings)
+        naming.LOOSE = {folder} if folder else set()       # vídeo solto nela: o nome da série vem do arquivo
+        if folder is None:
+            self.watch = None
+            self.watch_timer.stop()
+            self._set_arrived([])
+        elif self.watch is None or self.watch.folder != folder:
+            self.watch = watch.Watch(folder, config.cache_dir() / "vigiada.json")
+            self._set_arrived([])
+            self.watch_timer.start()
+            QTimer.singleShot(1500, self._look_watched)
+
+    def _look_watched(self):
+        if self.watch is None or self.watch_check is not None:
+            return
+        now = self.watch
+        self.watch_check = Check(now.look)
+        self.watch_check.result.connect(self._watched)
+        self.watch_asked = now
+        self.watch_check.start()
+
+    def _watched(self, out):
+        self.watch_check = None
+        if isinstance(out, Exception) or self.watch is None or self.watch_asked is not self.watch:
+            return
+        known = {ep.pair.video for ws in self.workspaces() for ep in ws.episodes} \
+            | {Path(ep.done_output) for ws in self.workspaces() for ep in ws.episodes if ep.done_output}
+        new = [p for p in out if p not in known and p not in self.arrived]
+        still = [p for p in self.arrived if p not in known and p.exists()]
+        self._set_arrived(still + new)
+        if not new:
+            return
+        text = f"Chegou em {self.watch.folder.name}: {self._arrived_names(new)}."
+        self.ws.say(text, "info", [("Abrir", self.open_arrived)])
+        self.notify("Vídeo novo" if len(new) == 1 else f"{len(new)} vídeos novos", text)
+
+    @staticmethod
+    def _arrived_names(videos: list[Path]) -> str:
+        """“Série S01E05–E06, Filme”."""
+        works: dict[str, list] = {}
+        for v in videos:
+            key = naming.episode_key(v)
+            works.setdefault(identify(v, key).title or v.stem, []).append(key)
+        names = [t + (" " + naming.ranges([k for k in keys if k]) if any(keys) else "") for t, keys in works.items()]
+        return ", ".join(names[:3]) + (f" e mais {len(names) - 3}" if len(names) > 3 else "")
+
+    def _set_arrived(self, videos: list[Path]):
+        self.arrived = videos
+        a = self.actions_by_name["chegaram"]
+        a.setVisible(bool(videos))
+        if videos:
+            a.setText("Abrir o vídeo que chegou" if len(videos) == 1 else f"Abrir os {len(videos)} vídeos que chegaram")
+
+    def open_arrived(self):
+        """Uma aba por série; os filmes juntos em outra."""
+        from .check_ui import work_of
+        works: dict[str, list[Path]] = {}
+        for v in self.arrived:
+            if v.exists():
+                works.setdefault(work_of(v), []).append(v)
+        self._set_arrived([])
+        if not works:
+            self.ws.hint.setText("Os vídeos que chegaram não estão mais na pasta.")
+        for videos in works.values():
+            ws = self.ws if not self.ws.episodes and not self.ws.sources and not self.ws.busy() else self.new_tab()
+            ws.add_paths(videos)
 
     def _whats_new(self):
         """Primeira vez numa versão nova: lembra que as novidades estão na Ajuda (instalação nova não precisa)."""
@@ -7111,6 +7254,8 @@ class MainWindow(QMainWindow):
                  "ou temporadas da mesma série"),
                 ("list-add", "Adicionar arquivos", lambda: self.ws.open_files(), "adicionar_arquivos",
                  "Acrescenta vídeos e legendas a esta aba"),
+                ("folder-download", "Abrir os vídeos que chegaram", lambda: self.open_arrived(), "chegaram",
+                 "Os vídeos novos da pasta vigiada (Configurações → Pastas)"),
                 ("tab-new", "Nova aba", lambda: self.new_tab(), "nova_aba",
                  "Outro trabalho (outra série, um filme), com opções próprias; abas processam ao mesmo tempo"),
                 ("tab-close", "Fechar todas as abas", lambda: self.close_all_tabs(), "fechar_todas",
@@ -7126,12 +7271,13 @@ class MainWindow(QMainWindow):
             a.triggered.connect(slot)
             a.setToolTip(tip)
             self.actions_by_name[name] = a
-            if name in ("abrir_pasta", "varias_pastas", "adicionar_arquivos", "nova_aba", "fechar_todas",
+            if name in ("abrir_pasta", "varias_pastas", "adicionar_arquivos", "chegaram", "nova_aba", "fechar_todas",
                         "conferir", "verificar_pasta", "verificar_arquivos"):
                 self.addAction(a)              # ficam nos botões Abrir, Abas e Verificar; o atalho vale com o menu fechado
             else:
                 tb.addAction(a)
-            if name == "adicionar_arquivos":
+            if name == "chegaram":
+                a.setVisible(False)            # só quando chega algum
                 tb.addWidget(self._open_button())
             elif name == "fechar_todas":
                 self.tabs_btn = self._menu_button("Abas", "tab-new", "Cada aba é um trabalho (uma série, um filme), com opções "
@@ -7230,7 +7376,7 @@ class MainWindow(QMainWindow):
         """Clique: abre uma pasta. Seta: as outras formas de abrir."""
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
-        for name in ("abrir_pasta", "varias_pastas", "adicionar_arquivos"):
+        for name in ("abrir_pasta", "varias_pastas", "adicionar_arquivos", "chegaram"):
             menu.addAction(self.actions_by_name[name])
         b = QToolButton()
         b.setText("Abrir")
@@ -7380,6 +7526,7 @@ class MainWindow(QMainWindow):
                 config.apply_languages(self.settings)
                 config.apply_media(self.settings)
                 self.apply_shortcuts()
+                self.apply_watch()
                 for ws in self.workspaces():
                     ws.show_info(self.info_action.isChecked())      # a dica do botão mostra o atalho
             if saved or now != before:

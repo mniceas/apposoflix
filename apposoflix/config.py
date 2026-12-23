@@ -77,6 +77,19 @@ def write_nfo(settings: QSettings) -> bool:
     return settings.value("pastas/nfo", True, type=bool)
 
 
+def watch_folder(settings: QSettings) -> Path | None:
+    """Pasta onde avisar quando chega vídeo novo (watch.py); None = desligado. Sem escolha, a de Downloads."""
+    if not settings.value("pastas/vigiar", False, type=bool):
+        return None
+    chosen = str(settings.value("pastas/vigiada", "") or "").strip()
+    return Path(chosen or QStandardPaths.writableLocation(QStandardPaths.DownloadLocation))
+
+
+def remember_choices(settings: QSettings) -> bool:
+    """Lembrar as escolhas de faixas de cada série (choices.py)."""
+    return settings.value("idiomas/lembrar_series", True, type=bool)
+
+
 def only_my_languages(settings: QSettings) -> bool:
     """Abrir os vídeos só com as legendas dos idiomas preferidos marcadas."""
     return settings.value("legendas/so_meus_idiomas", False, type=bool)
@@ -300,6 +313,7 @@ SHORTCUTS = (
     ("abrir_pasta", "Arquivos", "Abrir pasta", "Ctrl+O"),
     ("varias_pastas", "Arquivos", "Abrir várias pastas", "Ctrl+Shift+O"),
     ("adicionar_arquivos", "Arquivos", "Adicionar arquivos", "Ctrl+I"),
+    ("chegaram", "Arquivos", "Abrir os vídeos que chegaram", ""),
     ("conferir", "Arquivos", "Verificar a biblioteca", "Ctrl+Shift+B"),
     ("verificar_pasta", "Arquivos", "Verificar uma pasta", ""),
     ("verificar_arquivos", "Arquivos", "Verificar arquivos", ""),

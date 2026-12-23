@@ -678,7 +678,7 @@ class ConferirTest(unittest.TestCase):
     def test_botao_abrir(self):
         w = self.window()
         self.assertEqual([a.text() for a in w.check_btn.menu().actions()], ["Biblioteca do Jellyfin…", "Uma pasta…", "Um ou mais arquivos…"])
-        self.assertEqual([a.text() for a in w.open_btn.menu().actions()], ["Abrir pasta", "Várias pastas", "Adicionar arquivos"])
+        self.assertEqual([a.text() for a in w.open_btn.menu().actions() if a.isVisible()], ["Abrir pasta", "Várias pastas", "Adicionar arquivos"])
         with mock.patch.object(self.A.Workspace, "open_folder") as opened:
             w.open_btn.click()
         opened.assert_called_once()
