@@ -176,3 +176,32 @@ def video_clip(info: MediaInfo, tracks: list[Track], sub: Track | None, folder: 
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip()[-300:] or "o ffmpeg não conseguiu recortar o trecho")
     return dst
+
+
+# ---------------------------------------------------------------- editor de falas: a imagem e o som de um ponto do vídeo
+
+def frame_at(info: MediaInfo, at: float, width: int = 480) -> bytes:
+    """O quadro do vídeo neste ponto (JPEG); b"" se não der."""
+    r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-ss", f"{max(0.0, at):.3f}", "-i", str(info.path), "-map", "0:v:0", "-frames:v", "1",
+                        "-vf", f"scale={width}:-2", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "-"], capture_output=True, timeout=60)
+    return r.stdout if r.returncode == 0 else b""
+
+
+WAVE_STEP = 0.01           # um valor da onda a cada 10 ms
+
+
+def wave_near(info: MediaInfo, track: Track, start: float, seconds: float) -> list[float]:
+    """Volume (0 a 1) do áudio da faixa a cada WAVE_STEP, a partir deste momento do vídeo. 5.1: o canal da fala."""
+    import numpy as np
+    at = _at(track, start)
+    lead = max(0.0, -at)
+    mix = ["-af", "pan=mono|c0=FC"] if track.channels == 6 else ["-ac", "1"]
+    r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-ss", f"{max(0.0, at):.3f}", "-i", str((track.donor or info).path), "-map",
+                        f"0:{track.stream}", "-t", f"{max(0.1, (seconds - lead) / track.scale):.3f}", *mix, "-ar", "8000", "-f", "s16le", "-"],
+                       capture_output=True, timeout=60)
+    if r.returncode != 0:
+        return []
+    data = np.abs(np.frombuffer(r.stdout[:len(r.stdout) // 2 * 2], dtype=np.int16).astype(np.float32)) / 32768
+    size = max(1, int(8000 * WAVE_STEP / track.scale))
+    n = len(data) // size
+    return [0.0] * int(lead / WAVE_STEP) + (data[:n * size].reshape(n, size).max(axis=1).tolist() if n else [])

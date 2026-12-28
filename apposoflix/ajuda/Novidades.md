@@ -1,8 +1,12 @@
-# Novidades da versão 0.6.14
+# Novidades da versão 0.6.15
 
 As versões anteriores, com os pacotes para baixar, estão nas [releases do GitHub](https://github.com/mniceas/apposoflix/releases). Para atualizar sem sair do app: o botão **Procurar atualização**, no canto direito da barra de cima (veja [[Instalação]]).
 
 ## Nesta versão
+- **Editor de falas**: corrija o texto e o tempo de uma legenda dentro do app, vendo a imagem do vídeo e a onda do som naquele ponto. Localiza e substitui, divide e junta falas, muda o tempo de várias de uma vez, compara com outra legenda e aponta as que passam rápido demais. O arquivo original não muda. Veja [[Faixas e idiomas]].
+- Corrigido: obra sem título em português no TMDB ficava com o nome só em japonês (ou coreano, chinês…). Agora vale o título em inglês. Quando o título original é outro, ele aparece embaixo do nome, no painel de informações, e na aba.
+
+## Capítulos e dublagem (0.6.14)
 - **Editor de capítulos**: mude nomes e tempos, adicione, tire ou crie capítulos. Um botão põe os nomes de costume em português, e dá para levar os nomes aos outros episódios. Veja [[Faixas e idiomas]].
 - **Dublagem no seu idioma**: se o vídeo não tem áudio em português, o painel de informações diz se a dublagem existe (animes) e onde assistir. Se você já tiver outra cópia do mesmo episódio com a dublagem, o app acha e oferece **Juntar a dublagem**. Veja [[Faixas e idiomas]].
 - **Séries baixadas por parte são reconhecidas**: nomes como "Obra Part 6 - Vento Sul (Part 3)" ou "Obra Vento Sul 25-38" agora acham a série e a temporada certas, e "1920x1080" no nome não é mais lido como ano.

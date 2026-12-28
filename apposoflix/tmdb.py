@@ -73,6 +73,15 @@ class EpisodeInfo:
     rating: float = 0.0
 
 
+_OTHER_LETTERS = {"ja", "zh", "ko", "ru", "uk", "bg", "sr", "el", "ar", "fa", "he", "hi", "th"}      # idiomas que não usam o nosso alfabeto
+
+
+def latin(text: str) -> bool:
+    """Tem letras, e todas são do alfabeto latino (com acentos)."""
+    letters = [c for c in text if c.isalpha()]
+    return bool(letters) and all(ord(c) < 0x250 or 0x1E00 <= ord(c) < 0x1F00 for c in letters)
+
+
 def _year(date: str | None) -> int | None:
     return int(date[:4]) if date and date[:4].isdigit() else None
 
@@ -173,11 +182,16 @@ class TMDB:
             self.cache = kept
 
     def search(self, kind: str, query: str, year: int | None = None) -> list[Work]:
-        if kind == "serie":
-            data = self._get("search/tv", query=query, first_air_date_year=year)
-        else:
-            data = self._get("search/movie", query=query, year=year)
-        out = [self._work(kind, item) for item in data.get("results") or []]
+        ask = {"path": "search/tv", "first_air_date_year": year} if kind == "serie" else {"path": "search/movie", "year": year}
+        out = [self._work(kind, item) for item in self._get(query=query, **ask).get("results") or []]
+        if any(self._unreadable(w.title) for w in out):          # uma pergunta só serve para a lista toda
+            try:
+                english = {w.id: w.title for w in (self._work(kind, item) for item in self._get(query=query, language="en-US", **ask).get("results") or [])}
+            except TMDBError:
+                english = {}
+            for w in out:
+                if self._unreadable(w.title) and latin(english.get(w.id, "")):
+                    w.title = english[w.id]
         if not out and year:          # ano do arquivo errado (ex.: ano da temporada, não da estreia)
             return self.search(kind, query, None)
         return out
@@ -265,7 +279,28 @@ class TMDB:
 
     def details(self, kind: str, id_: int) -> Work:
         data = self._get(f"{'tv' if kind == 'serie' else 'movie'}/{id_}", append_to_response="external_ids")
-        return self._work(kind, data)
+        work = self._work(kind, data)
+        if self._unreadable(work.title):
+            work.title = self._readable_title(work) or work.title
+        return work
+
+    def _unreadable(self, title: str) -> bool:
+        """Sem título no idioma pedido, o TMDB devolve o original, que pode vir só em japonês, coreano, russo…"""
+        return bool(title) and not latin(title) and self.language[:2] not in _OTHER_LETTERS
+
+    def _readable_title(self, work: Work) -> str:
+        """O título em inglês; sem ele, um dos alternativos em letras latinas (os dos EUA e do Reino Unido antes)."""
+        path = f"{'tv' if work.kind == 'serie' else 'movie'}/{work.id}"
+        try:
+            title = self._work(work.kind, self._get(path, language="en-US")).title
+            if title and latin(title):
+                return title
+            data = self._get(f"{path}/alternative_titles")
+        except TMDBError:
+            return ""
+        names = [(x.get("iso_3166_1") or "", x["title"]) for x in data.get("titles") or data.get("results") or [] if x.get("title") and latin(x["title"])]
+        names.sort(key=lambda x: {"US": 0, "GB": 1}.get(x[0], 2))
+        return names[0][1] if names else ""
 
     def season(self, show_id: int, season: int) -> list[EpisodeInfo]:
         try:

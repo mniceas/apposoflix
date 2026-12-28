@@ -93,6 +93,71 @@ class TMDBTest(unittest.TestCase):
             self.client("ruim").search("filme", "x")
 
 
+class TituloLegivelTest(unittest.TestCase):
+    """Sem título em português, o TMDB devolve o original: vale o inglês. Obras inventadas."""
+
+    def client(self, english="Glass Harbor", alternative=(), language="pt-BR"):
+        from unittest import mock
+        t = TMDB("chave", language=language)
+        asked = []
+
+        def get(path, **q):
+            asked.append((path, q.get("language")))
+            if path.endswith("alternative_titles"):
+                return {"titles": [{"iso_3166_1": c, "title": n} for c, n in alternative]}
+            title = english if q.get("language") == "en-US" else "硝子の港"
+            one = {"id": 7, "title": title, "original_title": "硝子の港", "release_date": "2003-05-01"}
+            other = {"id": 8, "title": "Porto", "original_title": "Porto"}
+            return {"results": [one, other]} if path.startswith("search") else one
+        patch = mock.patch.object(t, "_get", get)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return t, asked
+
+    def test_ingles_no_lugar_do_japones(self):
+        t, _ = self.client()
+        w = t.details("filme", 7)
+        self.assertEqual((w.title, w.original_title), ("Glass Harbor", "硝子の港"))
+        self.assertEqual([w.title for w in t.search("filme", "Glass Harbor")], ["Glass Harbor", "Porto"])
+
+    def test_sem_ingles_vale_o_alternativo(self):
+        t, _ = self.client(english="硝子の港", alternative=[("JP", "Garasu no Minato"), ("JP", "ガラス"), ("US", "Harbor of Glass")])
+        self.assertEqual(t.details("filme", 7).title, "Harbor of Glass")
+        t, _ = self.client(english="硝子の港")
+        self.assertEqual(t.details("filme", 7).title, "硝子の港", "sem nenhum, fica o original")
+
+    def test_quem_le_japones_fica_com_ele(self):
+        t, asked = self.client(language="ja-JP")
+        self.assertEqual(t.details("filme", 7).title, "硝子の港")
+        self.assertEqual(len(asked), 1)
+
+
+class TituloOriginalTest(unittest.TestCase):
+    """O original aparece no painel de informações e na aba, só quando é outro."""
+
+    def open(self, name):
+        from .harness import Bench, video
+        b = Bench(self)
+        w = b.window()
+        w.ws.add_paths([str(video(b.root / "Downloads" / name))])
+        b.idle(w.ws)
+        w.ws.table.selectRow(0)
+        b.idle(w.ws)
+        return w
+
+    def test_mostra_quando_e_diferente(self):
+        w = self.open("Kazemori.1996.1080p.BluRay.x264.mkv")
+        self.assertEqual((w.ws.info.original.text(), w.ws.info.original.isHidden()), ("風森", False))
+        self.assertEqual(w.tabs.tabText(0), "Kazemori (1996) · 風森")
+        self.assertIn("Título original: 風森", w.tabs.tabToolTip(0))
+        self.assertNotIn("風森", str(w.ws.planned_output(w.ws.episodes[0])), "o nome do arquivo não muda")
+
+    def test_igual_nao_repete(self):
+        w = self.open("Nora.Vidal.2001.1080p.mkv")
+        self.assertTrue(w.ws.info.original.isHidden())
+        self.assertEqual(w.tabs.tabText(0), "Nora Vidal (2001)")
+
+
 class TermosTest(unittest.TestCase):
     """O que os termos da API do TMDB pedem (conferidos em 2026-12-19)."""
 

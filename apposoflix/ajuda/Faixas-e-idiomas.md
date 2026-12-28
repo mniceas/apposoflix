@@ -9,9 +9,27 @@ Clique num vídeo para ver as faixas dele: áudios e legendas, de dentro do víd
 | **Forçada** | Legenda só de placas e falas em outra língua |
 | **Sincronia** | Atraso ou avanço em segundos; *Auto* acerta sozinho |
 
-As setas mudam a ordem, e o botão no fim da linha toca 20 s do áudio ou mostra as primeiras falas da legenda.
+As setas mudam a ordem, e o botão no fim da linha toca 20 s do áudio ou mostra as primeiras falas da legenda, com a opção de editá-las.
 
 O botão direito numa faixa também a remove, só deste vídeo ou de todos os vídeos da aba. O arquivo original não muda até você processar.
+
+## Editar as falas de uma legenda
+Botão direito na legenda → **Editar as falas…**. Vale para legendas de arquivo e de dentro do vídeo. Legenda de imagem (PGS) precisa virar texto antes: *Transformar em texto (SRT)*, no mesmo menu.
+
+![Editor de falas](falas.jpg)
+
+- **Texto**: clique na fala e escreva embaixo. A imagem mostra o vídeo no começo dela.
+- **Tempo**: arraste as bordas da fala na onda do som, ou escreva em *Começa* e *Termina*. Os tempos são os do vídeo, já com a sincronia da faixa.
+- **Adicionar, Dividir, Juntar e Apagar**: *Dividir* corta onde está o cursor no texto.
+- **Mudar o tempo…**: adianta ou atrasa só as selecionadas, dali em diante ou todas.
+- **Localizar** (`Ctrl+F`): acha e troca um nome em todas as falas de uma vez.
+- **Conferir** (`F8`): passa pelas falas rápidas demais para ler, que se cruzam, sem texto ou com tempo errado. São só avisos.
+- **Comparar com outra legenda**: mostra o que outra legenda do vídeo diz naquele momento, útil para revisar uma tradução.
+- **Ver no player**: abre um trecho com as falas como estão, mesmo sem salvar.
+
+`Ctrl+Z` desfaz, `Ctrl+↓` e `Ctrl+↑` passam de uma fala para outra, e `Ctrl+S` salva.
+
+**O arquivo original não muda.** O app salva uma cópia, que entra nas faixas no lugar da original e vai para o vídeo quando você processar. Para desistir: botão direito → *Voltar à legenda original*. Se fechar o app antes de processar, a cópia fica guardada, e o editor oferece continuar dela. Numa legenda ASS, estilos e posições ficam como estavam.
 
 ## Dublagem no seu idioma
 Quando o vídeo não tem áudio no seu idioma principal, o painel de informações (`F9`) mostra:

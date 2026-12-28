@@ -7,11 +7,10 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import replace
 from pathlib import Path
 
 from .library import Identity
-from .plan import Track, apply_to, layout
+from .plan import Track, apply_to, copies, layout, without_edited
 
 FIELDS = ("kind", "codec", "channels", "keep", "language", "title", "default", "forced", "sdh", "orig_title", "origin", "slot")
 MOST = 6                  # arranjos por série
@@ -51,6 +50,7 @@ def _find(series: list[dict], ident: Identity) -> dict | None:
 
 def pack(tracks: list[Track]) -> dict | None:
     """O modelo deste vídeo; None se não há o que repetir."""
+    tracks, _ = without_edited(copies(tracks))
     mine = [t for t in tracks if t.origin and t.donor is None]
     # só ficou legenda trazida à mão: repetir "nenhuma das do vídeo" deixaria os próximos sem legenda
     subs = [t for t in tracks if t.kind == "subtitle"]
@@ -122,7 +122,7 @@ def propose(path: Path, videos: list[tuple[Identity | None, list[Track]]]) -> li
             try:
                 same = repr(layout(tracks))
                 model = next((m for m in entry["modelos"] if m.get("arranjo") == same), entry["modelos"][0])
-                new = [replace(t) for t in tracks]
+                new = copies(tracks)
                 apply_to(_unpack(model), new, sync=False)
                 if _state(new) == _state(tracks):
                     new = None

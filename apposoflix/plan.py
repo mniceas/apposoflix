@@ -85,6 +85,7 @@ class Track:
     inner: int | None = field(default=None, compare=False)     # legenda extraída de outro vídeo: a posição dela lá dentro
     unsure: bool = field(default=False, compare=False)         # a comparação do som não deu certeza
     was_default: bool = field(default=False, compare=False)    # era a padrão antes de desmarcar todas
+    edited: Track | None = field(default=None, compare=False, repr=False)      # cópia corrigida no editor de falas: a faixa que ela substitui
 
     @property
     def external(self) -> bool:
@@ -687,6 +688,31 @@ def layout(tracks: list[Track]) -> tuple:
         + tuple(sorted(t.origin[1:4] for t in tracks if t.external and t.origin))
 
 
+_CHOICES = ("keep", "language", "title", "default", "forced", "sdh")
+
+
+def copies(tracks: list[Track]) -> list[Track]:
+    """Cópias soltas das faixas; a editada aponta para a cópia da original dela."""
+    new = {id(t): replace(t) for t in tracks}
+    for t in new.values():
+        if t.edited is not None:
+            t.edited = new.get(id(t.edited))
+    return list(new.values())
+
+
+def without_edited(tracks: list[Track]) -> tuple[list[Track], list[tuple[Track, Track]]]:
+    """As faixas como se nada tivesse sido editado: a original, desmarcada, assume as escolhas da cópia que a substitui.
+
+    É o que vale para outros vídeos, onde a cópia corrigida não existe. Muda as originais; devolve também os pares (cópia, original)."""
+    here = {id(t) for t in tracks}
+    pairs = [(t, t.edited) for t in tracks if t.edited is not None and id(t.edited) in here and not t.edited.keep]
+    for new, old in pairs:
+        for f in _CHOICES:
+            setattr(old, f, getattr(new, f))
+    gone = {id(new) for new, _ in pairs}
+    return [t for t in tracks if id(t) not in gone], pairs
+
+
 def apply_to(source: list[Track], target: list[Track], sync: bool = True) -> tuple[int, int]:
     """Copia as escolhas de um episódio para outro, faixa por faixa.
 
@@ -696,6 +722,19 @@ def apply_to(source: list[Track], target: list[Track], sync: bool = True) -> tup
     sync=False: a sincronia de cada episódio fica como está.
     Devolve (faixas ajustadas, faixas do modelo sem correspondente no outro episódio).
     """
+    source, _ = without_edited(copies(source))
+    target[:], corrected = without_edited(target)            # e a editada do outro vídeo segue no lugar da original dele
+    try:
+        return _apply(source, target, sync)
+    finally:
+        for new, old in corrected:
+            for f in _CHOICES:
+                setattr(new, f, getattr(old, f))
+            old.keep = old.default = False
+            target.insert(next(i for i, t in enumerate(target) if t is old) + 1, new)
+
+
+def _apply(source: list[Track], target: list[Track], sync: bool) -> tuple[int, int]:
     pairs = match_tracks(source, target)
     had = {"audio": next((t for t in target if t.kind == "audio" and t.keep and t.default), None)
            or next((t for t in target if t.kind == "audio" and t.keep), None), "subtitle": best_main(target)

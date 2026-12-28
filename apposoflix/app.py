@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 from .chapters_ui import ChaptersDialog
 from .dialogos import MessageBox as QMessageBox, fit, header   # janelas de aviso centralizadas
 
-from . import __version__, cartao, chapters, choices, config, donor, fixes, history, library, logbook, mediaserver, mkvedit, mkvindex, naming, nfo, notify, priority, tema, watch
+from . import __version__, cartao, chapters, choices, config, donor, fixes, history, library, logbook, mediaserver, mkvedit, mkvindex, naming, nfo, notify, priority, subedit, tema, watch
 from .autosync import other_episode
 from .cartao import Card, Splitter
 from .check import SMALL
@@ -61,6 +61,9 @@ from .history_ui import HistoryDialog
 from .report import ErrorWatcher, ReportDialog, watch_qt
 from .runner import Cancelled, run, trash
 from .settings_ui import Check, SettingsDialog, checks_running
+from .subedit_ui import LinesEditor
+from .tmdb import latin
+from .transcribe import transcript_code
 from .steps import Step
 from .shelves import fits, kind_by_name, refine, route
 
@@ -550,11 +553,18 @@ def site_summary(site, series: bool, can_make: bool = True) -> str:
             + ". Nada nos seus idiomas" + (": dá para gerar pelo áudio." if can_make else "."))
 
 
+def other_title(ep) -> str:
+    """O título original da obra, só quando é diferente do que o app mostra."""
+    original = ep.work.original_title.strip() if ep.work else ""
+    shown = {ep.work.title.strip().casefold(), ep.ident.title.strip().casefold() if ep.ident else ""} if ep.work else set()
+    return "" if original.casefold() in shown else original
+
+
 def search_name(ep) -> str:
     """Nome para buscar no site: o original só se for em letras latinas (site de legenda não acha "少林足球");
     senão o título em português, ou o do arquivo."""
     original = ep.work.original_title if ep.work else ""
-    if original and all(not ch.isalpha() or ord(ch) < 0x250 for ch in original):
+    if original and latin(original):
         return original
     return (ep.work.title if ep.work else "") or (ep.ident.title if ep.ident else "")
 
@@ -2192,6 +2202,13 @@ class InfoPanel(QScrollArea):
         f.setBold(True)
         self.title.setFont(f)
         lay.addWidget(self.title)
+        self.original = QLabel()                 # título original, quando é outro (dá para copiar e pesquisar)
+        self.original.setWordWrap(True)
+        self.original.setTextFormat(Qt.PlainText)
+        self.original.setAlignment(Qt.AlignHCenter)
+        self.original.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.original.setToolTip("Título original")
+        lay.addWidget(self.original)
         self.facts = QLabel()
         self.facts.setWordWrap(True)
         self.facts.setAlignment(Qt.AlignHCenter)
@@ -2268,6 +2285,9 @@ class InfoPanel(QScrollArea):
     def show_episode(self, ep: "Episode | None", has_key: bool = True, state: str = ""):
         self._show_dub(ep)
         self.fix.setVisible(bool(ep and ep.ident and has_key))
+        original = other_title(ep) if ep is not None else ""
+        self.original.setText(original)
+        self.original.setVisible(bool(original))
         if ep is None or ep.ident is None:
             self._poster(None)
             self.title.setText(APP)
@@ -2629,6 +2649,7 @@ class Workspace(QWidget):
         super().__init__()
         self.settings = settings
         self.choices_offered: set[Path] = set()     # vídeos em que já ofereci repetir as escolhas de faixas
+        self.opening_lines: tuple | None = None    # (vídeo, legenda) cujas falas estão sendo lidas para o editor
         self.choices_made: dict[int, tuple] = {}    # vídeo processando → (obra, modelo), guardado quando ficar pronto
         self.auto = Lane()                    # sincronia das legendas novas: não ocupa a aba
         self.auto_queue: list[tuple[Episode, Track]] = []
@@ -3565,6 +3586,11 @@ class Workspace(QWidget):
         if movies == 0:
             return f"{shows} séries"
         return f"{shows} série{'s' if shows > 1 else ''} e {movies} filme{'s' if movies > 1 else ''}"
+
+    def original_name(self) -> str:
+        """Título original da obra da aba, se ela tem uma só e ele é diferente do nome mostrado."""
+        names = {other_title(ep) for ep in self.episodes}
+        return names.pop() if len(names) == 1 else ""
 
     def progress_value(self) -> float | None:
         """0–1 enquanto processa; None parado."""
@@ -4875,6 +4901,114 @@ class Workspace(QWidget):
         self._rebuild_tracks()
         self._refresh_marks()
 
+    # ---------------------------------------------------------------- editor de falas (subedit.py)
+
+    def edit_lines(self, ep: Episode, t: Track):
+        """Lê a legenda sem prender a janela (num MP4 é preciso ler o arquivo todo) e abre o editor."""
+        if ep.info is None or self.busy_muxing() or self.opening_lines is not None:
+            return
+        folder, info = config.subtitles_dir(self.settings, "geradas"), ep.info
+        mine = {o.path for o in ep.tracks if o.external}
+
+        def read():
+            doc = subedit.open_track(info, t)
+            return doc, None if subedit.is_copy(t.path) else subedit.earlier_copy(folder, ep.pair.video, doc, mine)
+        self.hint.setText("Abrindo as falas…")
+        self.opening_lines = (ep, t)
+        self.lines_reader = Check(read)
+        self.lines_reader.result.connect(self._lines_read)
+        self.lines_reader.start()
+
+    def _lines_read(self, out):
+        (ep, t), self.opening_lines = self.opening_lines, None
+        self.hint.setText("")
+        if ep not in self.episodes or not any(o is t for o in ep.tracks or []) or self.busy_muxing():
+            return
+        if isinstance(out, Exception):
+            self.say(f"Não deu para abrir as falas: {out}", "error", tracks=True)
+            return
+        doc, old = out
+        dest = {"path": t.path if subedit.is_copy(t.path) else None, "track": t if subedit.is_copy(t.path) else None}
+        if old is not None:
+            when = datetime.fromtimestamp(old[0].stat().st_mtime) if old[0].exists() else None
+            box = QMessageBox(QMessageBox.Question, "Continuar a edição?", "Você já editou esta legenda", QMessageBox.NoButton, self)
+            box.setInformativeText(f"A cópia editada{when.strftime(' em %d/%m/%Y às %H:%M') if when else ''} ainda está guardada.")
+            go_on = box.addButton("Continuar dela", QMessageBox.AcceptRole)
+            box.addButton("Começar da original", QMessageBox.ActionRole)
+            cancel = box.addButton("Cancelar", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is go_on:
+                doc = old[1]
+                dest["path"] = old[0]
+                dest["track"] = self._use_edited(ep, t, old[0])
+            elif box.clickedButton() in (cancel, None):
+                return
+
+        def save(new):
+            path = dest["path"] or subedit.new_copy(config.subtitles_dir(self.settings, "geradas"), ep.pair.video, transcript_code(t.language), new.ext)
+            new.save(path)
+            dest["path"] = path
+            if dest["track"] is None:
+                dest["track"] = self._use_edited(ep, t, path)
+            else:                                    # os tempos gravados já são os do vídeo
+                dest["track"].offset, dest["track"].scale, dest["track"].segments = 0.0, 1.0, ()
+                self._lines_changed(ep)
+        audios = [a for a in ep.tracks if a.kind == "audio" and a.keep]
+        others = [(f"{o.final_title() or language_name(o.language)} ({o.describe_format()})", lambda o=o: subedit.lines_of(ep.info, o))
+                  for o in ep.tracks if o.kind == "subtitle" and o is not t and o is not dest["track"] and (not o.image or is_pgs(o))]
+        if dest["track"] is not None and dest["track"] is not t:
+            others.insert(0, ("A original", lambda: subedit.lines_of(ep.info, t)))
+        name = f"{t.final_title() or language_name(t.language)} · {ep.pair.video.name}"
+        dlg = LinesEditor(self, name, doc, ep.info, next((a for a in audios if a.default), audios[0] if audios else None), save, others,
+                          lambda at, now: self._peek_lines(ep, at, now, dlg))
+        dlg.exec()
+        dlg.deleteLater()
+
+    def _use_edited(self, ep: Episode, source: Track, path: Path) -> Track:
+        """A cópia corrigida entra logo abaixo da original e assume o lugar dela."""
+        new = Track("subtitle", path=path, codec=path.suffix.lower().lstrip("."), language=source.language, title=source.title, default=source.default,
+                    forced=source.forced, sdh=source.sdh, keep=True, edited=source)
+        ep.tracks.insert(next(i for i, o in enumerate(ep.tracks) if o is source) + 1, new)
+        source.keep = source.default = False
+        logbook.hide_files([path])
+        self._lines_changed(ep)
+        if ep is self.current:
+            self._select_track(new)
+        return new
+
+    def _lines_changed(self, ep: Episode):
+        self._mark(ep)
+        self._refresh_tracks(ep)
+
+    def drop_edited(self, ep: Episode, t: Track):
+        """Volta à original; a cópia fica guardada e o editor oferece continuar dela."""
+        old = t.edited
+        old.keep, old.default = t.keep, t.default
+        ep.tracks[:] = [o for o in ep.tracks if o is not t]
+        self._lines_changed(ep)
+        if ep is self.current:
+            self._select_track(old)
+        self.hint.setText("Legenda original de volta. A editada continua guardada: “Editar as falas…” oferece continuar dela.")
+
+    def _peek_lines(self, ep: Episode, at: float, doc, parent):
+        """Um trecho no player com as falas como estão no editor, salvas ou não."""
+        folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "amostras"
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        error = None
+        try:
+            now = folder / f"falas{doc.ext}"
+            doc.save(now)
+            clip = video_clip(ep.info, ep.tracks, Track("subtitle", path=now, codec=doc.ext[1:]), folder, max(0.0, at - 3))
+        except Exception as e:  # noqa: BLE001 — mostra o erro e segue
+            logbook.problem("amostra", e)
+            error = e
+        finally:
+            QApplication.restoreOverrideCursor()
+        if error is not None:
+            QMessageBox.warning(parent, "Não deu para abrir o trecho", str(error))
+        else:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(clip)))
+
     def _set_marks(self, ep: Episode, marks: list) -> bool:
         if marks == ep.marks:
             return False
@@ -5032,6 +5166,9 @@ class Workspace(QWidget):
                             "Ler esta legenda de imagem e traduzir para português (Brasil)",
                             lambda: self.translate([ep], source=t))
             if t.kind == "subtitle" and not t.image:
+                m.addAction(QIcon.fromTheme("document-edit"), "Editar as falas…", lambda: self.edit_lines(ep, t))
+                if t.edited is not None and any(o is t.edited for o in ep.tracks):
+                    m.addAction(QIcon.fromTheme("edit-undo"), "Voltar à legenda original", lambda: self.drop_edited(ep, t))
                 m.addAction(QIcon.fromTheme("chronometer", QIcon.fromTheme("player-time")),
                             "Sincronizar automaticamente", lambda: self.auto_sync(t))
                 if len(self.episodes) > 1:
@@ -5623,7 +5760,13 @@ class Workspace(QWidget):
                 box.setText(f"Primeiras falas ({language_name(t.language) or 'idioma indefinido'}):")
                 box.setDetailedText("\n".join(lines) or "(sem falas)")
                 box.setInformativeText("\n".join(lines[:12]) or "(sem falas)")
+                edit = None
+                if lines and not t.image and not self.busy_muxing():
+                    edit = box.addButton("Editar as falas…", QMessageBox.ActionRole)
+                    box.addButton(QMessageBox.Close).setText("Fechar")
                 box.exec()
+                if edit is not None and box.clickedButton() is edit:
+                    self.edit_lines(ep, t)
                 return
         except Exception as e:  # noqa: BLE001 — mostra o erro e segue
             logbook.problem("amostra", e)
@@ -8009,8 +8152,11 @@ class MainWindow(QMainWindow):
         for i, ws in enumerate(self.workspaces()):
             value = ws.progress_value()
             name = ws.display_name()
+            original = ws.original_name()
             if len(name) > 40:
                 name = name[:38] + "…"
+            elif original and len(name) + len(original) <= 45:      # comprido demais: só na dica
+                name += f" · {original}"
             if value is not None:
                 running += 1
                 self.tabs.setTabText(i, f"{name} — {value * 100:.0f}%")
@@ -8023,7 +8169,7 @@ class MainWindow(QMainWindow):
                 self.tabs.setTabIcon(i, done_icon() if complete else QIcon())
             # aba toda processada: verde (texto e ícone); senão, a cor normal do tema
             self.tabs.tabBar().setTabTextColor(i, tema.color("positive") if value is None and ws.all_done() else QColor())
-            self.tabs.setTabToolTip(i, "\n".join(ws.sources) or "aba vazia")
+            self.tabs.setTabToolTip(i, "\n".join(([f"Título original: {original}"] if original else []) + list(ws.sources)) or "aba vazia")
         overall = done / total_jobs if total_jobs else None
         self._refresh_taskbar(overall)
         self._refresh_title(running, overall)

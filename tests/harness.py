@@ -246,6 +246,7 @@ class Bench:
                 if self.answers:
                     self.answers.pop(0)(w)
                     continue
+                inner = self._close_inner(w)
                 if self.explore and not self._exploring and not isinstance(w, QMessageBox):
                     self._exploring = True
                     try:
@@ -254,9 +255,28 @@ class Bench:
                         self._exploring = False
                 if w.isVisible():
                     w.reject()
+                if shiboken6.isValid(inner):
+                    inner.stop()
         pop = QApplication.activePopupWidget()
         if pop is not None:
             pop.close()
+
+    def _close_inner(self, outer):
+        """Fecha as janelas que `outer` abrir (enquanto ela está sendo atendida, o temporizador da bancada não dispara)."""
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        timer = QTimer()
+
+        def look():
+            w = QApplication.activeModalWidget()
+            if w is None or w is outer:
+                return
+            self.dialogs.append(w.text() if isinstance(w, QMessageBox) else w.windowTitle())
+            lose = [b for b in w.buttons() if w.buttonRole(b) == QMessageBox.DestructiveRole] if isinstance(w, QMessageBox) else []
+            lose[0].click() if lose else w.reject()           # "salvar as mudanças?": descarta, para a de fora poder fechar
+        timer.timeout.connect(look)
+        timer.start(30)
+        return timer
 
     def answer(self, *fns):
         """Respostas para as próximas janelas, na ordem (ex.: bench.button("Substituir"))."""
@@ -304,7 +324,7 @@ class Bench:
     def idle(self, ws, timeout=30.0):
         """Até a aba não ter nenhuma tarefa (ler, identificar, processar, sincronizar) nem passo agendado."""
         def quiet():
-            return not (ws.busy() or ws.busy_ai() or ws.auto.running() or ws.auto_queue or ws.listen_queue or ws.burn_queue
+            return not (ws.busy() or ws.busy_ai() or ws.opening_lines or ws.auto.running() or ws.auto_queue or ws.listen_queue or ws.burn_queue
                         or any(ep.info is None and not ep.error for ep in ws.episodes) or self.pending())
         end = time.time() + timeout
         calm = None
