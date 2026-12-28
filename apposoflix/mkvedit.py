@@ -255,6 +255,27 @@ def apply(info: MediaInfo, patch: Patch, changes: dict[int, dict], title: str | 
     info.streams, info.title = after.streams, after.title       # processar de novo parte do que está no arquivo agora
 
 
+def put_back(path: Path, at: int, old: bytes, new: bytes, folder: Path) -> None:
+    """Desfazer: troca `new` (o que está lá) por `old`, com a mesma proteção contra queda de luz (recover volta para `new`)."""
+    if not old:
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    note = folder / f"{uuid.uuid4().hex}.json"
+    with open(note, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        json.dump({"path": str(path), "at": at, "size": path.stat().st_size,
+                   "old": base64.b64encode(new).decode(), "new": base64.b64encode(old).decode()}, f)
+        f.flush()
+        os.fsync(f.fileno())
+        try:
+            _write(path, at, old)
+        except BaseException:
+            _write(path, at, new)
+            note.unlink(missing_ok=True)
+            raise
+        note.unlink(missing_ok=True)
+
+
 def recover(folder: Path) -> list[Path]:
     """Ao abrir o app: a luz caiu (ou o app morreu) no meio de uma gravação? Devolve o cabeçalho original. Quais foram."""
     out = []

@@ -37,7 +37,7 @@ class ConteudoTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             a, b = Path(d) / "a.nfo", Path(d) / "b.nfo"
             a.write_text("do programa de mídia")
-            self.assertEqual(nfo.write([(a, "x"), (b, "y")]), 1)
+            self.assertEqual(len(nfo.write([(a, "x"), (b, "y")])), 1)
             self.assertEqual((a.read_text(), b.read_text()), ("do programa de mídia", "y"))
 
 

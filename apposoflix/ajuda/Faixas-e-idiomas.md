@@ -13,6 +13,9 @@ As setas mudam a ordem, e o botão no fim da linha toca 20 s do áudio ou mostra
 
 O botão direito numa faixa também a remove, só deste vídeo ou de todos os vídeos da aba. O arquivo original não muda até você processar.
 
+## Capítulos
+São os pontos para pular de cena no player. Quando o vídeo tem capítulos, a última linha da lista mostra quantos são, os tempos e os nomes (muitos arquivos vêm sem nome). Eles vão para o arquivo novo; **desmarque a linha** para tirar. O botão direito nela tira ou mantém os capítulos de todos os vídeos da aba. Ao juntar dois vídeos, valem os capítulos do vídeo de onde vem a imagem.
+
 ## Nomes de grupo e de site
 Muito arquivo traz no nome da faixa quem o publicou ou dados técnicos: “[Grupo]_CR_AAC”, “DTS 1509 Kbps”. O app tira isso ao abrir, e a faixa vai com o nome do idioma. Passe o mouse no campo para ver o que está no arquivo. Nomes que dizem algo (“Comentários do diretor”, “Dublagem clássica”) ficam. Para desligar: *Configurações → Idiomas e legendas → Tirar nomes de grupo e de site do nome das faixas*.
 

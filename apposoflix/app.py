@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 from .dialogos import MessageBox as QMessageBox, fit, header   # janelas de aviso centralizadas
 
-from . import __version__, cartao, choices, config, donor, fixes, library, logbook, mediaserver, mkvedit, mkvindex, naming, nfo, notify, priority, tema, watch
+from . import __version__, cartao, choices, config, donor, fixes, history, library, logbook, mediaserver, mkvedit, mkvindex, naming, nfo, notify, priority, tema, watch
 from .autosync import other_episode
 from .cartao import Card, Splitter
 from .check import SMALL
@@ -56,6 +56,7 @@ from .portal import host_path
 from .preview import audio_clip, peek_spots, subtitle_lines, video_clip
 from .probe import MediaInfo, ProbeError, probe
 from .help_ui import WIKI_URL, HelpWindow
+from .history_ui import HistoryDialog
 from .report import ErrorWatcher, ReportDialog, watch_qt
 from .runner import Cancelled, run, trash
 from .settings_ui import Check, SettingsDialog, checks_running
@@ -85,6 +86,7 @@ class Episode:
     custom_dir: str = ""                  # pasta de saída escolhida à mão (vazio = automática)
     custom_name: str = ""                 # nome do arquivo escolhido à mão (sem extensão)
     done_output: str = ""                 # arquivo gerado nesta sessão
+    done_id: str = ""                     # o registro dele no histórico
     online_name: str = ""                 # nome e temporada da obra no OpenSubtitles, quando são outros
     skipped: bool = False                 # pulado por já existir pronto no destino
     not_found: str = ""                   # o TMDB não tem este episódio (número errado?)
@@ -93,6 +95,7 @@ class Episode:
     poor: set = field(default_factory=set)    # (arquivo, faixa) das legendas com tradução malfeita (literal.py)
     sources: list = field(default_factory=list)   # vídeos juntados neste (MediaInfo), o que foi aberto primeiro; vazio = só ele
     shelf: dict = field(default_factory=dict)     # caminho da imagem → como as faixas estavam com ela (para voltar na hora)
+    chapters: bool = True                 # os capítulos do vídeo (se tiver) vão para o arquivo novo
     site: object = None                   # opensubs.Catalog: o que o site tem da obra, quando a busca não achou nada
 
     @property
@@ -226,6 +229,7 @@ class ProbeWorker(Worker):
 class MuxWorker(Worker):
     started_ep = Signal(object)
     progress = Signal(object, float)
+    logged = Signal(object, str)        # Episode, registro no histórico
     ep_done = Signal(object, str, str)  # Episode, status ("ok"/"erro"/"cancelado"), mensagem
     finished = Signal()
 
@@ -244,6 +248,8 @@ class MuxWorker(Worker):
             self.started_ep.emit(ep)
             try:
                 final = run(plan, None, lambda f, e=ep: self.progress.emit(e, f), lambda: self.stop)
+                if plan.journal:
+                    self.logged.emit(ep, plan.journal.id)
                 note = "; ".join((["só as etiquetas mudaram, no próprio arquivo"] if plan.tagged else []) + plan.warnings)
                 self.ep_done.emit(ep, "ok", f"{final.name}" + (f" — {note}" if note else ""))
             except Cancelled:
@@ -1529,6 +1535,11 @@ def many(n: int, one: str, more: str) -> str:
     return f"{n} {one if n == 1 else more}"
 
 
+def clock(t: float) -> str:
+    """3725 → "1:02:05"."""
+    return f"{int(t) // 3600}:{int(t) // 60 % 60:02d}:{int(t) % 60:02d}"
+
+
 def plural_s(n: int) -> str:
     """Plural com s: f"{n} legenda{plural_s(n)}"."""
     return "" if n == 1 else "s"
@@ -2516,6 +2527,7 @@ class Workspace(QWidget):
     work_done = Signal(str, str)     # título e texto do aviso: uma tarefa demorada terminou (ou espera resposta)
     settings_wanted = Signal(str)    # abrir as Configurações numa seção
     check_wanted = Signal(list)      # verificar só estes vídeos
+    history_wanted = Signal(list)    # abrir o histórico com estes registros escolhidos
     info_toggled = Signal(bool)      # botão de mostrar/ocultar a coluna de informações
 
     SAVED = (("container", "container"), ("compress", "compress"), ("encoder", "encoder"),
@@ -4540,6 +4552,10 @@ class Workspace(QWidget):
             if known:
                 m.addAction(QIcon.fromTheme("document-save"), "Gravar o código da obra (.nfo)" + (f" ({len(known)})" if len(known) > 1 else ""),
                             lambda: self.write_nfo(known))
+            done = [ep.done_id for ep in sel if ep.done_output and ep.done_id]
+            if done:
+                m.addAction(QIcon.fromTheme("edit-undo"), "Desfazer o processamento" + (f" ({len(done)})" if len(done) > 1 else "") + "…",
+                            lambda: self.history_wanted.emit(done))
             series = [ep for ep in sel if ep.pair.key is not None]
             if series:
                 m.addAction(QIcon.fromTheme("edit-rename"), "Mudar a temporada" + (f" ({len(series)})" if len(series) > 1 else "") + "…",
@@ -4626,11 +4642,13 @@ class Workspace(QWidget):
         else:
             self._tracks_title(f"Faixas de {ep.pair.key.label() if ep.pair.key else ep.pair.video.stem}")
             first = self._first_track()
-            self.tracks.setRowCount(first + len(ep.tracks))
+            self.tracks.setRowCount(first + len(ep.tracks) + bool(ep.info.chapters))
             for r, info in enumerate(ep.pictures):
                 self._picture_row(r, info)
             for r, t in enumerate(ep.tracks):
                 self._track_row(first + r, t)
+            if ep.info.chapters:
+                self._chapters_row(first + len(ep.tracks))
             self.fit_timer.start()      # depois que as outras colunas se ajustam
             if where is not None:
                 self._scroll_tracks(where)
@@ -4699,6 +4717,51 @@ class Workspace(QWidget):
         play.setToolTip("Abrir este vídeo no seu player")
         play.clicked.connect(lambda _=False, i=info: QDesktopServices.openUrl(QUrl.fromLocalFile(str(i.path))))
         self.tracks.setCellWidget(r, T_PREVIEW, centered(play))
+
+    def _chapters_at(self, r: int) -> bool:
+        """A última linha, só quando o vídeo da imagem tem capítulos."""
+        ep = self.current
+        return ep is not None and ep.tracks is not None and bool(ep.info.chapters) and r == self._first_track() + len(ep.tracks)
+
+    def _chapters_row(self, r: int):
+        ep = self.current
+        marks = ep.info.chapters
+        keep = QCheckBox()
+        keep.setChecked(ep.chapters)
+        keep.setAccessibleName("Manter os capítulos")
+        keep.setToolTip("Capítulos: os pontos para pular de cena no player.\nDesmarcado, o vídeo novo sai sem eles.")
+        keep.toggled.connect(lambda on: self.keep_chapters([ep], on))
+        kind = QTableWidgetItem(QIcon.fromTheme("view-list-details"), "Capítulos")
+        fmt = QTableWidgetItem(str(len(marks)))
+        named = any(name for _, name in marks)
+        text = [f"{clock(at)} {name}".strip() for at, name in marks]
+        full = "\n".join(text[:40]) + ("\n…" if len(text) > 40 else "")
+        name = Elided()
+        name.setText(many(len(marks), "capítulo", "capítulos") + ("" if named else ", sem nome") + "  ·  " + "  ·  ".join(text))
+        name.setToolTip(full)
+        name.setContentsMargins(6, 0, 6, 0)
+        name.setEnabled(ep.chapters)
+        for c, it in ((T_KIND, kind), (T_FMT, fmt)):
+            it.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            it.setToolTip(full)
+            if not ep.chapters:
+                it.setForeground(self.palette().placeholderText())
+            self.tracks.setItem(r, c, it)
+        self.tracks.setCellWidget(r, T_KEEP, centered(keep))
+        self.tracks.setSpan(r, T_TITLE, 1, T_PREVIEW - T_TITLE)
+        self.tracks.setCellWidget(r, T_TITLE, name)
+
+    def keep_chapters(self, eps: list[Episode], on: bool):
+        """Leva ou não os capítulos para o arquivo novo; só mexe em quem tem."""
+        changed = [ep for ep in eps if ep.info is not None and ep.info.chapters and ep.chapters != on]
+        for ep in changed:
+            ep.chapters = on
+            self._mark(ep, not (self.in_place and ep is not self.current and self.fix_state(ep)[1]))
+        if changed:
+            self._rebuild_tracks()
+            self._refresh_marks()
+            if len(eps) > 1:
+                self.hint.setText(f"Capítulos {'mantidos em' if on else 'removidos de'} {many_videos(len(changed))}.")
 
     def _track_row(self, r: int, t: Track):
         keep = QCheckBox()
@@ -4816,6 +4879,14 @@ class Workspace(QWidget):
                         lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(picture.path))))
             if self._can_drop(ep, picture):
                 m.addAction(QIcon.fromTheme("list-remove"), "Tirar este vídeo e as faixas dele", lambda: self.drop_source(ep, picture))
+            m.addSeparator()
+        if self._chapters_at(r):
+            self.tracks.selectRow(r)
+            on, verb = not ep.chapters, "Remover" if ep.chapters else "Manter"
+            icon = QIcon.fromTheme("list-remove" if ep.chapters else "edit-undo")
+            m.addAction(icon, f"{verb} os capítulos", lambda: self.keep_chapters([ep], on))
+            if len(self.episodes) > 1:
+                m.addAction(f"{verb} os capítulos de todos os vídeos da aba", lambda: self.keep_chapters(self.episodes, on))
             m.addSeparator()
         if t is not None:
             self.tracks.selectRow(r)
@@ -6461,6 +6532,8 @@ class Workspace(QWidget):
         partial = []
         for ep in targets:
             _done, missing = apply_to(src.tracks, ep.tracks, sync=not self.findings)
+            if src.info.chapters:
+                ep.chapters = src.chapters
             if missing:
                 partial.append(ep.pair.video.name)
         for ep in (*targets, src):
@@ -6592,14 +6665,16 @@ class Workspace(QWidget):
             elif box.clickedButton() is not replace:
                 return
         jobs, problems, outputs = [], [], {}
+        batch = history.Batch(history.store_path(self.settings))
         for ep in marked:
             if id(ep) in skip:
                 ep.skipped = True
                 self._set_status(ep, "pulado (já existe)")
                 continue
             plan = build(ep.info, ep.tracks, opt, key=ep.pair.key, output=self.planned_output(ep, opt),
-                         original=ep.pair.video)
+                         original=ep.pair.video, chapters=ep.chapters)
             plan.undo_dir = config.cache_dir() / "etiquetas"
+            plan.journal = batch.journal(ep.pair.video)
             plan.tidy_root = self.fix_roots.get(ep.pair.video) or self._tidy_root(ep, plan.output, opt)
             if config.write_nfo(self.settings):
                 plan.nfo = self._nfo_files(ep, plan.output)
@@ -6665,7 +6740,7 @@ class Workspace(QWidget):
         self.jobs_ok, self.jobs_bad = 0, 0
         heavy = "" if opt.video != "av1" else "gpu" if opt.av1_encoder == "av1_vaapi" else "cpu"
         self._spawn(MuxWorker(jobs, heavy), self._all_done, started_ep=self._mux_started, progress=self._mux_progress,
-                    ep_done=self._ep_done)
+                    logged=self._logged, ep_done=self._ep_done)
         self.progress_changed.emit()
 
     @staticmethod
@@ -6679,7 +6754,7 @@ class Workspace(QWidget):
         for ep in eps:
             wanted.update(self._nfo_files(ep, Path(ep.done_output) if ep.done_output else ep.pair.video))
         try:
-            n = nfo.write(list(wanted.items()))
+            n = len(nfo.write(list(wanted.items())))
         except OSError as e:
             self.say(f"Não deu para gravar o .nfo: {e.strerror or e}", "error")
             return
@@ -6699,6 +6774,27 @@ class Workspace(QWidget):
     def _mux_progress(self, ep, f):
         self.job_fraction = f
         self._set_status(ep, f"processando… {f * 100:.0f}%")
+        self.progress_changed.emit()
+
+    def _logged(self, ep, entry):
+        ep.done_id = entry
+
+    def forget_done(self, undone: list):
+        """Desfeito no histórico: o vídeo volta a estar por processar."""
+        by_id = {e["id"]: info for e, info in undone}
+        for ep in self.episodes:
+            if not ep.done_id or ep.done_id not in by_id:
+                continue
+            if by_id[ep.done_id] is not None and ep.opened is ep.info:
+                ep.info = by_id[ep.done_id]               # etiquetas: o arquivo voltou a ser o de antes
+                ep.sources = [ep.info] + ep.sources[1:] if ep.sources else []
+            ep.done_id = ep.done_output = ""
+            ep.checked = False
+            self._set_status(ep, "desfeito: o vídeo voltou ao que era")
+            self._render(ep)
+            if ep is self.current:
+                self._show_tracks()
+                self._show_target()
         self.progress_changed.emit()
 
     def _ep_done(self, ep, status, msg):
@@ -7254,6 +7350,8 @@ class MainWindow(QMainWindow):
                  "ou temporadas da mesma série"),
                 ("list-add", "Adicionar arquivos", lambda: self.ws.open_files(), "adicionar_arquivos",
                  "Acrescenta vídeos e legendas a esta aba"),
+                ("view-history", "Histórico e desfazer…", lambda: self.open_history(), "historico",
+                 "O que já foi processado; dá para desfazer"),
                 ("folder-download", "Abrir os vídeos que chegaram", lambda: self.open_arrived(), "chegaram",
                  "Os vídeos novos da pasta vigiada (Configurações → Pastas)"),
                 ("tab-new", "Nova aba", lambda: self.new_tab(), "nova_aba",
@@ -7271,7 +7369,7 @@ class MainWindow(QMainWindow):
             a.triggered.connect(slot)
             a.setToolTip(tip)
             self.actions_by_name[name] = a
-            if name in ("abrir_pasta", "varias_pastas", "adicionar_arquivos", "chegaram", "nova_aba", "fechar_todas",
+            if name in ("abrir_pasta", "varias_pastas", "adicionar_arquivos", "chegaram", "historico", "nova_aba", "fechar_todas",
                         "conferir", "verificar_pasta", "verificar_arquivos"):
                 self.addAction(a)              # ficam nos botões Abrir, Abas e Verificar; o atalho vale com o menu fechado
             else:
@@ -7372,12 +7470,23 @@ class MainWindow(QMainWindow):
         self.help_btn = b
         return b
 
+    def open_history(self, select: list = ()):
+        dlg = HistoryDialog(self, self.settings, select, lambda: any(ws.busy_muxing() for ws in self.workspaces()))
+        dlg.undone.connect(self._undone)
+        dlg.exec()
+
+    def _undone(self, done: list):
+        for ws in self.workspaces():
+            ws.forget_done(done)
+
     def _open_button(self) -> QToolButton:
         """Clique: abre uma pasta. Seta: as outras formas de abrir."""
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
         for name in ("abrir_pasta", "varias_pastas", "adicionar_arquivos", "chegaram"):
             menu.addAction(self.actions_by_name[name])
+        menu.addSeparator()
+        menu.addAction(self.actions_by_name["historico"])
         b = QToolButton()
         b.setText("Abrir")
         b.setIcon(QIcon.fromTheme("folder-open"))
@@ -7610,6 +7719,7 @@ class MainWindow(QMainWindow):
         ws.info_toggled.connect(self.info_action.setChecked)
         ws.settings_wanted.connect(self.open_settings)
         ws.check_wanted.connect(self.check_files)
+        ws.history_wanted.connect(self.open_history)
         ws.work_done.connect(self.notify)
         ws.progress_changed.connect(self._refresh_progress)
         ws.busy_changed.connect(self._refresh_taskbar)

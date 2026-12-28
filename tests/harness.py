@@ -20,6 +20,8 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
+import shiboken6
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 _REAL_POPEN = subprocess.Popen
@@ -150,7 +152,7 @@ class Bench:
             QSettings.setPath(QSettings.IniFormat, scope, str(self.root / "cfg"))
             QSettings.setPath(QSettings.NativeFormat, scope, str(self.root / "cfg"))
         os.environ["XDG_CACHE_HOME"] = str(self.root / "cache")
-        from apposoflix import app as A, logbook, runner
+        from apposoflix import app as A, logbook, runner, trashcan
         self.A = A
         self.stack = []
 
@@ -174,9 +176,12 @@ class Bench:
 
         def trash(path, *a, **k):
             path = Path(path)
-            self.trash_dir.mkdir(exist_ok=True)
-            target = self.trash_dir / f"{len(self.trashed)}-{path.name}"
+            for d in ("files", "info"):
+                (self.trash_dir / d).mkdir(parents=True, exist_ok=True)
+            target = self.trash_dir / "files" / f"{len(self.trashed)}-{path.name}"
             shutil.move(str(path), target)
+            (self.trash_dir / "info" / f"{target.name}.trashinfo").write_text(
+                f"[Trash Info]\nPath={urllib.parse.quote(str(path))}\nDeletionDate=2026-01-01T00:00:00\n")
             self.trashed.append(path)
 
         def captured(kind, value, tb):
@@ -204,7 +209,8 @@ class Bench:
                 return real_single(ms, owner, run)          # morre junto com o dono, como o original
             return real_single(ms, run)
 
-        patches = [mock.patch.object(QTimer, "singleShot", staticmethod(single_shot)),
+        patches = [mock.patch.object(trashcan, "folders", lambda _p: [(self.trash_dir, Path("/"))]),
+                   mock.patch.object(QTimer, "singleShot", staticmethod(single_shot)),
                    mock.patch("subprocess.Popen", popen), mock.patch("urllib.request.urlopen", urlopen),
                    mock.patch.object(runner, "trash", trash), mock.patch.object(A, "trash", trash),
                    mock.patch.object(logbook, "captured", captured), mock.patch.object(logbook, "problem", problem),
@@ -226,7 +232,7 @@ class Bench:
     def _close_popups(self):
         from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox
         for w in QApplication.topLevelWidgets():
-            if not w.isVisible():
+            if not shiboken6.isValid(w) or not w.isVisible():
                 continue
             if isinstance(w, QMenu):
                 w.close()

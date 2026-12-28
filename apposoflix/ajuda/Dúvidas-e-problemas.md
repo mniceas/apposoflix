@@ -21,6 +21,9 @@ Olhe *Configurações → Status*: o Ollama precisa estar rodando e o modelo, in
 **A tradução ficou muito lenta.**
 Um jogo ou outro programa deve estar usando a memória da placa de vídeo. Feche-o ou deixe para depois.
 
+**Processei errado. Dá para voltar?**
+Dá, enquanto o original estiver na lixeira: *Abrir → Histórico e desfazer* (`Ctrl+H`). Veja [[Primeiros passos]].
+
 **Não cabe no disco.**
 O app confere o espaço antes. Arquivos na lixeira continuam ocupando espaço.
 

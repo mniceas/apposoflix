@@ -314,6 +314,7 @@ SHORTCUTS = (
     ("varias_pastas", "Arquivos", "Abrir várias pastas", "Ctrl+Shift+O"),
     ("adicionar_arquivos", "Arquivos", "Adicionar arquivos", "Ctrl+I"),
     ("chegaram", "Arquivos", "Abrir os vídeos que chegaram", ""),
+    ("historico", "Arquivos", "Histórico e desfazer", "Ctrl+H"),
     ("conferir", "Arquivos", "Verificar a biblioteca", "Ctrl+Shift+B"),
     ("verificar_pasta", "Arquivos", "Verificar uma pasta", ""),
     ("verificar_arquivos", "Arquivos", "Verificar arquivos", ""),

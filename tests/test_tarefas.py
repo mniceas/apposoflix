@@ -232,7 +232,7 @@ class TarefasTest(unittest.TestCase):
         with mock.patch.object(self.A.QMessageBox, "question",
                                lambda *x: (asked.append(x[2]), self.A.QMessageBox.Yes)[1]), \
                 mock.patch.object(self.A, "space_problems", lambda *_: []), \
-                mock.patch.object(self.A, "build", lambda info, tracks, opt, key, output, original: Plan(info, output, output, [])):
+                mock.patch.object(self.A, "build", lambda info, tracks, opt, key, output, original, chapters: Plan(info, output, output, [])):
             ws.start()
         self.assertIn("1 vídeo marcado ainda espera a tradução", asked[0])
         self.assertIn("só o outro?", asked[0])

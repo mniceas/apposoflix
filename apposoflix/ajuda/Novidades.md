@@ -1,8 +1,12 @@
-# Novidades da versão 0.6.12
+# Novidades da versão 0.6.13
 
 As versões anteriores, com os pacotes para baixar, estão nas [releases do GitHub](https://github.com/mniceas/apposoflix/releases). Para atualizar sem sair do app: o botão **Procurar atualização**, no canto direito da barra de cima (veja [[Instalação]]).
 
 ## Nesta versão
+- **Histórico com desfazer**: *Abrir → Histórico e desfazer* (`Ctrl+H`) mostra o que já foi processado e devolve tudo ao que era: o original volta da lixeira, e o arquivo novo vai para ela. Vale para um vídeo ou para todos de uma vez. Veja [[Primeiros passos]].
+- **Capítulos nas faixas**: quando o vídeo tem capítulos, eles aparecem na última linha da lista, com os tempos e os nomes. Desmarque para tirar. Veja [[Faixas e idiomas]].
+
+## Vídeo novo e escolhas por série (0.6.12)
 - **Aviso de vídeo novo em Downloads**: com o app aberto, ele avisa quando um vídeo termina de baixar, com um botão para abrir. Também avisa dos que chegaram enquanto estava fechado. Vem desligado: ligue em *Configurações → Pastas*. Veja [[Primeiros passos]].
 - **Escolhas de faixas por série**: o app lembra quais áudios e legendas você deixou em cada série. Ao abrir a próxima temporada, oferece **Repetir as escolhas**, com *Desfazer*. Veja [[Faixas e idiomas]].
 - Episódio solto em Downloads é reconhecido pelo nome do arquivo; antes, a série podia sair como "Downloads".

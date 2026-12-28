@@ -265,6 +265,7 @@ class Plan:
     undo_dir: Path | None = None            # onde guardar o cabeçalho antigo enquanto grava
     tagged: bool = False                    # o runner alterou o próprio arquivo
     nfo: list[tuple[Path, str]] = field(default_factory=list)     # (arquivo, texto) com o código da obra, gravados no fim (nfo.py)
+    journal: object = None            # history.Journal: anota o que muda no disco, para desfazer
     # Passos antes do ffmpeg principal (legendas com tempo ajustado), numa pasta temporária
     workdir: Path | None = None
     prepare: list[tuple] = field(default_factory=list)   # ("extract", vídeo, índice, destino) | ("shift", origem, destino, s)
@@ -409,9 +410,10 @@ def audio_shift(t: Track, duration: float) -> str:
 
 
 def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffmpeg",
-          key: EpisodeKey | None = None, output: Path | None = None, original: Path | None = None) -> Plan:
+          key: EpisodeKey | None = None, output: Path | None = None, original: Path | None = None, chapters: bool = True) -> Plan:
     """output: caminho final escolhido pela interface (nome do Jellyfin, biblioteca, editado à mão).
-    original: o vídeo que foi aberto, quando a imagem (info) vem de outro."""
+    original: o vídeo que foi aberto, quando a imagem (info) vem de outro.
+    chapters: leva os capítulos do vídeo da imagem (são do tempo dela)."""
     mp4 = opt.container == "mp4"
     out = output or output_path(info, opt, key)
     original = original or info.path
@@ -520,7 +522,7 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
         maps += ["-map", "0:t?"]   # fontes das legendas ASS: só no MKV
     elif mp4 and info.attachments:
         w.append("MP4 não guarda os anexos (fontes) do vídeo")
-    args += maps + ["-map_metadata", "0", "-map_chapters", "0"]
+    args += maps + ["-map_metadata", "0", "-map_chapters", "0" if chapters else "-1"]
 
     # codecs
     if opt.video == "av1":
@@ -579,7 +581,7 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
         args += ["-movflags", "+faststart"]
     args += ["-f", "matroska" if not mp4 else "mp4", str(temp)]
     plan.args = args
-    only = tag_changes(info, tracks, opt, out, original) if plan.ok else None
+    only = tag_changes(info, tracks, opt, out, original) if plan.ok and (chapters or not info.chapters) else None
     if only is not None:
         plan.tags, plan.new_title = only
     return plan

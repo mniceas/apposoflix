@@ -43,14 +43,14 @@ def files(video: Path, ident: Identity | None, names: list[str] = ()) -> list[tu
     return [] if folder is None else [(folder / "tvshow.nfo", work_text(ident))]
 
 
-def write(wanted: list[tuple[Path, str]]) -> int:
-    """Grava os que ainda não existem e diz quantos. Nunca troca um .nfo que já está lá (pode ser do programa de mídia)."""
-    n = 0
+def write(wanted: list[tuple[Path, str]]) -> list[tuple[Path, str]]:
+    """Grava os que ainda não existem e diz quais foram. Nunca troca um .nfo que já está lá (pode ser do programa de mídia)."""
+    done = []
     for path, text in wanted:
         try:
             with open(path, "x", encoding="utf-8") as f:
                 f.write(text)
-            n += 1
+            done.append((path, text))
         except FileExistsError:
             pass
-    return n
+    return done

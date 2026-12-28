@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from .logbook import log
-from . import mkvedit, nfo
+from . import mkvedit, nfo, trashcan
 from .plan import Plan
 from .probe import ProbeError
 from .subshift import shift_file
@@ -26,6 +26,25 @@ def trash(path: Path) -> None:
     if not gio:
         raise OSError("gio não encontrado: o original não foi para a lixeira")
     subprocess.run([gio, "trash", str(path)], check=True, capture_output=True, timeout=60)
+
+
+def _trash(plan: Plan, path: Path, role: str) -> None:
+    """trash() com anotação no histórico."""
+    seen = trashcan.mark(path) if plan.journal else None
+    trash(path)
+    if plan.journal:
+        try:
+            plan.journal.trashed(path, seen, role)
+        except OSError as e:            # já está na lixeira: sem a anotação, só não dá para desfazer pelo app
+            log.warning("histórico: não achei na lixeira (%s)", type(e).__name__)
+
+
+def _place(plan: Plan, final: Path) -> None:
+    """O arquivo pronto vai para o lugar dele."""
+    replaced = final.exists()
+    os.replace(plan.temp_output, final)
+    if plan.journal:
+        plan.journal.created(final, replaced)
 
 
 def _short(e: BaseException) -> str:
@@ -78,7 +97,7 @@ def _tidy(plan: Plan, src: Path, final: Path) -> None:
         if not _only_leftovers(folder):
             break
         try:
-            trash(folder)
+            _trash(plan, folder, "folder")
             plan.warnings.append(f"a pasta antiga “{folder.name}” foi para a lixeira (só tinha imagens, legendas ou .nfo)")
         except (OSError, subprocess.SubprocessError) as e:
             plan.warnings.append(f"a pasta antiga “{folder.name}” ficou ({_short(e)})")
@@ -93,6 +112,8 @@ def run(plan: Plan, replace_original: bool | None = None,
         replace_original = plan.replace_original
     if not plan.ok:
         raise RuntimeError("; ".join(plan.errors))
+    if plan.journal:
+        plan.journal.making(plan.temp_output.parent)
     plan.temp_output.parent.mkdir(parents=True, exist_ok=True)
     if replace_original and plan.tags is not None and _retag(plan):
         return _finish(plan, plan.original or plan.source.path, plan.output, True, progress)
@@ -121,6 +142,8 @@ def _retag(plan: Plan) -> bool:
         return False
     if plan.output != src:
         os.replace(src, plan.output)
+    if plan.journal:
+        plan.journal.tagged(src, plan.output, patch, st.st_mtime_ns)
     plan.tagged = True
     return True
 
@@ -171,20 +194,20 @@ def _mux(plan: Plan, replace_original: bool, progress, should_stop) -> Path:
         # Mesmo nome do original: ele precisa sair antes. Se a lixeira falhar, o novo fica ao lado com outro nome
         # (nunca apaga o original sem lixeira, nunca deixa o ".apposoflix-tmp" escondido).
         try:
-            trash(src)
+            _trash(plan, src, "original")
         except (OSError, subprocess.SubprocessError) as e:
             beside = _free_name(final.with_name(f"{final.stem} (novo){final.suffix}"))
             os.replace(plan.temp_output, beside)
             log.warning("lixeira falhou: %s", e)
             raise RuntimeError(f"o original não foi para a lixeira ({_short(e)}); o arquivo novo ficou ao lado: "
                                f"{beside.name}") from e
-        os.replace(plan.temp_output, final)
+        _place(plan, final)
     else:
         # Primeiro o arquivo novo no lugar (substitui uma saída antiga com o mesmo nome); o original sai depois.
-        os.replace(plan.temp_output, final)
+        _place(plan, final)
         if replace_original:
             try:
-                trash(src)
+                _trash(plan, src, "original")
             except (OSError, subprocess.SubprocessError) as e:
                 log.warning("lixeira falhou: %s", e)
                 plan.warnings.append(f"o original não foi para a lixeira ({_short(e)}): ele continua em {src.parent.name}")
@@ -197,16 +220,20 @@ def _finish(plan: Plan, src: Path, final: Path, replace_original: bool, progress
         _tidy(plan, src, final)
     if plan.nfo:
         try:
-            nfo.write(plan.nfo)
+            wrote = nfo.write(plan.nfo)
+            if plan.journal:
+                plan.journal.wrote_nfo(wrote)
         except OSError as e:                # o vídeo está pronto: não é motivo para dar erro
             plan.warnings.append(f"não deu para gravar o .nfo ({_short(e)})")
     if plan.trash_subtitles:
         # Só depois do vídeo pronto. Falha aqui não desfaz nada: vira aviso.
         for sub in plan.used_subtitles:
             try:
-                trash(sub)
+                _trash(plan, sub, "subtitle")
             except (OSError, subprocess.SubprocessError) as e:
                 plan.warnings.append(f"não deu para mandar {sub.name} para a lixeira: {e}")
+    if plan.journal:
+        plan.journal.close()
     if progress:
         progress(1.0)
     return final

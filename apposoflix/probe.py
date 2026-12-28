@@ -47,6 +47,7 @@ class MediaInfo:
     streams: list[Stream] = field(default_factory=list)
     title: str = ""                # título interno do arquivo
     start: float = 0.0             # em que tempo o arquivo começa (o ffmpeg desconta ao extrair)
+    chapters: list = field(default_factory=list)   # (segundos, nome ou "") de cada capítulo
     variants: dict = field(default_factory=dict)   # faixa → "pt-br"/"pt-pt" pelo texto (legenda marcada só "por")
 
     def of(self, kind: str) -> list[Stream]:
@@ -84,7 +85,7 @@ class ProbeError(RuntimeError):
 
 def probe(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
     path = Path(path)
-    cmd = [ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)]
+    cmd = [ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", str(path)]
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=True).stdout
     except FileNotFoundError as e:
@@ -99,6 +100,9 @@ def probe(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
         info.start = float(fmt.get("start_time") or 0)
     except ValueError:                     # "N/A"
         pass
+    for c in data.get("chapters", []):
+        name = next((str(v) for k, v in (c.get("tags") or {}).items() if k.lower() == "title"), "")
+        info.chapters.append((float(c.get("start_time") or 0), name.strip()))
     for s in data.get("streams", []):
         tags = {k.lower(): v for k, v in (s.get("tags") or {}).items()}
         disp = s.get("disposition") or {}
