@@ -268,7 +268,7 @@ class Plan:
     journal: object = None            # history.Journal: anota o que muda no disco, para desfazer
     # Passos antes do ffmpeg principal (legendas com tempo ajustado), numa pasta temporária
     workdir: Path | None = None
-    prepare: list[tuple] = field(default_factory=list)   # ("extract", vídeo, índice, destino) | ("shift", origem, destino, s)
+    prepare: list[tuple] = field(default_factory=list)   # ("chapters", capítulos, duração, destino) | ("extract", vídeo, índice, destino) | ("shift", origem, destino, s)
 
     @property
     def ok(self) -> bool:
@@ -410,10 +410,10 @@ def audio_shift(t: Track, duration: float) -> str:
 
 
 def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffmpeg",
-          key: EpisodeKey | None = None, output: Path | None = None, original: Path | None = None, chapters: bool = True) -> Plan:
+          key: EpisodeKey | None = None, output: Path | None = None, original: Path | None = None, chapters: bool | list = True) -> Plan:
     """output: caminho final escolhido pela interface (nome do Jellyfin, biblioteca, editado à mão).
     original: o vídeo que foi aberto, quando a imagem (info) vem de outro.
-    chapters: leva os capítulos do vídeo da imagem (são do tempo dela)."""
+    chapters: True leva os do vídeo da imagem (são do tempo dela), False não leva; ou a lista editada à mão."""
     mp4 = opt.container == "mp4"
     out = output or output_path(info, opt, key)
     original = original or info.path
@@ -522,7 +522,13 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
         maps += ["-map", "0:t?"]   # fontes das legendas ASS: só no MKV
     elif mp4 and info.attachments:
         w.append("MP4 não guarda os anexos (fontes) do vídeo")
-    args += maps + ["-map_metadata", "0", "-map_chapters", "0" if chapters else "-1"]
+    where = "0" if chapters else "-1"
+    if isinstance(chapters, list) and chapters:
+        dst = workfile("capitulos.txt")
+        plan.prepare.append(("chapters", chapters, info.duration, dst))
+        args += ["-f", "ffmetadata", "-i", str(dst)]
+        where = str(next_input)
+    args += maps + ["-map_metadata", "0", "-map_chapters", where]
 
     # codecs
     if opt.video == "av1":
@@ -581,7 +587,7 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
         args += ["-movflags", "+faststart"]
     args += ["-f", "matroska" if not mp4 else "mp4", str(temp)]
     plan.args = args
-    only = tag_changes(info, tracks, opt, out, original) if plan.ok and (chapters or not info.chapters) else None
+    only = tag_changes(info, tracks, opt, out, original) if plan.ok and (chapters is True or not (chapters or info.chapters)) else None
     if only is not None:
         plan.tags, plan.new_title = only
     return plan

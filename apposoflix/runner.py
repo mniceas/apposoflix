@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from .logbook import log
-from . import mkvedit, nfo, trashcan
+from . import chapters, mkvedit, nfo, trashcan
 from .plan import Plan
 from .probe import ProbeError
 from .subshift import shift_file
@@ -154,7 +154,9 @@ def _prepare(plan: Plan) -> None:
         return
     plan.workdir.mkdir(parents=True, exist_ok=True)
     for step in plan.prepare:
-        if step[0] == "extract":
+        if step[0] == "chapters":
+            step[3].write_text(chapters.metadata(step[1], step[2]), encoding="utf-8")
+        elif step[0] == "extract":
             _, video, stream, dst = step
             r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(video), "-map", f"0:{stream}",
                                 str(dst)], capture_output=True, text=True)

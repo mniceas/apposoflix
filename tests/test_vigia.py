@@ -228,6 +228,7 @@ class AbaTest(unittest.TestCase):
         w.apply_watch()
 
         def look():
+            b.wait(lambda: w.watch_check is None)        # com uma olhada em andamento, a nova não começa
             w._look_watched()
             b.wait(lambda: w.watch_check is None)
         b.wait(lambda: w.watch.seen is not None)

@@ -98,6 +98,10 @@ class FakeTMDB:
         from apposoflix.tmdb import TMDB
         return TMDB.find(self, kind, title, year)
 
+    def _by_season_title(self, title, year):
+        from apposoflix.tmdb import TMDB
+        return TMDB._by_season_title(self, title, year)
+
     def season_names(self, show_id):
         return {}
 

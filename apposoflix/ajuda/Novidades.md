@@ -1,8 +1,14 @@
-# Novidades da versão 0.6.13
+# Novidades da versão 0.6.14
 
 As versões anteriores, com os pacotes para baixar, estão nas [releases do GitHub](https://github.com/mniceas/apposoflix/releases). Para atualizar sem sair do app: o botão **Procurar atualização**, no canto direito da barra de cima (veja [[Instalação]]).
 
 ## Nesta versão
+- **Editor de capítulos**: mude nomes e tempos, adicione, tire ou crie capítulos. Um botão põe os nomes de costume em português, e dá para levar os nomes aos outros episódios. Veja [[Faixas e idiomas]].
+- **Dublagem no seu idioma**: se o vídeo não tem áudio em português, o painel de informações diz se a dublagem existe (animes) e onde assistir. Se você já tiver outra cópia do mesmo episódio com a dublagem, o app acha e oferece **Juntar a dublagem**. Veja [[Faixas e idiomas]].
+- **Séries baixadas por parte são reconhecidas**: nomes como "Obra Part 6 - Vento Sul (Part 3)" ou "Obra Vento Sul 25-38" agora acham a série e a temporada certas, e "1920x1080" no nome não é mais lido como ano.
+- Corrigido: o painel do Verificar dava erro ao achar legenda de outro episódio ou áudio de comentários.
+
+## Histórico e capítulos (0.6.13)
 - **Histórico com desfazer**: *Abrir → Histórico e desfazer* (`Ctrl+H`) mostra o que já foi processado e devolve tudo ao que era: o original volta da lixeira, e o arquivo novo vai para ela. Vale para um vídeo ou para todos de uma vez. Veja [[Primeiros passos]].
 - **Capítulos nas faixas**: quando o vídeo tem capítulos, eles aparecem na última linha da lista, com os tempos e os nomes. Desmarque para tirar. Veja [[Faixas e idiomas]].
 

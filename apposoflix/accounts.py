@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from PySide6.QtCore import QSettings
 
 from . import logbook
-from .config import SESSION, remember_quota, tmdb_key
+from .config import SESSION, dub_list, find_dubs, remember_quota, store_dubs_check, tmdb_key
 
 EVERY = timedelta(hours=6)
 WHEN = "contas/conferidas_auto"
@@ -26,7 +26,8 @@ def due(settings: QSettings, now: datetime | None = None) -> bool:
 
 
 def filled(settings: QSettings) -> bool:
-    return any(str(settings.value(k, "") or "").strip() for k in ("opensubtitles/chave", "subdl/chave")) or bool(tmdb_key(settings))
+    return any(str(settings.value(k, "") or "").strip() for k in ("opensubtitles/chave", "subdl/chave")) or bool(tmdb_key(settings)) \
+        or bool(settings.value("dublagem/conferida", ""))
 
 
 def gather(settings: QSettings) -> dict:
@@ -35,7 +36,9 @@ def gather(settings: QSettings) -> dict:
             "os_user": str(settings.value("opensubtitles/usuario", "") or "").strip(),
             "os_password": SESSION["password"] or str(settings.value("opensubtitles/senha", "") or ""),
             "tmdb": tmdb_key(settings),
-            "subdl": str(settings.value("subdl/chave", "") or "").strip()}
+            "subdl": str(settings.value("subdl/chave", "") or "").strip(),
+            # só para quem já usou a lista; dentro do prazo dela (dubs.LIST_DAYS) não baixa nada
+            "dubs": dub_list(settings) if find_dubs(settings) and settings.value("dublagem/conferida", "") else None}
 
 
 def check_online(values: dict) -> dict:
@@ -68,6 +71,12 @@ def check_online(values: dict) -> dict:
             out["subdl"] = True
         except Exception as e:  # noqa: BLE001
             out["subdl"] = e
+    if values.get("dubs"):
+        try:
+            values["dubs"].counts()
+            out["dubs"] = True
+        except Exception as e:  # noqa: BLE001
+            out["dubs"] = e
     return out
 
 
@@ -95,5 +104,7 @@ def store(settings: QSettings, values: dict, out: dict, now: datetime | None = N
         elif r:
             settings.setValue(f"{name}/conferido", stamp)
             settings.setValue(f"{name}/erro", "")
+    if "dubs" in out:
+        store_dubs_check(settings, str(out["dubs"]) if isinstance(out["dubs"], Exception) else "")
     settings.setValue(WHEN, (now or datetime.now()).isoformat(timespec="seconds"))
     return refused

@@ -51,7 +51,7 @@ def guess_year(*names: str) -> int | None:
         if m:
             return int(m.group(1))
     for n in names:
-        m = _YEAR.search(re.sub(r"\d{3,4}p|[xh]\.?26[45]", " ", n or "", flags=re.I))
+        m = _YEAR.search(re.sub(r"\d{3,4}\s?[x×]\s?\d{3,4}|\d{3,4}p|[xh]\.?26[45]", " ", n or "", flags=re.I))
         if m:
             return int(m.group(1))
     return None

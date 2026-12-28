@@ -58,15 +58,15 @@ _PATTERNS = [
 ]
 # Números que nunca são episódio: resolução, codecs, anos, áudio 5.1 etc.
 _NOISE = re.compile(
-    r"\[[^\]]*\]|\((?:19|20)\d\d\)|\b(?:2160|1080|720|576|480|360)[pi]\b|\b[xh]\.?26[45]\b|\bhevc\b|\bav1\b"
+    r"\[[^\]]*\]|\b\d{3,4}\s?[x×]\s?\d{3,4}\b|\((?:19|20)\d\d\)|\b(?:2160|1080|720|576|480|360)[pi]\b|\b[xh]\.?26[45]\b|\bhevc\b|\bav1\b"
     r"|\b\d\.\d\b|\b(?:19|20)\d\d\b|\b10bit\b|\b8bit\b|\bddp?\d\.\d\b|\baac\d?\.?\d?\b"
     r"|\b\d{1,2}ch\b|\be?ac-?3\b|\bdts(?:-?hd)?\b|\bdd\+?\d?\b|\bopus\b|\bflac\b",          # áudio: "6CH", "AC3"
     re.I,
 )
-_YEARISH = re.compile(r"(?<![0-9])(?:19|20)\d\d(?![0-9])")
+_YEARISH = re.compile(r"(?<![0-9])(?:19|20)\d\d(?![0-9]|\s?[x×]\s?\d{3})")          # "1920x1080" não é ano
 # Onde começa a parte "técnica" do nome de release (resolução, origem): número depois disso não é episódio.
 _RELEASE_TAG = re.compile(
-    r"\b(?:2160|1080|720|576|480)[pi]\b|\b(?:blu-?ray|br-?rip|bd-?rip|web-?dl|web-?rip|hdtv|dvd-?rip|hd-?rip|remux|dual|dublado)\b",
+    r"\b(?:2160|1080|720|576|480)[pi]\b|\b\d{3,4}[x×]\d{3,4}\b|\b(?:blu-?ray|br-?rip|bd-?rip|web-?dl|web-?rip|hdtv|dvd-?rip|hd-?rip|remux|dual|dublado)\b",
     re.I,
 )
 # "… S04E01 - Título Part 2", "… E05 - pt1", "Parte 2", "CD2": a parte de um episódio dividido em arquivos.
@@ -81,7 +81,7 @@ def is_season_dir(name: str) -> bool:
     return bool(_SEASON_DIR.match(name.strip()))
 
 
-_RELEASE = re.compile(r"[\s._-]*(?:\bS\d{1,2}(?:E\d+)?\b|\b\d{1,2}x\d{2}\b|\b\d{3,4}p\b|\bWEB(?:-?DL|-?Rip)?\b|"
+_RELEASE = re.compile(r"[\s._-]*(?:\bS\d{1,2}(?:E\d+)?\b|\b\d{1,2}x\d{2}\b|\b\d{3,4}p\b|\b\d{3,4}[x×]\d{3,4}\b|\bWEB(?:-?DL|-?Rip)?\b|"
                       r"\bBlu-?Ray\b|\b(?:BD|BR|DVD|HD|WEB|TV)-?Rip\b|\bB[DR]-?Remux\b|\bHDTV\b|\bDual[ ._-]?Audio\b|\b\d{1,2}CH\b|"
                       r"\bE?AC-?3\b|\bDTS\b|\b[xh]\.?26[45]\b|\bHEVC\b|\bDUAL\b|\bDublado\b|"
                       r"\bTemporada\s*\d|\bSeason\s*\d|\bComplete\b|\[).*$", re.I)

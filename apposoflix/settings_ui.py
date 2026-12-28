@@ -438,6 +438,7 @@ class SettingsDialog(QDialog):
     ROWS = (("opensubtitles", "OpenSubtitles (legendas na internet)", "contas"),
             ("tmdb", "TMDB (pôster e informações)", "contas"),
             ("subdl", "SubDL (mais legendas na internet)", "contas"),
+            ("dublagens", "MyDubList (animes com dublagem)", "idiomas"),
             ("ollama", "Ollama (tradução no computador)", "traducao"),
             ("modelo", "Modelo de tradução", "traducao"),
             ("whisper", "Transcrição do áudio", "traducao"),
@@ -518,6 +519,7 @@ class SettingsDialog(QDialog):
         if hasattr(self, "subdl_status"):
             self._show_subdl(error if same else "", bool(subdl and same and when and not error))
         self.set_status("atualizacoes", *config.update_status(s))
+        self.set_status("dublagens", *config.dubs_status(s))
 
     def check(self, online: bool, only: str = ""):
         """only: confere só essa conta ("tmdb"), sem mexer na outra."""
@@ -530,6 +532,10 @@ class SettingsDialog(QDialog):
         self.check_btn.setEnabled(False)
         self.tmdb_btn.setEnabled(False)
         self.subdl_btn.setEnabled(False)
+
+        dubs = config.dub_list(self.settings) if online and not only and config.find_dubs(self.settings) else None
+        if dubs is not None and not dubs.name:
+            dubs = None
 
         def work():
             out = check_local(values)
@@ -560,6 +566,12 @@ class SettingsDialog(QDialog):
                     out["_atualizacoes"] = latest()
                 except UpdateError as e:
                     out["_atualizacoes"] = e
+            if dubs is not None:
+                try:
+                    dubs.counts(force=True)
+                    out["_dublagens"] = ""
+                except Exception as e:  # noqa: BLE001
+                    out["_dublagens"] = str(e)
             if online and tmdb and only in ("", "tmdb"):
                 from .tmdb import TMDB
                 try:
@@ -610,6 +622,9 @@ class SettingsDialog(QDialog):
         if r is not None:
             config.store_update_check(self.settings, r, str(r) if isinstance(r, Exception) else "")
             self.set_status("atualizacoes", *config.update_status(self.settings))
+        if "_dublagens" in out:
+            config.store_dubs_check(self.settings, out["_dublagens"])
+            self.set_status("dublagens", *config.dubs_status(self.settings))
         r = out.get("_subdl")
         if isinstance(r, Exception):
             self.settings.setValue("subdl/conferido", "")
@@ -890,6 +905,12 @@ class SettingsDialog(QDialog):
                              "em segundo plano) e marca o idioma quando tem certeza. Precisa do modelo de transcrição.\n"
                              "Com um jogo aberto, pula. Dá para pedir de novo com o botão direito no áudio.")
         f.addRow("", self.hear)
+        self.dubs = QCheckBox("Procurar a dublagem no meu idioma")
+        self.dubs.setChecked(config.find_dubs(s))
+        self.dubs.setToolTip("Só para vídeos sem áudio no seu idioma. Diz se a dublagem existe (lista só de animes) e onde assistir, e procura\n"
+                             "nas suas bibliotecas e em Downloads outra cópia do mesmo episódio que já tenha esse áudio.\n"
+                             "Precisa da chave do TMDB. Nada sobre os seus arquivos é enviado, e o app não baixa áudio.")
+        f.addRow("", self.dubs)
         self.clean = QCheckBox("Tirar nomes de grupo e de site do nome das faixas")
         self.clean.setChecked(config.clean_names(s))
         self.clean.setToolTip("“[Grupo]_CR_AAC” ou “DTS 1509 Kbps” viram o nome do idioma (“Japonês”). Nomes úteis, como “Comentários\n"
@@ -1621,6 +1642,7 @@ class SettingsDialog(QDialog):
         s.setValue("idiomas/audio", self.audio.currentData())
         s.setValue("idiomas/sdh", self.sdh.isChecked())
         s.setValue("idiomas/descobrir_audio", self.hear.isChecked())
+        s.setValue("idiomas/dublagem", self.dubs.isChecked())
         s.setValue("idiomas/limpar_nomes", self.clean.isChecked())
         s.setValue("saida/so_etiquetas", self.in_place.isChecked())
         s.setValue("legendas/sincronizar", self.sync_new.isChecked())

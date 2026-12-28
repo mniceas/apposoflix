@@ -177,5 +177,13 @@ class TraducaoLiteralTest(unittest.TestCase):
         self.assertEqual(looks_bad(self.BAD[:3] + self.GOOD), "", "três em uma legenda curta pode ser acaso")
 
 
+
+class TextosTest(unittest.TestCase):
+    def test_todo_tipo_de_pendencia_tem_texto(self):
+        """Faltavam dois: o painel dava erro ao achar legenda de outro episódio ou áudio de comentários."""
+        from apposoflix import app, fixes
+        self.assertEqual(set(fixes.BUTTONS), set(app.FIX_TEXT))
+
+
 if __name__ == "__main__":
     unittest.main()

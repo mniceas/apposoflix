@@ -111,6 +111,93 @@ class CapitulosTest(unittest.TestCase):
             self.ws.apply_to_all()
         self.assertFalse(eps[1].chapters)
 
+    # ---------------------------------------------------------------- editar
+
+    def edit(self, ep, use):
+        """Abre a janela, usa e confirma."""
+        from PySide6.QtWidgets import QDialog
+        from apposoflix import app as A
+
+        def run(dlg):
+            use(dlg)
+            dlg.accept()
+            return QDialog.Accepted
+        with unittest.mock.patch.object(A.ChaptersDialog, "exec", run):
+            self.ws.edit_chapters(ep)
+
+    def test_editar_nomes_e_tempos(self):
+        with_chapters(self.dir / "Mirante S01E01.mkv", ("Intro", "Part 01"))
+        ep = self.open()[0]
+
+        def use(d):
+            d.pt.click()
+            d.table.item(1, 0).setText("0:00:01,25")
+            d.table.item(1, 1).setText("Farol; a = b # c")
+        self.edit(ep, use)
+        self.assertIn("editados", self.ws.tracks.cellWidget(self.ws.tracks.rowCount() - 1, 3).full)
+        self.assertTrue(ep.checked)
+        self.assertEqual(self.process(ep).chapters, [(0.0, "Abertura"), (1.25, "Farol; a = b # c")])
+
+    def test_criar_num_video_sem_capitulos(self):
+        video(self.dir / "Mirante S01E01.mkv")
+        ep = self.open()[0]
+
+        def use(d):
+            d._add()
+            d.table.item(0, 1).setText("Começo")
+            d._add()
+            d.table.item(1, 1).setText("Fim")
+        self.edit(ep, use)
+        self.assertEqual(self.last_row()[0], "Capítulos")
+        self.assertEqual(self.process(ep).chapters, [(0.0, "Começo"), (1.0, "Fim")])
+
+    def test_editar_em_mp4(self):
+        with_chapters(self.dir / "Mirante S01E01.mkv", ("Intro", "Credits"))
+        ep = self.open()[0]
+        self.ws.container.setCurrentIndex(self.ws.container.findData("mp4"))
+        self.edit(ep, lambda d: d.pt.click())
+        self.assertEqual([n for _, n in self.process(ep).chapters], ["Abertura", "Créditos"])
+
+    def test_nomes_nos_outros_videos(self):
+        with_chapters(self.dir / "Mirante S01E01.mkv", ("Intro", "Farol"))
+        with_chapters(self.dir / "Mirante S01E02.mkv", ("Recap", "Farol"))
+        video(self.dir / "Mirante S01E03.mkv")
+        a, b, c = self.open()
+
+        def use(d):
+            d.pt.click()
+            d.table.item(1, 1).setText("O farol")
+            d.all.setChecked(True)
+        self.edit(a, use)
+        self.assertEqual(b.marks, [(0.0, "Recapitulação"), (1.0, "O farol")])
+        self.assertEqual((c.marks, c.edited_marks), ([], None))
+        self.assertIn("mais 1 vídeo", self.ws.hint.text())
+
+    def test_tempo_errado_nao_deixa_confirmar_e_voltar_ao_arquivo(self):
+        from PySide6.QtWidgets import QDialogButtonBox
+        with_chapters(self.dir / "Mirante S01E01.mkv", ("Intro", "Credits"))
+        ep = self.open()[0]
+
+        def use(d):
+            ok = d.box.button(QDialogButtonBox.Ok)
+            for bad, why in (("abc", "não é um tempo"), ("0:10:00", "passa do fim"), ("0:00:00", "dois capítulos")):
+                d.table.item(1, 0).setText(bad)
+                self.assertFalse(ok.isEnabled(), bad)
+                self.assertIn(why, d.note.text())
+            d.back.click()
+            self.assertTrue(ok.isEnabled())
+        self.edit(ep, use)
+        self.assertIsNone(ep.edited_marks)
+
+    def test_tempos_e_nomes(self):
+        from apposoflix import chapters as C
+        for text, want in (("1:02:05,5", 3725.5), ("22:18", 1338), ("90", 90), ("0:22:18.450", 1338.45), ("1:75", None), ("x", None), ("", None)):
+            self.assertEqual(C.seconds(text), want, text)
+        self.assertEqual((C.clock(1338.45), C.clock(0), C.clock(59.9996)), ("0:22:18,450", "0:00:00", "0:01:00"))
+        for old, new in (("Intro", "Abertura"), ("OP", "Abertura"), ("Credits", "Créditos"), ("Part 01", "Parte 1"), ("part b", "Parte B"),
+                         ("Recap", "Recapitulação"), ("The Intro of Fear", "The Intro of Fear"), ("Parte 1", "Parte 1")):
+            self.assertEqual(C.portuguese(old), new)
+
 
 if __name__ == "__main__":
     unittest.main()

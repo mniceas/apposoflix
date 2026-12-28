@@ -32,9 +32,10 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStyle, QStyleOptionToolButton, QStylePainter, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolBar, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
+from .chapters_ui import ChaptersDialog
 from .dialogos import MessageBox as QMessageBox, fit, header   # janelas de aviso centralizadas
 
-from . import __version__, cartao, choices, config, donor, fixes, history, library, logbook, mediaserver, mkvedit, mkvindex, naming, nfo, notify, priority, tema, watch
+from . import __version__, cartao, chapters, choices, config, donor, fixes, history, library, logbook, mediaserver, mkvedit, mkvindex, naming, nfo, notify, priority, tema, watch
 from .autosync import other_episode
 from .cartao import Card, Splitter
 from .check import SMALL
@@ -92,11 +93,18 @@ class Episode:
     not_found: str = ""                   # o TMDB não tem este episódio (número errado?)
     renumbered: str = ""                  # o número mudou para o do TMDB (temporadas juntas ou divididas de outro jeito)
     burned: object = None                 # burned.Burned: o vídeo já mostra a legenda escrita na imagem
+    dub: object = None                    # dubs.About: existe dublagem no idioma principal? (só em vídeo sem ela)
     poor: set = field(default_factory=set)    # (arquivo, faixa) das legendas com tradução malfeita (literal.py)
     sources: list = field(default_factory=list)   # vídeos juntados neste (MediaInfo), o que foi aberto primeiro; vazio = só ele
     shelf: dict = field(default_factory=dict)     # caminho da imagem → como as faixas estavam com ela (para voltar na hora)
     chapters: bool = True                 # os capítulos do vídeo (se tiver) vão para o arquivo novo
+    edited_marks: list | None = None      # capítulos editados à mão [(segundos, nome)]; None = os do arquivo
     site: object = None                   # opensubs.Catalog: o que o site tem da obra, quando a busca não achou nada
+
+    @property
+    def marks(self) -> list:
+        """Os capítulos como vão ficar: os editados ou os do vídeo da imagem."""
+        return self.info.chapters if self.edited_marks is None else self.edited_marks
 
     @property
     def movie(self) -> bool:
@@ -808,6 +816,52 @@ class BurnedWorker(Worker):
         self.finished.emit()
 
 
+class DubWorker(Worker):
+    """Vídeos sem áudio no idioma principal: existe dublagem? onde passa? há uma cópia dublada nas pastas da pessoa? (dubs.py)"""
+    quiet = True
+    done = Signal(object, object)                # Episode, dubs.About
+    listed = Signal(str)                         # a lista de dublagens foi usada; erro ("" = ok)
+    finished = Signal()
+
+    def __init__(self, episodes, client, dub_list, folders, country):
+        super().__init__()
+        self.episodes, self.client, self.list, self.folders, self.country = episodes, client, dub_list, folders, country
+        self.opened = {i.path for ep in episodes for i in (ep.opened, *ep.sources)}
+        self.stop = False
+
+    @guarded
+    def work(self):
+        from . import dubs
+        from .library import identify as from_file
+        videos = dubs.list_videos(self.folders, lambda: self.stop)
+        places, error = {}, None
+        for ep in self.episodes:
+            if self.halted(ep):
+                continue
+            about, work, key = dubs.About(), ep.work, ep.pair.key
+            if error is None or not error:
+                try:
+                    about.sources = self.list.sources(work, key)
+                    error = "" if about.sources is not None else error
+                except dubs.DubError as e:
+                    self.problem(e)
+                    error = str(e)
+            season = (key.season or 1) if key else None
+            if (work.id, season) not in places:
+                try:
+                    names, link = self.client.where_to_watch(work, season, self.country) or ([], "")
+                    places[work.id, season] = dubs.services(names), link
+                except Exception as e:  # noqa: BLE001 — sem isto, só não diz onde passa
+                    self.problem(e)
+                    places[work.id, season] = [], ""
+            about.where, about.link = places[work.id, season]
+            about.file = dubs.dubbed_copy(videos, work, key, [from_file(ep.pair.video, key).title], self.opened, lambda: self.halted(ep))
+            self.done.emit(ep, about)
+        if error is not None:
+            self.listed.emit(error)
+        self.finished.emit()
+
+
 def full_subtitle(ep, t: Track) -> bool:
     """Legenda completa: não marcada como forçada, ou marcada mas com falas do vídeo inteiro."""
     if not t.forced or ep.info is None:
@@ -1102,7 +1156,7 @@ DOING = {ProbeWorker: ("Lendo o arquivo", True), DonorWorker: ("Lendo as faixas"
          MetadataWorker: ("Buscando informações no TMDB", True), OnlineSearchWorker: ("Buscando legendas", True),
          DownloadWorker: ("Baixando legendas", True), MuxWorker: ("Processando", True), CheckWorker: ("Verificando as legendas", False),
          SyncWorker: ("Sincronizando", False), LanguageWorker: ("Ouvindo o idioma do áudio", False),
-         BurnedWorker: ("Procurando legenda na imagem", False)}
+         BurnedWorker: ("Procurando legenda na imagem", False), DubWorker: ("Procurando a dublagem", False)}
 AI_WORKERS = (TranscribeWorker, TranslateWorker, ReadWorker, ModelDownloadWorker)     # demorados: têm a fila deles
 _THREADS: list[tuple] = []     # (thread, trabalho) vivos: a aba pode fechar antes de o trabalho perceber
 
@@ -2109,6 +2163,7 @@ class InfoPanel(QScrollArea):
     """Pôster + informações da série/filme selecionado (TMDB), como um cartaz de cinema.
     Rola quando a janela é baixa (nada se sobrepõe)."""
     identify = Signal()
+    join = Signal()               # juntar a dublagem achada nos arquivos da pessoa
 
     W, H = 160, 240
 
@@ -2142,6 +2197,15 @@ class InfoPanel(QScrollArea):
         self.facts.setAlignment(Qt.AlignHCenter)
         tema.style(self.facts, "color: palette(placeholder-text);")
         lay.addWidget(self.facts)
+        self.dub = QLabel()
+        self.dub.setWordWrap(True)
+        self.dub.setTextFormat(Qt.RichText)
+        self.dub.setOpenExternalLinks(True)
+        tema.follow_html(self.dub)
+        lay.addWidget(self.dub)
+        self.join_btn = QPushButton(QIcon.fromTheme("list-add"), "Juntar a dublagem")
+        self.join_btn.clicked.connect(self.join.emit)
+        lay.addWidget(self.join_btn, 0, Qt.AlignHCenter)
         self.text = QLabel()
         self.text.setWordWrap(True)
         self.text.setAlignment(Qt.AlignTop | Qt.AlignLeft)
@@ -2176,7 +2240,33 @@ class InfoPanel(QScrollArea):
         super().resizeEvent(e)
         self._poster(getattr(self, "_data", None))
 
+    def _show_dub(self, ep: "Episode | None"):
+        """Só em vídeo sem áudio no idioma principal. As fontes pedem crédito: MyDubList e JustWatch (pelo TMDB)."""
+        about = ep.dub if ep is not None and Workspace._lacks_dub(ep) else None
+        self.join_btn.setVisible(bool(about and about.file))
+        parts, credit = [], []
+        if about is not None:
+            from .dubs import SITE
+            name = in_text(naming.PREFERRED[0])
+            if about.file:
+                parts.append(f"<b>Dublagem em {name}:</b> você tem, em “{html.escape(about.file.name)}”")
+                self.join_btn.setToolTip(f"{about.file}\nTraz só o áudio em {name} e acerta a sincronia pelo som. O arquivo não muda.")
+            elif about.sources is not None:
+                parts.append(f"<b>Dublagem em {name}:</b> " + ("não consta na lista" if not about.sources else
+                                                               "existe" if about.sources > 1 else "talvez exista (só uma fonte diz)"))
+            if about.sources is not None and not about.file:
+                credit.append(f"<a href='{SITE}'>MyDubList</a>")
+            if about.where and not about.file:
+                parts.append("<b>Onde assistir:</b> " + html.escape(", ".join(about.where[:4])) + ("…" if len(about.where) > 4 else "")
+                             + " <small>(confira o áudio lá)</small>")
+                credit.append(f"<a href='{html.escape(about.link, True)}'>JustWatch</a>" if about.link.startswith("https://") else "JustWatch")
+        self.dub.setToolTip("A lista de dublagens só cobre animes e não separa português do Brasil e de Portugal." if len(credit) and "MyDubList" in credit[0]
+                            and naming.PREFERRED[0] in ("pt-br", "pt-pt") else "")
+        self.dub.setText("<p>" + "<br>".join(parts) + (f"<br><small>Fontes: {' · '.join(credit)}</small>" if credit else "") + "</p>" if parts else "")
+        self.dub.setVisible(bool(parts))
+
     def show_episode(self, ep: "Episode | None", has_key: bool = True, state: str = ""):
+        self._show_dub(ep)
         self.fix.setVisible(bool(ep and ep.ident and has_key))
         if ep is None or ep.ident is None:
             self._poster(None)
@@ -2347,6 +2437,8 @@ def confirm_replace(parent, title: str, text: str) -> bool | None:
 FIX_TEXT = {"legenda": "Falta uma legenda boa",
             "literal": "A tradução parece automática e malfeita (exemplos no Status, ao passar o mouse)",
             "traduzir": "Legenda só em outro idioma", "duvida": "Sincronia que não deu para confirmar",
+            "episodio": "A legenda parece ser de outro episódio: veja um trecho",
+            "comentario": "Parece haver um áudio de comentários: ouça 20 s",
             "incerta": "Nem a transcrição deu certeza da sincronia: veja um trecho e confirme",
             "idioma_legenda": "Legenda sem idioma marcado", "idioma_audio": "Áudio sem idioma marcado",
             "obra": "Obra não encontrada no TMDB"}
@@ -2541,6 +2633,7 @@ class Workspace(QWidget):
         self.auto = Lane()                    # sincronia das legendas novas: não ocupa a aba
         self.auto_queue: list[tuple[Episode, Track]] = []
         self.listen_queue: list[tuple[Episode, Track, bool]] = []      # áudios para descobrir o idioma (pedido à mão?)
+        self.dub_queue: list[Episode] = []                             # vídeos sem áudio no idioma principal (dubs.py)
         self.burn_queue: list[Episode] = []                            # vídeos para ver se a legenda está na imagem
         self.priority_boxes: dict[Worker, QMessageBox] = {}     # perguntas “continuar mesmo assim?” abertas
         self.auto_timer = QTimer(self, singleShot=True, interval=150)
@@ -2639,6 +2732,7 @@ class Workspace(QWidget):
         left.setSizes([380, 460] if self.compact else [420, 420])
         self.info = InfoPanel()
         self.info.identify.connect(self.identify_dialog)
+        self.info.join.connect(self.join_dubs)
         self.across = across = Splitter(Qt.Horizontal)
         across.addWidget(left)
         across.addWidget(self.info)
@@ -2852,6 +2946,9 @@ class Workspace(QWidget):
         narrow, short = self.layout_mode or (False, False)
         self.top_marks.setVisible(not (short and not self.message.isHidden() and self.fix_bar.isHidden()))
         self.counts.setVisible(not (narrow and not self.doing.isHidden()))
+
+    def _name_tracks(self, ep: Episode):
+        self._tracks_title(f"Faixas de {ep.pair.key.label() if ep.pair.key else ep.pair.video.stem}")
 
     def _tracks_title(self, text: str):
         """Janela baixa: sem o título “Faixas de …” (o nome do arquivo já aparece logo abaixo)."""
@@ -4404,7 +4501,7 @@ class Workspace(QWidget):
             if work is None:
                 ep.status_tip = f"TMDB: {error}"
                 continue
-            ep.work, ep.poster = work, poster
+            ep.work, ep.poster, ep.dub = work, poster, None
             if work.kind == "filme" and ep.pair.key is not None:
                 ep.pair = Pair(ep.pair.video, None, ep.pair.subtitles)      # era filme: o "episódio" era outro número
             ep.ident = Identity(work.kind, work.title, work.year or ep.ident.year, work.id)
@@ -4433,12 +4530,15 @@ class Workspace(QWidget):
         if self.current in eps:
             self._show_info()
             self._show_target()
+            if self.current.tracks is not None:
+                self._name_tracks(self.current)          # a temporada pode ter vindo agora do TMDB: "E31" → "S05E31"
         self.name_changed.emit()
 
     def _metadata_finished(self):
         self.meta_state = ""
         self._show_info()
         self._offer_choices()
+        self._want_dubs()
 
     # ---------------------------------------------------------------- escolhas de faixas da série (choices.py)
 
@@ -4623,6 +4723,7 @@ class Workspace(QWidget):
         if isinstance(typing, QLineEdit) and self.tracks.isAncestorOf(typing):
             typing.editingFinished.emit()
         self._rebuild_tracks()
+        self.info._show_dub(ep)                    # entrou (ou se descobriu) um áudio no idioma principal
 
     def _show_tracks(self):
         ep = self.current
@@ -4640,14 +4741,14 @@ class Workspace(QWidget):
         elif ep.tracks is None:
             self._tracks_title(f"Faixas de {ep.pair.video.name} — lendo o arquivo…")
         else:
-            self._tracks_title(f"Faixas de {ep.pair.key.label() if ep.pair.key else ep.pair.video.stem}")
+            self._name_tracks(ep)
             first = self._first_track()
-            self.tracks.setRowCount(first + len(ep.tracks) + bool(ep.info.chapters))
+            self.tracks.setRowCount(first + len(ep.tracks) + bool(ep.marks))
             for r, info in enumerate(ep.pictures):
                 self._picture_row(r, info)
             for r, t in enumerate(ep.tracks):
                 self._track_row(first + r, t)
-            if ep.info.chapters:
+            if ep.marks:
                 self._chapters_row(first + len(ep.tracks))
             self.fit_timer.start()      # depois que as outras colunas se ajustam
             if where is not None:
@@ -4721,11 +4822,11 @@ class Workspace(QWidget):
     def _chapters_at(self, r: int) -> bool:
         """A última linha, só quando o vídeo da imagem tem capítulos."""
         ep = self.current
-        return ep is not None and ep.tracks is not None and bool(ep.info.chapters) and r == self._first_track() + len(ep.tracks)
+        return ep is not None and ep.tracks is not None and bool(ep.marks) and r == self._first_track() + len(ep.tracks)
 
     def _chapters_row(self, r: int):
         ep = self.current
-        marks = ep.info.chapters
+        marks = ep.marks
         keep = QCheckBox()
         keep.setChecked(ep.chapters)
         keep.setAccessibleName("Manter os capítulos")
@@ -4737,7 +4838,7 @@ class Workspace(QWidget):
         text = [f"{clock(at)} {name}".strip() for at, name in marks]
         full = "\n".join(text[:40]) + ("\n…" if len(text) > 40 else "")
         name = Elided()
-        name.setText(many(len(marks), "capítulo", "capítulos") + ("" if named else ", sem nome") + "  ·  " + "  ·  ".join(text))
+        name.setText(many(len(marks), "capítulo", "capítulos") + ("" if named else ", sem nome") + (", editados" if ep.edited_marks is not None else "") + "  ·  " + "  ·  ".join(text))
         name.setToolTip(full)
         name.setContentsMargins(6, 0, 6, 0)
         name.setEnabled(ep.chapters)
@@ -4750,10 +4851,41 @@ class Workspace(QWidget):
         self.tracks.setCellWidget(r, T_KEEP, centered(keep))
         self.tracks.setSpan(r, T_TITLE, 1, T_PREVIEW - T_TITLE)
         self.tracks.setCellWidget(r, T_TITLE, name)
+        edit = QToolButton()
+        edit.setAutoRaise(True)
+        edit.setIcon(QIcon.fromTheme("document-edit"))
+        edit.setToolTip("Editar os capítulos: nomes e tempos")
+        edit.clicked.connect(lambda: self.edit_chapters(ep))
+        self.tracks.setCellWidget(r, T_PREVIEW, centered(edit))
+
+    def edit_chapters(self, ep: Episode):
+        if ep.info is None or self.busy_muxing():
+            return
+        others = [o for o in self.episodes if o is not ep and o.info is not None and o.marks]
+        look = lambda at: self.sneak_peek(at / max(ep.info.duration, 1))     # noqa: E731
+        dlg = ChaptersDialog(self, ep.pair.video.name, ep.marks, ep.info.chapters, ep.info.duration, len(others), look)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self._set_marks(ep, dlg.marks())
+        if dlg.all.isChecked():
+            names, n = dlg.changes(), 0
+            for o in others:
+                n += self._set_marks(o, chapters.renamed(o.marks, names, dlg.translated))
+            self.hint.setText(f"Nomes dos capítulos trocados em mais {many_videos(n)}." if n else "Nenhum outro vídeo tem capítulos com esses nomes.")
+        self._rebuild_tracks()
+        self._refresh_marks()
+
+    def _set_marks(self, ep: Episode, marks: list) -> bool:
+        if marks == ep.marks:
+            return False
+        ep.edited_marks = None if marks == ep.info.chapters else marks
+        ep.chapters = True
+        self._mark(ep, not (self.in_place and ep is not self.current and self.fix_state(ep)[1]))
+        return True
 
     def keep_chapters(self, eps: list[Episode], on: bool):
         """Leva ou não os capítulos para o arquivo novo; só mexe em quem tem."""
-        changed = [ep for ep in eps if ep.info is not None and ep.info.chapters and ep.chapters != on]
+        changed = [ep for ep in eps if ep.info is not None and ep.marks and ep.chapters != on]
         for ep in changed:
             ep.chapters = on
             self._mark(ep, not (self.in_place and ep is not self.current and self.fix_state(ep)[1]))
@@ -4884,6 +5016,7 @@ class Workspace(QWidget):
             self.tracks.selectRow(r)
             on, verb = not ep.chapters, "Remover" if ep.chapters else "Manter"
             icon = QIcon.fromTheme("list-remove" if ep.chapters else "edit-undo")
+            m.addAction(QIcon.fromTheme("document-edit"), "Editar os capítulos…", lambda: self.edit_chapters(ep))
             m.addAction(icon, f"{verb} os capítulos", lambda: self.keep_chapters([ep], on))
             if len(self.episodes) > 1:
                 m.addAction(f"{verb} os capítulos de todos os vídeos da aba", lambda: self.keep_chapters(self.episodes, on))
@@ -4934,6 +5067,8 @@ class Workspace(QWidget):
         m.addAction(QIcon.fromTheme("add-subtitle", QIcon.fromTheme("list-add")), "Adicionar legenda…",
                     self.add_subtitle_dialog)
         m.addAction(QIcon.fromTheme("video-x-generic", QIcon.fromTheme("list-add")), "Adicionar outro vídeo ou áudio…", self.add_from_video)
+        if not ep.marks:
+            m.addAction(QIcon.fromTheme("view-list-details"), "Criar capítulos…", lambda: self.edit_chapters(ep))
         m.addAction(QIcon.fromTheme("languages", QIcon.fromTheme("preferences-desktop-locale")), "Manter só alguns idiomas…",
                     self.keep_languages_dialog)
         m.exec(self.tracks.viewport().mapToGlobal(pos))
@@ -5101,13 +5236,15 @@ class Workspace(QWidget):
             self.say("Nenhum desses arquivos é de um episódio aberto nesta aba.", "warning", tracks=True)
             return
         by_pair = {id(ep.pair): ep for ep in eps}
+        self._read_donors([(by_pair[id(p)], f) for p, f in pairs], [f.name for f in left])
+
+    def _read_donors(self, jobs: list, left: list[str], dub: bool = False):
         self.donors = []
-        worker = DonorWorker([(by_pair[id(p)], f) for p, f in pairs])
-        self._spawn(worker, lambda: self._donors_read([f.name for f in left]),
+        self._spawn(DonorWorker(jobs), lambda: self._donors_read(left, dub),
                     done=lambda ep, info, error: self.donors.append((ep, info, error)))
         self.hint.setText("")
 
-    def _donors_read(self, left: list[str]):
+    def _donors_read(self, left: list[str], dub: bool = False):
         jobs = []
         for ep, info, _ in self.donors:
             if info is None or ep not in self.episodes:
@@ -5122,11 +5259,11 @@ class Workspace(QWidget):
             self.say(f"Não deu para ler {many_videos(len(bad))}: {bad[0]}", "error", tracks=True)
         self.hint.setText("")
         if jobs:
-            QTimer.singleShot(0, lambda: self._choose_donor_tracks(jobs, left))
+            QTimer.singleShot(0, lambda: self._choose_donor_tracks(jobs, left, dub))
 
     MANY_TRACKS = 8          # daqui para cima, ou com vários episódios, pergunta o que trazer
 
-    def _choose_donor_tracks(self, jobs, left):
+    def _choose_donor_tracks(self, jobs, left, dub: bool = False):
         if self.busy():
             return
         found, turn = donor.choices([info for _, info in jobs]), False
@@ -5136,7 +5273,9 @@ class Workspace(QWidget):
             self._forget_sources(jobs)
             return
         keys = None
-        if len(jobs) > 1 or len(found) > self.MANY_TRACKS:
+        if dub:                                                 # “Juntar a dublagem”: só o áudio no idioma principal, sem perguntar
+            keys = {c.key for c in found if c.track.kind == "audio" and is_main(c.track.language) and c.key[-1] == 1}
+        elif len(jobs) > 1 or len(found) > self.MANY_TRACKS:
             dlg = DonorDialog(self, jobs, left)
             if dlg.exec() != QDialog.Accepted or self.busy():
                 self._forget_sources(jobs)
@@ -5144,7 +5283,7 @@ class Workspace(QWidget):
             keys = dlg.chosen()
             turn = dlg.picture.isChecked() and not dlg.picture.isHidden()
         self.turn_after = list(jobs) if turn else []
-        self.offer = jobs[0] if len(jobs) == 1 and not turn and jobs[0][1].videos and jobs[0][1] is not jobs[0][0].info else None
+        self.offer = jobs[0] if len(jobs) == 1 and not turn and not dub and jobs[0][1].videos and jobs[0][1] is not jobs[0][0].info else None
         self.donors = []
         jobs = [(ep, info) for ep, info in jobs if info is not ep.info]        # as faixas da imagem em uso já estão aqui
         for ep, _ in jobs:
@@ -5232,7 +5371,8 @@ class Workspace(QWidget):
             else:
                 loose.append(t)                                 # legenda solta, no tempo da imagem que sai
         lost = [t for t in left if t.keep]
-        ep.shelf[str(old.path)] = {"times": saved, "left": left}
+        ep.shelf[str(old.path)] = {"times": saved, "left": left, "marks": ep.edited_marks}
+        ep.edited_marks = known.get("marks")                    # os tempos são da imagem: cada uma com os seus
         tracks += [t for t in known["left"] if not any(o is t for o in tracks)]
         have = {t.stream for t in tracks if t.donor is None and not t.external}
         for t in tracks_from(new):                              # o que há nela e ainda não estava na lista: desmarcado
@@ -5597,6 +5737,55 @@ class Workspace(QWidget):
             self.burn_queue.append(ep)
             self.auto_timer.start()
 
+    # ---------------------------------------------------------------- dublagem (dubs.py)
+
+    @staticmethod
+    def _lacks_dub(ep) -> bool:
+        from .dubs import has_main
+        return bool(ep.info and ep.work and ep.tracks and not ep.done_output and any(t.kind == "audio" for t in ep.tracks)
+                    and not has_main(ep.tracks))
+
+    def _want_dubs(self):
+        """Depois do TMDB: os vídeos sem áudio no idioma principal, uma vez cada (em segundo plano)."""
+        if self.in_place or not config.find_dubs(self.settings):
+            return
+        fresh = [ep for ep in self.episodes if ep.dub is None and ep not in self.dub_queue and self._lacks_dub(ep)]
+        if fresh:
+            self.dub_queue += fresh
+            self.auto_timer.start()
+
+    def _dub_found(self, ep, about):
+        if ep in self.episodes:
+            ep.dub = about
+            if ep is self.current:
+                self._show_info()
+
+    def _dub_ready(self) -> list:
+        """[(vídeo, cópia dublada)] que ainda dá para juntar."""
+        return [(ep, ep.dub.file) for ep in self.episodes if ep.dub is not None and ep.dub.file is not None and self._lacks_dub(ep)]
+
+    def _dubs_looked(self):
+        ready = self._dub_ready()
+        if ready and not (self.message.isVisible() and self.message.actions_row.count()):    # outra pergunta na tela: fica o botão do painel
+            folders = list(dict.fromkeys(f.parent.name for _, f in ready))
+            self.say(f"Achei nos seus arquivos a dublagem em {in_text(naming.PREFERRED[0])} de {many_videos(len(ready))} (pasta "
+                     f"“{folders[0]}”" + (f" e mais {len(folders) - 1}" if len(folders) > 1 else "") + ").", "positive",
+                     [("Juntar a dublagem", self.join_dubs)])
+        self._show_info()
+        self._auto_synced_all()
+
+    def join_dubs(self):
+        """Traz só o áudio no idioma principal de cada cópia; a sincronia sai da comparação do som dos dois."""
+        if self.busy():
+            self.hint.setText("Espere a tarefa atual desta aba terminar.")
+            return
+        ready = [(ep, f) for ep, f in self._dub_ready() if f.is_file()]
+        if not ready:
+            self.hint.setText("A cópia com a dublagem não está mais na pasta.")
+            return
+        logbook.hide_files([f for _, f in ready])
+        self._read_donors(ready, [], dub=True)
+
     def _burned_found(self, ep, found):
         if ep not in self.episodes or found is None:
             return
@@ -5622,6 +5811,15 @@ class Workspace(QWidget):
                     if ep.status in self.IDLE or asked:
                         self._set_status(ep, "ouvindo o idioma do áudio…")
                 self._spawn(LanguageWorker(jobs, asked), self._auto_synced_all, done=self._listened)
+                return
+        if self.dub_queue and not reading:
+            eps = [ep for ep in self.dub_queue if ep in self.episodes and self._lacks_dub(ep)]
+            self.dub_queue = []
+            client = tmdb_client(self.settings)
+            if eps and client is not None:
+                country = config.metadata_language(self.settings).partition("-")[2] or "BR"
+                self._spawn(DubWorker(eps, client, config.dub_list(self.settings), config.dub_folders(self.settings), country),
+                            self._dubs_looked, done=self._dub_found, listed=lambda e: config.store_dubs_check(self.settings, e))
                 return
         if self.burn_queue and reading:
             self.auto_timer.start(400)         # junta a pasta toda num trabalho só
@@ -5721,7 +5919,7 @@ class Workspace(QWidget):
         self._refresh_tracks(ep)
 
     def _auto_synced_all(self):
-        if self.auto_queue or self.listen_queue or self.burn_queue:
+        if self.auto_queue or self.listen_queue or self.burn_queue or self.dub_queue:
             self._next_auto_sync()
             if self.auto.running():
                 return
@@ -6532,7 +6730,7 @@ class Workspace(QWidget):
         partial = []
         for ep in targets:
             _done, missing = apply_to(src.tracks, ep.tracks, sync=not self.findings)
-            if src.info.chapters:
+            if src.marks:
                 ep.chapters = src.chapters
             if missing:
                 partial.append(ep.pair.video.name)
@@ -6600,7 +6798,7 @@ class Workspace(QWidget):
         focus = QApplication.focusWidget()
         if isinstance(focus, QLineEdit):
             focus.editingFinished.emit()   # grava o nome que ainda está sendo digitado
-        waits = self.auto.running() and not isinstance(self.auto.worker, BurnedWorker)    # a legenda na imagem não muda nada
+        waits = self.auto.running() and not isinstance(self.auto.worker, (BurnedWorker, DubWorker))    # estas não mudam nada
         if any(ep.checked for ep in self.episodes) and (waits or self.auto_queue or self.listen_queue):
             self.go_after_sync = True
             self.hint.setText("Conferindo a sincronia das legendas novas e o idioma dos áudios; os vídeos começam sozinhos logo depois."
@@ -6672,7 +6870,7 @@ class Workspace(QWidget):
                 self._set_status(ep, "pulado (já existe)")
                 continue
             plan = build(ep.info, ep.tracks, opt, key=ep.pair.key, output=self.planned_output(ep, opt),
-                         original=ep.pair.video, chapters=ep.chapters)
+                         original=ep.pair.video, chapters=ep.chapters and (True if ep.edited_marks is None else ep.edited_marks))
             plan.undo_dir = config.cache_dir() / "etiquetas"
             plan.journal = batch.journal(ep.pair.video)
             plan.tidy_root = self.fix_roots.get(ep.pair.video) or self._tidy_root(ep, plan.output, opt)
@@ -6839,7 +7037,7 @@ class Workspace(QWidget):
             self.main.worker.answer.set()
             self.cancel.setEnabled(False)
         elif self.auto.running():
-            self.auto_queue, self.listen_queue, self.burn_queue = [], [], []
+            self.auto_queue, self.listen_queue, self.burn_queue, self.dub_queue = [], [], [], []
             self.auto.worker.stop = True
             self.cancel.setEnabled(False)
 
@@ -7061,7 +7259,7 @@ class Workspace(QWidget):
         return it
 
     def shutdown(self, wait_ms=15000):
-        self.ai_queue, self.auto_queue, self.listen_queue, self.burn_queue = [], [], [], []
+        self.ai_queue, self.auto_queue, self.listen_queue, self.burn_queue, self.dub_queue = [], [], [], [], []
         self.auto_timer.stop()
         lanes = [x for x in (self.main, self.ai, self.auto) if x.running()]
         for lane in lanes:
@@ -7700,7 +7898,8 @@ class MainWindow(QMainWindow):
             "o áudio, com nomes e pastas no padrão do Jellyfin, Plex, Emby e Kodi.</p>"
             "<p>Usa o ffmpeg; whisper.cpp para transcrever; Ollama para traduzir; legendas do "
             "<a href='https://www.opensubtitles.com'>OpenSubtitles.com</a> e do <a href='https://subdl.com'>SubDL</a>; informações e pôsteres do "
-            "<a href='https://www.themoviedb.org'>TMDB</a>.</p>"
+            "<a href='https://www.themoviedb.org'>TMDB</a>; onde assistir, <a href='https://www.justwatch.com'>JustWatch</a> (pelo TMDB); animes com dublagem, "
+            "<a href='https://mydublist.com'>MyDubList</a> (CC BY 4.0) e <a href='https://github.com/Fribb/anime-lists'>anime-lists</a> (ODbL).</p>"
             f"<p><img src='{LOGO}' height='14'><br><small>{NOTICE}</small></p>"
             f"<p><small>{LEGAL}</small></p>"
             "<p><a href='https://github.com/mniceas/apposoflix'>github.com/mniceas/apposoflix</a> · © 2026 Matheus Nicéas · software livre, sem garantia, sob a licença "

@@ -186,13 +186,23 @@ class TMDB:
         """search() que, sem resultado, tenta o nome sem "OVA"/"Especial" e sem a parte depois de " - "
         ("Obra - Parte Dourada - 05" → "Obra"). Devolve (resultados, nome que achou)."""
         tried = set()
-        for name in search_names(title):
+        for name in search_names(title, kind == "serie"):
             if name.lower() in tried:
                 continue
             tried.add(name.lower())
             found = self.search(kind, name, year)
             if found:
                 return found, name
+        return self._by_season_title(title, year) if kind == "serie" else ([], title)
+
+    def _by_season_title(self, title: str, year: int | None) -> tuple[list[Work], str]:
+        """"Obra Vento Sul" (sem traço): tira palavras do fim até achar uma obra que tenha uma temporada com esse nome."""
+        words = min(search_names(title, True), key=len, default="").split()
+        for cut in range(1, min(4, len(words))):
+            name, rest = " ".join(words[:-cut]), _words(" ".join(words[-cut:]))
+            work = best_match(self.search("serie", name, year), name, year) if rest else None
+            if work is not None and looks_like(work, name) and any(rest <= _words(t) for ts in self.season_names(work.id).values() for t in ts):
+                return [work], name
         return [], title
 
     def season_names(self, show_id: int) -> dict[int, list[str]]:
@@ -223,6 +233,12 @@ class TMDB:
             names = [((t.get("data") or {}).get("name") or "").strip() for t in data.get("translations") or []]
             out[n] = list(dict.fromkeys(x for x in names if x))
         return out
+
+    def where_to_watch(self, work: Work, season: int | None = None, country: str = "BR") -> tuple[list[str], str]:
+        """(serviços que têm a obra no país, link). Dados do JustWatch, que o TMDB pede para creditar."""
+        path = f"movie/{work.id}" if work.kind == "filme" else f"tv/{work.id}" + (f"/season/{season}" if season else "")
+        here = (self._get(path + "/watch/providers").get("results") or {}).get(country) or {}
+        return [x["provider_name"] for k in ("flatrate", "free", "ads") for x in here.get(k) or [] if x.get("provider_name")], here.get("link") or ""
 
     def episode_groups(self, show_id: int) -> list[dict[int, list[tuple[int, int]]]]:
         """Outras numerações da série ("Seasons", "DVD"…): para cada uma, {temporada nela: [(temporada, episódio) do TMDB]}."""
@@ -328,14 +344,22 @@ _EXTRAS = re.compile(r"\bmaking[ -]of\b|\bbehind the scenes\b|\bbastidores\b|\bf
 _MARKS = re.compile(r"[\s._-]*[\[(]?\b(?:ova|oad|ona|especial|special|sp|movie|the movie|filme)\b[\])]?[\s._-]*$", re.I)
 
 
-def search_names(title: str) -> list[str]:
-    """Nomes para tentar no TMDB, do mais exato ao mais solto."""
+_PART_MARK = re.compile(r"[\s,:-]*\(?\b(?:part|parte|pt|cour|season|temporada)[ .]*(?:\d{1,2}|[ivx]+)\)?\s*$|\s+\d{1,3}\s*[-~–]\s*\d{1,3}$", re.I)
+
+
+def search_names(title: str, series: bool = False) -> list[str]:
+    """Nomes para tentar no TMDB, do mais exato ao mais solto. series: também sem "Part 6" e sem "25-38" no fim (em filme,
+    "Parte 2" é outra obra)."""
     names = [title]
     bare = _MARKS.sub("", title).strip(" -")
     names.append(bare)
     for sep in (" - ", ": ", " – "):
         if sep in bare:
             names.append(bare.split(sep)[0].strip())
+    if series:
+        for n in list(names):
+            while (less := _PART_MARK.sub("", n).strip()) and less != n:
+                names.append(n := less)
     return [n for n in names if n]
 
 

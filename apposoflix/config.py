@@ -130,6 +130,43 @@ def check_updates(settings: QSettings) -> bool:
     return settings.value("avisos/atualizacoes", True, type=bool)
 
 
+def find_dubs(settings: QSettings) -> bool:
+    """Vídeo sem áudio no idioma principal: dizer se há dublagem e procurar uma cópia dublada nos arquivos da pessoa (dubs.py)."""
+    return settings.value("idiomas/dublagem", True, type=bool)
+
+
+def dub_folders(settings: QSettings) -> list[Path]:
+    """Onde procurar a cópia dublada: as bibliotecas, Downloads, a pasta vigiada e a do último “Adicionar vídeo ou áudio…”."""
+    chosen = [str(settings.value(k, "") or "").strip() for k in ("pastas/vigiada", "janela/outro_video")]
+    folders = [s.folder for s in libraries(settings)] + [Path(QStandardPaths.writableLocation(QStandardPaths.DownloadLocation))] \
+        + [Path(x) for x in chosen if x]
+    return [f for f in dict.fromkeys(folders) if f != Path.home() and f.is_dir()]
+
+
+def dub_list(settings: QSettings):
+    from .dubs import DubList
+    return DubList(cache_dir() / "dublagem", subtitle_languages(settings)[0])
+
+
+def dubs_status(settings: QSettings) -> tuple[str, str]:
+    """(estado, texto) da lista de dublagens, para o Status: sem usar a internet."""
+    when, error = (str(settings.value(k, "") or "") for k in ("dublagem/conferida", "dublagem/erro"))
+    if not find_dubs(settings):
+        return "falta", "desligada em Idiomas"
+    if error:
+        return "erro", error
+    if not when:
+        return "falta", "ainda não baixada: vem quando você abrir um anime sem áudio no seu idioma"
+    return "ok", f"lista de animes dublados · conferida {when}"
+
+
+def store_dubs_check(settings: QSettings, error: str = "") -> None:
+    from datetime import datetime
+    settings.setValue("dublagem/erro", error)
+    if not error:
+        settings.setValue("dublagem/conferida", datetime.now().strftime("%d/%m %H:%M"))
+
+
 def update_status(settings: QSettings) -> tuple[str, str]:
     """(estado, texto) da última conferência de versão, para o Status: sem usar a internet."""
     from . import __version__
