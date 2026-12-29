@@ -4,6 +4,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
+from .i18n import tr
+
 
 def duration(seconds: float) -> str:
     """"40 s", "1 min 20 s", "12 min", "5 h 10 min"."""
@@ -47,8 +49,8 @@ class Step:
         now = time.monotonic() if now is None else now
         left = self.left(now)
         if left is None:
-            return f"há {duration(now - self.started)}"
-        return f"faltam cerca de {about(left)}" if left >= 3 else f"quase no fim, há {duration(now - self.started)}"
+            return tr("há {0}", duration(now - self.started))
+        return tr("faltam cerca de {0}", about(left)) if left >= 3 else tr("quase no fim, há {0}", duration(now - self.started))
 
     def text(self, now: float | None = None) -> str:
         percent = f" {self.fraction * 100:.0f}%" if self.fraction >= 0 else ""

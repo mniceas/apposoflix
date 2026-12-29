@@ -8,6 +8,7 @@ from PySide6.QtCore import QSettings, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import QAbstractItemView, QDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout
 
+from .i18n import tr
 from . import config, dialogos, history, tema
 from .dialogos import MessageBox as QMessageBox
 from .probe import ProbeError, probe
@@ -25,15 +26,15 @@ def _when(text: str) -> str:
         d = datetime.fromisoformat(text)
     except ValueError:
         return text
-    day = {0: "Hoje", 1: "Ontem"}.get((datetime.now().date() - d.date()).days, f"{d:%d/%m/%Y}")
+    day = {0: tr("Hoje"), 1: tr("Ontem")}.get((datetime.now().date() - d.date()).days, f"{d:%d/%m/%Y}")
     return f"{day}, {d:%H:%M}"
 
 
 def what_happened(entry: dict) -> str:
     kinds = {(s["kind"], s.get("role")) for s in entry["steps"]}
     if any(k == "tags" for k, _ in kinds):
-        return "etiquetas no próprio arquivo"
-    return "arquivo novo" + (", original na lixeira" if ("trashed", "original") in kinds else "")
+        return tr("etiquetas no próprio arquivo")
+    return tr("arquivo novo") + (tr(", original na lixeira") if ("trashed", "original") in kinds else "")
 
 
 class HistoryDialog(QDialog):
@@ -45,12 +46,12 @@ class HistoryDialog(QDialog):
         self.folder = history.store_path(settings)
         self.busy = busy
         self.running: Check | None = None
-        self.setWindowTitle("ApposoFlix — Histórico")
+        self.setWindowTitle(tr("ApposoFlix — Histórico"))
         lay = QVBoxLayout(self)
-        dialogos.header(lay, "view-history", "Histórico",
-                        "O que o ApposoFlix já processou. Desfazer devolve o vídeo original e manda o arquivo novo para a lixeira.")
+        dialogos.header(lay, "view-history", tr("Histórico"),
+                        tr("O que o ApposoFlix já processou. Desfazer devolve o vídeo original e manda o arquivo novo para a lixeira."))
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Vídeo", "Arquivo gerado", "O que foi feito"])
+        self.tree.setHeaderLabels([tr("Vídeo"), tr("Arquivo gerado"), tr("O que foi feito")])
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.setTextElideMode(Qt.ElideMiddle)
         self.tree.header().setStretchLastSection(False)
@@ -63,14 +64,14 @@ class HistoryDialog(QDialog):
         self.note.setWordWrap(True)
         lay.addWidget(self.note)
         row = QHBoxLayout()
-        self.clear = QPushButton(QIcon.fromTheme("edit-clear-history"), "Limpar o histórico")
-        self.clear.setToolTip("Esquece a lista; nenhum vídeo é tocado. O que sair daqui não dá mais para desfazer pelo app.")
+        self.clear = QPushButton(QIcon.fromTheme("edit-clear-history"), tr("Limpar o histórico"))
+        self.clear.setToolTip(tr("Esquece a lista; nenhum vídeo é tocado. O que sair daqui não dá mais para desfazer pelo app."))
         self.clear.clicked.connect(self._clear)
-        self.place = QPushButton(QIcon.fromTheme("document-open-folder"), "Abrir a pasta")
+        self.place = QPushButton(QIcon.fromTheme("document-open-folder"), tr("Abrir a pasta"))
         self.place.clicked.connect(self._open_folder)
-        self.go = QPushButton(QIcon.fromTheme("edit-undo"), "Desfazer")
+        self.go = QPushButton(QIcon.fromTheme("edit-undo"), tr("Desfazer"))
         self.go.clicked.connect(self._undo)
-        close = QPushButton("Fechar")
+        close = QPushButton(tr("Fechar"))
         close.clicked.connect(self.reject)
         for b in (self.clear, self.place, self.go, close):
             b.setAutoDefault(False)
@@ -93,7 +94,7 @@ class HistoryDialog(QDialog):
                 top = batches[e["batch"]] = QTreeWidgetItem(self.tree)
                 top.setExpanded(len(batches) <= 3)
             item = QTreeWidgetItem(top, [Path(e["source"]).name, Path(e["output"]).name,
-                                         "desfeito" if e["undone"] else what_happened(e)])
+                                         tr("desfeito") if e["undone"] else what_happened(e)])
             item.setData(0, Qt.UserRole, e)
             item.setToolTip(0, e["source"])
             item.setToolTip(1, e["output"])
@@ -105,7 +106,7 @@ class HistoryDialog(QDialog):
                 item.setSelected(True)
                 first = first or item
         for when, top in batches.items():
-            top.setText(0, f"{_when(when)} — {_many(top.childCount(), 'vídeo', 'vídeos')}")
+            top.setText(0, f"{_when(when)} — {_many(top.childCount(), tr('vídeo'), tr('vídeos'))}")
             top.setFirstColumnSpanned(True)
         if first is not None:
             self.tree.scrollToItem(first)
@@ -141,23 +142,23 @@ class HistoryDialog(QDialog):
             will += a
             lost += b
         lines = []
-        for title, part in (("Desfazer:", will), ("Não volta:", lost), ("Não dá para desfazer:", no)):
+        for title, part in ((tr("Desfazer:"), will), (tr("Não volta:"), lost), (tr("Não dá para desfazer:"), no)):
             if part:
-                lines += [title] + [f"  • {x}" for x in part[:SHOWN]] + ([f"  … e mais {len(part) - SHOWN}"] if len(part) > SHOWN else [])
+                lines += [title] + [f"  • {x}" for x in part[:SHOWN]] + ([tr("  … e mais {0}", len(part) - SHOWN)] if len(part) > SHOWN else [])
         self.summary = "\n".join(lines)
         if not self.entries:
-            text = "Nada aqui ainda: entram os vídeos processados a partir da versão 0.6.13."
+            text = tr("Nada aqui ainda: entram os vídeos processados a partir da versão 0.6.13.")
         elif not self.tree.selectedItems():
-            text = "Escolha um vídeo, ou a linha da data para todos daquela vez."
+            text = tr("Escolha um vídeo, ou a linha da data para todos daquela vez.")
         elif not chosen:
-            text = "Já foi desfeito."
+            text = tr("Já foi desfeito.")
         else:
             text = self.summary
         blocked = self.busy()
         if self.able and blocked:
-            text += "\nEspere terminar o que está sendo processado para desfazer."
+            text += tr("\nEspere terminar o que está sendo processado para desfazer.")
         self.note.setText(text)
-        self.go.setText("Desfazer" if len(self.able) < 2 else f"Desfazer {len(self.able)} vídeos")
+        self.go.setText(tr("Desfazer") if len(self.able) < 2 else tr("Desfazer {0} vídeos", len(self.able)))
         self.go.setEnabled(bool(self.able) and not blocked and self.running is None)
         self.place.setEnabled(bool(self.tree.selectedItems()))
 
@@ -168,11 +169,11 @@ class HistoryDialog(QDialog):
             if folder.is_dir():
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
             else:
-                self.note.setText("A pasta não existe mais (ou o disco não está ligado).")
+                self.note.setText(tr("A pasta não existe mais (ou o disco não está ligado)."))
 
     def _clear(self):
-        if QMessageBox.question(self, "ApposoFlix", "Esquecer o histórico?\n\nNenhum vídeo é tocado, mas o que já foi processado "
-                                "não dará mais para desfazer pelo app.") == QMessageBox.Yes:
+        if QMessageBox.question(self, "ApposoFlix", tr("Esquecer o histórico?\n\nNenhum vídeo é tocado, mas o que já foi processado "
+                                "não dará mais para desfazer pelo app.")) == QMessageBox.Yes:
             history.forget(self.folder)
             self._fill()
 
@@ -181,10 +182,10 @@ class HistoryDialog(QDialog):
         jobs = list(self.able)
         if not jobs or not self.go.isEnabled():
             return
-        box = QMessageBox(QMessageBox.Question, "ApposoFlix", "Desfazer este vídeo?" if len(jobs) == 1 else f"Desfazer {len(jobs)} vídeos?", parent=self)
+        box = QMessageBox(QMessageBox.Question, "ApposoFlix", tr("Desfazer este vídeo?") if len(jobs) == 1 else tr("Desfazer {0} vídeos?", len(jobs)), parent=self)
         box.setInformativeText(self.summary)
-        yes = box.addButton("Desfazer", QMessageBox.AcceptRole)
-        box.addButton("Cancelar", QMessageBox.RejectRole)
+        yes = box.addButton(tr("Desfazer"), QMessageBox.AcceptRole)
+        box.addButton(tr("Cancelar"), QMessageBox.RejectRole)
         box.exec()
         if box.clickedButton() is not yes:
             return
@@ -211,7 +212,7 @@ class HistoryDialog(QDialog):
         self.tree.setEnabled(False)
         self.clear.setEnabled(False)
         self.go.setEnabled(False)
-        self.note.setText("Desfazendo…")
+        self.note.setText(tr("Desfazendo…"))
         self.running.start()
 
     def _finished(self, result):
@@ -219,9 +220,9 @@ class HistoryDialog(QDialog):
         self.tree.setEnabled(True)
         done, bad = result if isinstance(result, tuple) else ([], [str(result)])
         self._fill({e["id"] for e, _ in done})
-        text = (f"Desfeito: {_many(len(done), 'vídeo voltou', 'vídeos voltaram')} ao que era." if done else "")
+        text = (tr("Desfeito: {0} ao que era.", _many(len(done), tr('vídeo voltou'), tr('vídeos voltaram'))) if done else "")
         if bad:
-            text += ("\n" if text else "") + "Não deu:\n" + "\n".join(f"  • {x}" for x in bad[:SHOWN])
+            text += ("\n" if text else "") + tr("Não deu:\n") + "\n".join(f"  • {x}" for x in bad[:SHOWN])
         self.note.setText(text)
         self.undone.emit(done)
 

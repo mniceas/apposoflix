@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from .i18n import decimal, tr
 from . import mkvindex
 from .library import guess_year, show_year
 from .logbook import hide_files, problem
@@ -56,18 +57,18 @@ def classify(tracks: list[Track]) -> tuple[str, str]:
     subs = [t for t in tracks if t.kind == "subtitle" and not t.forced]
     mine = [t for t in subs if is_main(t.language)]
     if any(not t.external for t in mine):
-        return "ok", f"legenda em {main} no vídeo"
+        return "ok", tr("legenda em {0} no vídeo", main)
     if mine:
         return "solta", mine[0].path.name
     if any(t.kind == "audio" and is_main(t.language) for t in tracks):
-        return "ok", f"áudio em {main}"
+        return "ok", tr("áudio em {0}", main)
     known = list(dict.fromkeys(in_text(t.language) or language_name(t.language) or t.language for t in subs if t.language != "und"))
     if known:
         return "outro", ", ".join(known[:4]) + ("…" if len(known) > 4 else "")
     if subs:
-        return "semidioma", f"{len(subs)} legenda{'s' if len(subs) > 1 else ''} sem idioma"
+        return "semidioma", tr("{0} legenda{1} sem idioma", len(subs), 's' if len(subs) > 1 else '')
     forced = any(t.kind == "subtitle" for t in tracks)
-    return "sem", "só legenda forçada (placas)" if forced else "nenhuma legenda"
+    return "sem", tr("só legenda forçada (placas)") if forced else tr("nenhuma legenda")
 
 
 def unmask_full(info, tracks: list[Track]) -> bool:
@@ -117,9 +118,9 @@ def machine_made(cues: list) -> str:
         run = run + 1 if a == b and len(b.split()) >= 3 else 1
         longest = max(longest, run)
     if longest >= LOOP:
-        return f"a mesma fala {longest} vezes seguidas"
+        return tr("a mesma fala {0} vezes seguidas", longest)
     whole = sum(abs((c.end - c.start) - round(c.end - c.start)) < 0.011 for c in cues)
-    return "tempos redondos, sem acompanhar a fala" if whole / len(cues) >= ROUND else ""
+    return tr("tempos redondos, sem acompanhar a fala") if whole / len(cues) >= ROUND else ""
 
 
 TWINS = 0.45        # duas faixas do mesmo áudio (outra mixagem, 5.1 × 2.0) andam juntas: 0,84–0,99; dublagem × original: 0,72;
@@ -173,23 +174,23 @@ def timing(info: MediaInfo, tracks: list[Track], t: Track) -> tuple[str, str]:
     from .autosync import longer_than_video, sync
     try:
         r = sync(info, tracks, t)
-        sure = r.reliable and not (r.reference.startswith("áudio") and longer_than_video(info, t))
+        sure = r.reliable and not (r.reference.startswith(tr("áudio")) and longer_than_video(info, t))
         # sem certeza, mas o melhor encaixe entre ±4 min caiu em cima do zero: por acaso, 1 chance em 400
         if not sure and not r.segments and r.scale == 1 and abs(r.offset) < SMALL and r.confidence >= 4:
             return "ok", ""
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
         problem("conferir a sincronia", e)
-        return "duvida", "não deu para comparar com o vídeo"
+        return "duvida", tr("não deu para comparar com o vídeo")
     if not sure:
-        return "duvida", "o áudio não deu certeza"
+        return "duvida", tr("o áudio não deu certeza")
     if not r.segments and r.scale == 1 and abs(r.offset) < SMALL:
         return "ok", ""
     t.offset, t.scale, t.segments = r.offset, r.scale, r.segments
     if r.segments:
-        return "fora", f"de outra versão do vídeo: ajuste por trechos, {r.dropped} falas saem"
+        return "fora", tr("de outra versão do vídeo: ajuste por trechos, {0} falas saem", r.dropped)
     if r.scale != 1:
-        return "fora", "feita para outra taxa de quadros"
-    return "fora", f"{'atrasada' if r.offset < 0 else 'adiantada'} {abs(r.offset):.1f} s".replace(".", ",")
+        return "fora", tr("feita para outra taxa de quadros")
+    return "fora", decimal(f"{tr('atrasada') if r.offset < 0 else tr('adiantada')} {abs(r.offset):.1f} s")
 
 
 _SXXEYY = re.compile(r"S\d{1,3}E\d{1,4}", re.I)
@@ -203,31 +204,31 @@ def name_problems(video: Path, series: bool, roots: list[Path]) -> list[str]:
     if series:
         season = is_season_dir(parent.name) or bool(_SEASON.fullmatch(parent.name))
         if not season:
-            out.append("sem pasta da temporada")
+            out.append(tr("sem pasta da temporada"))
         elif not _SEASON.fullmatch(parent.name):
-            out.append(f"pasta “{parent.name}” em vez de “Season {int(re.search(r"[0-9]+", parent.name).group()):02d}”")
+            out.append(tr("pasta “{0}” em vez de “Season {1:02d}”", parent.name, int(re.search(r"[0-9]+", parent.name).group())))
         if not _SXXEYY.search(video.stem):
-            out.append("sem S01E01 no nome")
+            out.append(tr("sem S01E01 no nome"))
         if show_year(video) is None:
-            out.append("sem o ano")
+            out.append(tr("sem o ano"))
     else:
         if parent in roots:
-            out.append("sem pasta própria")
+            out.append(tr("sem pasta própria"))
         if guess_year(video.stem, "" if parent in roots else parent.name) is None:
-            out.append("sem o ano")
+            out.append(tr("sem o ano"))
     return out
 
 
-JUNK_NAMES = "nome de grupo ou de site nas faixas"
+JUNK_NAMES = tr("nome de grupo ou de site nas faixas")
 
 
 def data_problems(info: MediaInfo) -> list[str]:
     """Pelo que está escrito no arquivo: um idioma que só o nome da faixa diz também precisa ser marcado."""
     out = []
     if any(language_key(s.language) == "und" for s in info.audios):
-        out.append("áudio sem idioma")
+        out.append(tr("áudio sem idioma"))
     if _JUNK_TITLE.search(info.title):
-        out.append("título interno de download")
+        out.append(tr("título interno de download"))
     if any(clean_name(s.title) != s.title for s in info.videos + info.audios + info.subtitles):
         out.append(JUNK_NAMES)
     return out
@@ -259,12 +260,12 @@ def look(p: Pair, what: What = What(), roots: list[Path] = ()) -> tuple[list[Fou
                     t.language = language_key(lang)
                     changes[t.stream] = {"language": t.language}
                     if is_main(t.language):
-                        data.insert(0, f"legenda em {in_text(PREFERRED[0])} sem idioma marcado")
+                        data.insert(0, tr("legenda em {0} sem idioma marcado", in_text(PREFERRED[0])))
     raw = {s.index: language_key(s.language) for s in info.subtitles}
     for t in tracks:                                        # idioma que só o nome da faixa diz ("BR Completa")
         if t.kind == "subtitle" and not t.external and raw.get(t.stream) == "und" and t.language != "und" and t.stream not in changes:
             changes[t.stream] = {"language": t.language}
-            note = f"legenda em {in_text(t.language)} sem idioma marcado"
+            note = tr("legenda em {0} sem idioma marcado", in_text(t.language))
             if what.names and note not in data:
                 data.insert(0, note)
     masked = unmask_full(info, tracks) or masked            # as que ganharam idioma agora
@@ -277,9 +278,9 @@ def look(p: Pair, what: What = What(), roots: list[Path] = ()) -> tuple[list[Fou
             problem("ver se a legenda está na imagem", e)
             shown = None
         if shown is not None and is_main(shown.language):
-            kind, reason = "ok", f"legenda em {in_text(PREFERRED[0])} já na imagem (queimada)"
+            kind, reason = "ok", tr("legenda em {0} já na imagem (queimada)", in_text(PREFERRED[0]))
         elif shown is not None:
-            reason += f"; na imagem, legenda em {in_text(shown.language) or 'outro idioma'}"
+            reason += tr("; na imagem, legenda em {0}", in_text(shown.language) or tr('outro idioma'))
     out: list[Found] = []
     main, listen = best_main(tracks), None
     if what.deep and main is not None and not main.image and kind in ("ok", "solta"):
@@ -305,10 +306,10 @@ def look(p: Pair, what: What = What(), roots: list[Path] = ()) -> tuple[list[Fou
                 nonlocal reason
                 state, why = timing(info, tracks, main)
                 if state == "ok":
-                    reason += ", no tempo certo"
+                    reason += tr(", no tempo certo")
                     for f in out:                           # ouvida depois: o resultado já estava montado
                         if f.kind == "ok":
-                            f.reason += ", no tempo certo"
+                            f.reason += tr(", no tempo certo")
                 if state == "fora":
                     return [Found(p.video, "sincronia", why, subs, main, changes)]
                 return [Found(p.video, "duvida", why, subs, changes=changes)] if state == "duvida" else []
@@ -331,12 +332,13 @@ def look(p: Pair, what: What = What(), roots: list[Path] = ()) -> tuple[list[Fou
             t, sure = twin
             n = audio.index(t) + 1
             if sure:
-                note = (f"a faixa de áudio {n} ({in_text(t.language)}) é de comentários: desmarcada "
-                        "(se quiser manter, marque de volta)")
-                change = {t.stream: {"keep": False, "default": False, "title": "Comentários"}}
+                note = (tr("a faixa de áudio {0} ({1}) é de comentários: desmarcada (se quiser manter, marque de volta)",
+                           n, in_text(t.language)))
+                change = {t.stream: {"keep": False, "default": False, "title": tr("Comentários")}}
             else:
-                note = (f"os áudios em {in_text(t.language)} têm conteúdo diferente: um pode ser de comentários "
-                        f"(provavelmente a faixa {n}); ouça antes de processar")
+                note = (tr("os áudios em {0} têm conteúdo diferente: um pode ser de comentários (provavelmente a faixa {1}); ouça antes de "
+                           "processar",
+                           in_text(t.language), n))
                 change = {}
             return [f for f in base if f.kind != "ok"] + [Found(p.video, "comentario", note, subs, t, change)]
     if kind != "ok":
@@ -349,7 +351,7 @@ def look(p: Pair, what: What = What(), roots: list[Path] = ()) -> tuple[list[Fou
             out.append(Found(p.video, "nomes", ", ".join(names), subs, changes=changes))
     if not out:
         if masked:
-            reason += " (completa, mas marcada como forçada)"
+            reason += tr(" (completa, mas marcada como forçada)")
         out.append(Found(p.video, "ok", reason, subs))
     return out, listen
 

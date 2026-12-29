@@ -7,6 +7,8 @@ import os
 import urllib.parse
 from pathlib import Path
 
+from .i18n import tr
+
 
 def _top(path: Path) -> Path:
     """A raiz do disco onde o arquivo está (ou estaria: a pasta pode ter saído)."""
@@ -84,6 +86,6 @@ def restore(item: Path, path: Path) -> None:
             return
     else:
         if path.exists():
-            raise FileExistsError(17, "já existe um arquivo com esse nome", str(path))
+            raise FileExistsError(17, tr("já existe um arquivo com esse nome"), str(path))
         os.rename(item, path)
     _forget(item)

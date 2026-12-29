@@ -11,6 +11,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from .i18n import tr
+
 TIMEOUT = 1.5
 
 
@@ -24,11 +26,11 @@ class Program:
 
 
 PROGRAMS = {p.key: p for p in (
-    Program("jellyfin", "Jellyfin", "do Jellyfin", "[tmdbid-%d]", "[tmdbid-%d]"),
-    Program("plex", "Plex", "do Plex", "{tmdb-%d}", "{tmdb-%d}"),
-    Program("emby", "Emby", "do Emby", "[tmdbid-%d]", "[tmdbid-%d]"),
-    Program("kodi", "Kodi", "do Kodi", "", "{tmdb=%d}"),
-    Program("outro", "Biblioteca", "de biblioteca", "", ""),
+    Program("jellyfin", "Jellyfin", tr("do Jellyfin"), "[tmdbid-%d]", "[tmdbid-%d]"),
+    Program("plex", "Plex", tr("do Plex"), "{tmdb-%d}", "{tmdb-%d}"),
+    Program("emby", "Emby", tr("do Emby"), "[tmdbid-%d]", "[tmdbid-%d]"),
+    Program("kodi", "Kodi", tr("do Kodi"), "", "{tmdb=%d}"),
+    Program("outro", tr("Biblioteca"), tr("de biblioteca"), "", ""),
 )}
 
 

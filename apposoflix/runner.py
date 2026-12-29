@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
+from .i18n import tr
 from .logbook import log
 from . import chapters, mkvedit, nfo, trashcan
 from .plan import Plan
@@ -24,7 +25,7 @@ def trash(path: Path) -> None:
     """Manda para a lixeira (gio, padrão do freedesktop); se não der, não apaga nada."""
     gio = shutil.which("gio")
     if not gio:
-        raise OSError("gio não encontrado: o original não foi para a lixeira")
+        raise OSError(tr("gio não encontrado: o original não foi para a lixeira"))
     subprocess.run([gio, "trash", str(path)], check=True, capture_output=True, timeout=60)
 
 
@@ -98,9 +99,9 @@ def _tidy(plan: Plan, src: Path, final: Path) -> None:
             break
         try:
             _trash(plan, folder, "folder")
-            plan.warnings.append(f"a pasta antiga “{folder.name}” foi para a lixeira (só tinha imagens, legendas ou .nfo)")
+            plan.warnings.append(tr("a pasta antiga “{0}” foi para a lixeira (só tinha imagens, legendas ou .nfo)", folder.name))
         except (OSError, subprocess.SubprocessError) as e:
-            plan.warnings.append(f"a pasta antiga “{folder.name}” ficou ({_short(e)})")
+            plan.warnings.append(tr("a pasta antiga “{0}” ficou ({1})", folder.name, _short(e)))
             break
 
 
@@ -131,9 +132,9 @@ def _retag(plan: Plan) -> bool:
     try:
         st = src.stat()
         if st.st_nlink > 1:                  # o mesmo arquivo em dois lugares (torrent semeando…): alterar um estraga o outro
-            raise mkvedit.Unfit("o arquivo tem outro nome apontando para ele")
+            raise mkvedit.Unfit(tr("o arquivo tem outro nome apontando para ele"))
         if st.st_dev != plan.output.parent.stat().st_dev:
-            raise mkvedit.Unfit("vai para outro disco")
+            raise mkvedit.Unfit(tr("vai para outro disco"))
         patch = mkvedit.prepare(plan.source, plan.tags, plan.new_title)
         mkvedit.apply(plan.source, patch, plan.tags, plan.new_title,
                       plan.undo_dir or Path(tempfile.gettempdir()) / "apposoflix-etiquetas")
@@ -161,7 +162,7 @@ def _prepare(plan: Plan) -> None:
             r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(video), "-map", f"0:{stream}",
                                 str(dst)], capture_output=True, text=True)
             if r.returncode != 0:
-                raise RuntimeError(f"não deu para extrair a legenda do vídeo: {r.stderr.strip()[-200:]}")
+                raise RuntimeError(tr("não deu para extrair a legenda do vídeo: {0}", r.stderr.strip()[-200:]))
         else:
             _, src, dst, offset, scale, segments = step
             shift_file(Path(src), Path(dst), offset, scale, segments)
@@ -189,7 +190,7 @@ def _mux(plan: Plan, replace_original: bool, progress, should_stop) -> Path:
     if code != 0:
         plan.temp_output.unlink(missing_ok=True)
         log.warning("ffmpeg saiu com código %s\n%s", code, "\n".join(stderr.strip().splitlines()[-15:]))
-        raise RuntimeError(stderr.strip().splitlines()[-1] if stderr.strip() else f"ffmpeg saiu com código {code}")
+        raise RuntimeError(stderr.strip().splitlines()[-1] if stderr.strip() else tr("ffmpeg saiu com código {0}", code))
 
     src, final = plan.original or plan.source.path, plan.output
     if final == src:
@@ -198,11 +199,11 @@ def _mux(plan: Plan, replace_original: bool, progress, should_stop) -> Path:
         try:
             _trash(plan, src, "original")
         except (OSError, subprocess.SubprocessError) as e:
-            beside = _free_name(final.with_name(f"{final.stem} (novo){final.suffix}"))
+            beside = _free_name(final.with_name(tr("{0} (novo){1}", final.stem, final.suffix)))
             os.replace(plan.temp_output, beside)
             log.warning("lixeira falhou: %s", e)
-            raise RuntimeError(f"o original não foi para a lixeira ({_short(e)}); o arquivo novo ficou ao lado: "
-                               f"{beside.name}") from e
+            raise RuntimeError(tr("o original não foi para a lixeira ({0}); o arquivo novo ficou ao lado: {1}",
+                                  _short(e), beside.name)) from e
         _place(plan, final)
     else:
         # Primeiro o arquivo novo no lugar (substitui uma saída antiga com o mesmo nome); o original sai depois.
@@ -212,7 +213,7 @@ def _mux(plan: Plan, replace_original: bool, progress, should_stop) -> Path:
                 _trash(plan, src, "original")
             except (OSError, subprocess.SubprocessError) as e:
                 log.warning("lixeira falhou: %s", e)
-                plan.warnings.append(f"o original não foi para a lixeira ({_short(e)}): ele continua em {src.parent.name}")
+                plan.warnings.append(tr("o original não foi para a lixeira ({0}): ele continua em {1}", _short(e), src.parent.name))
                 replace_original = False      # o original ficou: nada de apagar a pasta dele
     return _finish(plan, src, final, replace_original, progress)
 
@@ -226,14 +227,14 @@ def _finish(plan: Plan, src: Path, final: Path, replace_original: bool, progress
             if plan.journal:
                 plan.journal.wrote_nfo(wrote)
         except OSError as e:                # o vídeo está pronto: não é motivo para dar erro
-            plan.warnings.append(f"não deu para gravar o .nfo ({_short(e)})")
+            plan.warnings.append(tr("não deu para gravar o .nfo ({0})", _short(e)))
     if plan.trash_subtitles:
         # Só depois do vídeo pronto. Falha aqui não desfaz nada: vira aviso.
         for sub in plan.used_subtitles:
             try:
                 _trash(plan, sub, "subtitle")
             except (OSError, subprocess.SubprocessError) as e:
-                plan.warnings.append(f"não deu para mandar {sub.name} para a lixeira: {e}")
+                plan.warnings.append(tr("não deu para mandar {0} para a lixeira: {1}", sub.name, e))
     if plan.journal:
         plan.journal.close()
     if progress:

@@ -5,6 +5,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from .i18n import tr
 from .naming import read_text
 from .plan import TEXT_SUB_CODECS, Track
 from .probe import MediaInfo
@@ -18,12 +19,12 @@ def audio_clip(info: MediaInfo, track: Track, folder: Path, seconds: int = 20) -
     folder.mkdir(parents=True, exist_ok=True)
     info = track.donor or info
     start = max(0, int(info.duration * 0.33)) if info.duration > 120 else 0
-    dst = folder / f"{info.path.stem[:60]} - faixa {track.stream} ({track.language}).mka"
+    dst = folder / tr("{0} - faixa {1} ({2}).mka", info.path.stem[:60], track.stream, track.language)
     r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", str(start), "-i", str(info.path),
                         "-map", f"0:{track.stream}", "-t", str(seconds), "-c", "copy", str(dst)],
                        capture_output=True, text=True, timeout=120)
     if r.returncode != 0:
-        raise RuntimeError(r.stderr.strip()[-300:] or "o ffmpeg não conseguiu recortar o áudio")
+        raise RuntimeError(r.stderr.strip()[-300:] or tr("o ffmpeg não conseguiu recortar o áudio"))
     return dst
 
 
@@ -62,12 +63,12 @@ def subtitle_lines(info: MediaInfo, track: Track, limit: int = 40) -> list[str]:
         return [f"{int(c.start) // 3600}:{int(c.start) // 60 % 60:02d}:{int(c.start) % 60:02d}  "
                 + c.text.replace("\n", " / ") for c in ocr_track(info, track, limit=limit)]
     if track.image:
-        raise ValueError("legenda de imagem (PGS/VobSub): não tem texto para mostrar")
+        raise ValueError(tr("legenda de imagem (PGS/VobSub): não tem texto para mostrar"))
     if track.external:
         text, ass = read_text(track.path), track.path.suffix.lower() in (".ass", ".ssa")
     else:
         if track.codec not in TEXT_SUB_CODECS:
-            raise ValueError(f"não sei mostrar legendas {track.codec}")
+            raise ValueError(tr("não sei mostrar legendas {0}", track.codec))
         ass = TEXT_SUB_CODECS[track.codec] == ".ass"
         # só os primeiros 15 minutos: não precisa ler o arquivo inteiro
         r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-t", "900", "-i", str(info.path),
@@ -106,12 +107,12 @@ def peek_spots(info: MediaInfo, sub: Track | None) -> list[tuple[str, float]]:
     def clock(t: float) -> str:
         return f"{int(t) // 3600}:{int(t) // 60 % 60:02d}:{int(t) % 60:02d}"
     out = [(f"{name} ({clock(info.duration * f)})", info.duration * f)
-           for name, f in (("Começo", 0.05), ("Um terço", 0.35), ("Dois terços", 0.65), ("Perto do fim", 0.88))]
+           for name, f in ((tr("Começo"), 0.05), (tr("Um terço"), 0.35), (tr("Dois terços"), 0.65), (tr("Perto do fim"), 0.88))]
     cuts = [(s, o) for s, o in (sub.segments if sub else ()) if o is not None and s > 0]
     cuts = [(s, o, p) for (s, o), p in zip(cuts, [sub.segments[0][1] or 0.0] + [o for _, o in cuts])
             if abs(o - p) >= 8] if cuts else []            # só os cortes grandes
     step = max(1, len(cuts) // 8)
-    return out + [(f"Depois de uma cena cortada ({clock(s + o + sub.offset)})", max(0.0, s + o + sub.offset - 10))
+    return out + [(tr("Depois de uma cena cortada ({0})", clock(s + o + sub.offset)), max(0.0, s + o + sub.offset - 10))
                   for s, o, _ in cuts[::step]]
 
 
@@ -160,7 +161,7 @@ def video_clip(info: MediaInfo, tracks: list[Track], sub: Track | None, folder: 
             if t and t[1] > start and t[0] < start + seconds:
                 cues.append(Cue(max(0.0, t[0] - start), t[1] - start, c.text))
         if not cues:
-            raise RuntimeError("essa legenda não tem falas nesse trecho do vídeo; escolha outro trecho na seta do botão")
+            raise RuntimeError(tr("essa legenda não tem falas nesse trecho do vídeo; escolha outro trecho na seta do botão"))
         text.write_text(write_srt(cues), encoding="utf-8")
         cmd += ["-i", str(text)]
         maps += ["-map", f"{inputs}:0"]
@@ -174,7 +175,7 @@ def video_clip(info: MediaInfo, tracks: list[Track], sub: Track | None, folder: 
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     text.unlink(missing_ok=True)
     if r.returncode != 0:
-        raise RuntimeError(r.stderr.strip()[-300:] or "o ffmpeg não conseguiu recortar o trecho")
+        raise RuntimeError(r.stderr.strip()[-300:] or tr("o ffmpeg não conseguiu recortar o trecho"))
     return dst
 
 

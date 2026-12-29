@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from .i18n import tr
 from . import config, library, tema
 from .check import Found, What, check
 from .library import identify
@@ -22,36 +23,36 @@ from .settings_ui import Check
 from .steps import Step
 
 # tipo → como aparece na lista; a ordem é a da gravidade
-SHORT = {"erro": "não abriu", "sincronia": "fora de sincronia", "maquina": "legenda automática com defeito", "literal": "tradução parece ruim", "outro": "legenda só em outro idioma",
-         "sem": "sem legenda", "solta": "legenda solta", "duvida": "sincronia sem certeza", "semidioma": "legenda sem idioma marcado",
-         "dados": "dados incompletos", "comentario": "áudio de comentários", "nomes": "nome ou pasta fora do padrão"}
-MOVIES = "Filmes"
-SEASON = " — temporada "
-NO_AUDIO = "áudio sem idioma"
+SHORT = {"erro": tr("não abriu"), "sincronia": tr("fora de sincronia"), "maquina": tr("legenda automática com defeito"), "literal": tr("tradução parece ruim"), "outro": tr("legenda só em outro idioma"),
+         "sem": tr("sem legenda"), "solta": tr("legenda solta"), "duvida": tr("sincronia sem certeza"), "semidioma": tr("legenda sem idioma marcado"),
+         "dados": tr("dados incompletos"), "comentario": tr("áudio de comentários"), "nomes": tr("nome ou pasta fora do padrão")}
+MOVIES = tr("Filmes")
+SEASON = tr(" — temporada ")
+NO_AUDIO = tr("áudio sem idioma")
 
 
 def lacks(found: list[Found]) -> dict[str, list[Found]]:
     """Os problemas de um vídeo, um grupo para cada: título na lista “por problema” → o que corrigir (só daquilo)."""
     main = in_text(PREFERRED[0])
-    titles = {"sem": f"Sem legenda em {main}", "outro": f"Legenda só em outro idioma, falta em {main}",
-              "semidioma": "Legenda sem idioma marcado", "sincronia": "Legenda fora de sincronia", "maquina": "Legenda automática com defeito",
-              "literal": "Tradução parece ruim", "solta": "Legenda em arquivo separado, fora do vídeo", "duvida": "Sincronia sem certeza",
-              "comentario": "Áudio de comentários", "nomes": "Nome ou pasta fora do padrão", "erro": "Não abriu"}
+    titles = {"sem": tr("Sem legenda em {0}", main), "outro": tr("Legenda só em outro idioma, falta em {0}", main),
+              "semidioma": tr("Legenda sem idioma marcado"), "sincronia": tr("Legenda fora de sincronia"), "maquina": tr("Legenda automática com defeito"),
+              "literal": tr("Tradução parece ruim"), "solta": tr("Legenda em arquivo separado, fora do vídeo"), "duvida": tr("Sincronia sem certeza"),
+              "comentario": tr("Áudio de comentários"), "nomes": tr("Nome ou pasta fora do padrão"), "erro": tr("Não abriu")}
     out: dict[str, list[Found]] = {}
     for f in found:
         if f.kind == "dados":                        # junta coisas diferentes num item só
             audio, rest = NO_AUDIO in f.reason, ", ".join(x for x in f.reason.split(", ") if x != NO_AUDIO)
             if audio:
-                out["Áudio sem idioma marcado"] = [replace(f, reason=NO_AUDIO)]
+                out[tr("Áudio sem idioma marcado")] = [replace(f, reason=NO_AUDIO)]
             if rest:
-                out["Título, nome ou idioma das faixas por arrumar"] = [replace(f, reason=rest)]
+                out[tr("Título, nome ou idioma das faixas por arrumar")] = [replace(f, reason=rest)]
         elif f.kind != "ok":
             out[titles[f.kind]] = [f]
     return out
 
 
-ORDER = ("Sem legenda", "Legenda só", "Áudio sem", "Legenda sem", "Legenda fora", "Legenda automática", "Tradução", "Legenda em", "Sincronia",
-         "Áudio de", "Título", "Nome", "Não abriu")
+ORDER = (tr("Sem legenda"), tr("Legenda só"), tr("Áudio sem"), tr("Legenda sem"), tr("Legenda fora"), tr("Legenda automática"), tr("Tradução"), tr("Legenda em"), tr("Sincronia"),
+         tr("Áudio de"), tr("Título"), tr("Nome"), tr("Não abriu"))
 
 
 def work_of(video: Path) -> str:
@@ -80,7 +81,7 @@ class CheckWindow(QDialog):
         super().__init__(parent)
         tema.links(self)
         self.settings = settings
-        self.setWindowTitle("ApposoFlix — Verificar")
+        self.setWindowTitle(tr("ApposoFlix — Verificar"))
         self.setWindowFlag(Qt.Window)
         self.scan: Scan | None = None
         self.results: dict[Path, list[Found]] = {}
@@ -103,7 +104,7 @@ class CheckWindow(QDialog):
         box = QVBoxLayout(self.options)
         box.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Bibliotecas:"))
+        row.addWidget(QLabel(tr("Bibliotecas:")))
         self.shelves: dict[Path, QCheckBox] = {}
         for s in config.libraries(settings):
             cb = QCheckBox(s.name)
@@ -113,28 +114,28 @@ class CheckWindow(QDialog):
             self.shelves[s.folder] = cb
             row.addWidget(cb)
         if not self.shelves:
-            row.addWidget(QLabel("nenhuma cadastrada."))
-            add = QPushButton("Cadastrar em Configurações…")
+            row.addWidget(QLabel(tr("nenhuma cadastrada.")))
+            add = QPushButton(tr("Cadastrar em Configurações…"))
             add.clicked.connect(lambda: (self.settings_wanted.emit("pastas"), self.close()))
             row.addWidget(add)
         row.addStretch(1)
         box.addLayout(row)
-        self.deep = QCheckBox("Verificação completa: confere também a sincronia e o texto das legendas (pode demorar: onde só há uma legenda, ouve o vídeo inteiro)")
-        self.names = QCheckBox("Nomes, pastas e dados do arquivo")
+        self.deep = QCheckBox(tr("Verificação completa: confere também a sincronia e o texto das legendas (pode demorar: onde só há uma legenda, ouve o vídeo inteiro)"))
+        self.names = QCheckBox(tr("Nomes, pastas e dados do arquivo"))
         self.names.setChecked(True)
-        self.names.setToolTip("O padrão é “Série (2023)/Season 01/Série S01E01.mkv” e “Filme (2011)/Filme (2011).mkv”, com o idioma\n"
-                              "marcado nas faixas.")
+        self.names.setToolTip(tr("O padrão é “Série (2023)/Season 01/Série S01E01.mkv” e “Filme (2011)/Filme (2011).mkv”, com o idioma\n"
+                              "marcado nas faixas."))
         box.addWidget(self.names)
         box.addWidget(self.deep)
         lay.addWidget(self.options)
 
         row = QHBoxLayout()
-        self.go = QPushButton(QIcon.fromTheme("edit-find"), "Verificar")
+        self.go = QPushButton(QIcon.fromTheme("edit-find"), tr("Verificar"))
         self.go.clicked.connect(self._again)
-        self.halt = QPushButton(QIcon.fromTheme("process-stop"), "Parar")
+        self.halt = QPushButton(QIcon.fromTheme("process-stop"), tr("Parar"))
         self.halt.clicked.connect(self._halt)
         self.bar = QProgressBar()
-        self.bar.setFormat("%v de %m vídeos")
+        self.bar.setFormat(tr("%v de %m vídeos"))
         self.now = QLabel()
         self.now.setWordWrap(True)
         self.now.hide()
@@ -146,22 +147,22 @@ class CheckWindow(QDialog):
         lay.addWidget(self.now)
 
         self.by = QComboBox()
-        self.by.addItem("Por série ou filme", "obra")
-        self.by.addItem("Por problema", "problema")
-        self.by.setToolTip("Por série ou filme: cada obra abre numa aba, com tudo o que ela precisa.\n"
+        self.by.addItem(tr("Por série ou filme"), "obra")
+        self.by.addItem(tr("Por problema"), "problema")
+        self.by.setToolTip(tr("Por série ou filme: cada obra abre numa aba, com tudo o que ela precisa.\n"
                            "Por problema: todos os vídeos com o mesmo problema, da biblioteca inteira, abrem juntos numa aba só e são\n"
-                           "resolvidos de uma vez. A correção mexe só nesse problema.")
+                           "resolvidos de uma vez. A correção mexe só nesse problema."))
         self.by.setCurrentIndex(max(self.by.findData(settings.value("janela/verificar_por", "obra")), 0))
         self.by.currentIndexChanged.connect(self._regroup)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Mostrar:"))
+        row.addWidget(QLabel(tr("Mostrar:")))
         row.addWidget(self.by)
         row.addStretch(1)
         lay.addLayout(row)
 
         self.tree = QTreeWidget()
         self.tree.setItemDelegateForColumn(0, tema.CheckGap(self.tree))
-        self.tree.setHeaderLabels(["Série ou filme", "O que foi encontrado"])
+        self.tree.setHeaderLabels([tr("Série ou filme"), tr("O que foi encontrado")])
         self.tree.setTextElideMode(Qt.ElideMiddle)
         h = self.tree.header()
         h.setStretchLastSection(True)
@@ -176,7 +177,7 @@ class CheckWindow(QDialog):
         tip.setWordWrap(True)
         tema.style(tip, "color: palette(placeholder-text);")
         row.addWidget(tip, 1)
-        self.open_btn = QPushButton(QIcon.fromTheme("tools-wizard", QIcon.fromTheme("document-edit")), "Corrigir os marcados")
+        self.open_btn = QPushButton(QIcon.fromTheme("tools-wizard", QIcon.fromTheme("document-edit")), tr("Corrigir os marcados"))
         self.open_btn.setMinimumHeight(38)
         self.open_btn.clicked.connect(self._open_checked)
         row.addWidget(self.open_btn)
@@ -193,11 +194,11 @@ class CheckWindow(QDialog):
         """Verificar → Biblioteca: escolhe quais e clica em Verificar."""
         if self.scan is not None:
             return
-        self.head.setText("Biblioteca" if library.program().key == "outro" else f"Biblioteca {library.program().of}")
+        self.head.setText(tr("Biblioteca") if library.program().key == "outro" else tr("Biblioteca {0}", library.program().of))
         self.options.show()
         self.straight = False
         self.places: list[Path] = []
-        self._idle("Escolha as bibliotecas e clique em Verificar.")
+        self._idle(tr("Escolha as bibliotecas e clique em Verificar."))
 
     def run(self, places: list[Path]):
         """Verificar → Pasta ou Arquivos: verificação completa, já começando."""
@@ -206,7 +207,7 @@ class CheckWindow(QDialog):
         self.options.hide()
         self.straight = True
         self.places = list(places)
-        self.head.setText(places[0].name if len(places) == 1 else f"{len(places)} arquivos")
+        self.head.setText(places[0].name if len(places) == 1 else tr("{0} arquivos", len(places)))
         self._start(self.places, What(True, True))
 
     def _again(self):
@@ -219,7 +220,7 @@ class CheckWindow(QDialog):
     def _start(self, places: list[Path], what: What):
         missing = [p for p in places if not p.exists()]
         if missing or not places:
-            self._idle("Não achei (o disco está ligado?): " + ", ".join(map(str, missing)) if missing else "")
+            self._idle(tr("Não achei (o disco está ligado?): ") + ", ".join(map(str, missing)) if missing else "")
             return
         self.results.clear()
         self.tree.clear()
@@ -227,10 +228,10 @@ class CheckWindow(QDialog):
         for w, on in ((self.go, False), (self.halt, True), (self.bar, True), (self.note, False), (self.now, True)):
             w.setVisible(on)
         self.halt.setEnabled(True)
-        self.halt.setText("Parar")
+        self.halt.setText(tr("Parar"))
         self.listening = self.unheard = 0
         self.skip = self.changed = False
-        self.step = Step("Olhando faixas, legendas e nomes" if what.names else "Olhando faixas e legendas")
+        self.step = Step(tr("Olhando faixas, legendas e nomes") if what.names else tr("Olhando faixas e legendas"))
         self.clock.start()
         self._tick()
         roots = [s.folder for s in config.libraries(self.settings)] or [p for p in places if p.is_dir()]
@@ -272,9 +273,9 @@ class CheckWindow(QDialog):
             return
         if not self.listening:
             self.listening = total
-            self.halt.setText("Pular esta parte")
-            self.halt.setToolTip("Segue com o que já foi encontrado. A sincronia dos vídeos que faltam fica sem conferir.")
-            self.step = Step("Conferindo a sincronia das legendas pelo áudio (lê cada vídeo inteiro)")
+            self.halt.setText(tr("Pular esta parte"))
+            self.halt.setToolTip(tr("Segue com o que já foi encontrado. A sincronia dos vídeos que faltam fica sem conferir."))
+            self.step = Step(tr("Conferindo a sincronia das legendas pelo áudio (lê cada vídeo inteiro)"))
         self.unheard = total - n
         self._found(found, n, total)
         if not n:
@@ -293,10 +294,10 @@ class CheckWindow(QDialog):
 
     def _name_view(self):
         problem = self.by_problem()
-        self.tree.setHeaderLabels(["Problema", "Série ou filme"] if problem else ["Série ou filme", "O que foi encontrado"])
-        self.tip.setText(("Os vídeos marcados abrem juntos numa aba, e o painel dela traz o botão que resolve todos de uma vez. " if problem else
-                          "Cada série ou temporada abre numa aba, com o que dá para resolver já resolvido. ")
-                         + "Nada muda nos arquivos antes de você clicar em Reprocessar.")
+        self.tree.setHeaderLabels([tr("Problema"), tr("Série ou filme")] if problem else [tr("Série ou filme"), tr("O que foi encontrado")])
+        self.tip.setText((tr("Os vídeos marcados abrem juntos numa aba, e o painel dela traz o botão que resolve todos de uma vez. ") if problem else
+                          tr("Cada série ou temporada abre numa aba, com o que dá para resolver já resolvido. "))
+                         + tr("Nada muda nos arquivos antes de você clicar em Reprocessar."))
 
     def _regroup(self, *_):
         self.settings.setValue("janela/verificar_por", self.by.currentData())
@@ -340,19 +341,19 @@ class CheckWindow(QDialog):
         self.step, self.changed = None, False
         self.working.emit()
         if isinstance(out, Exception):
-            self._idle(f"Não deu para terminar: {out}")
+            self._idle(tr("Não deu para terminar: {0}", out))
             return
         works = self.works()
         self._fill(self.groups())
         bad = sum(map(len, works.values()))
         if not out:
-            self._idle("Nenhum vídeo encontrado.")
+            self._idle(tr("Nenhum vídeo encontrado."))
         elif not bad:
-            self._idle((f"Parado em {len(self.results)} de {out} vídeos, sem nada" if stopped else
-                        f"Tudo certo: {out} vídeo{'s' if out > 1 else ''}, nada") + " a corrigir." + self._not_heard())
+            self._idle((tr("Parado em {0} de {1} vídeos, sem nada", len(self.results), out) if stopped else
+                        tr("Tudo certo: {0} vídeo{1}, nada", out, 's' if out > 1 else '')) + tr(" a corrigir.") + self._not_heard())
         else:
-            self._idle((f"Parado em {len(self.results)} de {out}. " if stopped else "")
-                       + f"{bad} de {len(self.results)} vídeo{'s têm' if bad > 1 else ' tem'} algo a corrigir. Marque o que quer corrigir."
+            self._idle((tr("Parado em {0} de {1}. ", len(self.results), out) if stopped else "")
+                       + tr("{0} de {1} vídeo{2} algo a corrigir. Marque o que quer corrigir.", bad, len(self.results), tr('s têm') if bad > 1 else tr(' tem'))
                        + self._not_heard())
             fixable = {w: v for w, v in works.items() if any(f[0].kind != "erro" for f in v)}
             if self.straight and len({w.split(SEASON)[0] for w in works}) == 1 and fixable and not stopped:
@@ -361,12 +362,12 @@ class CheckWindow(QDialog):
 
     def _not_heard(self) -> str:
         n = self.unheard
-        return f" Sincronia não conferida em {n} vídeo{'s' if n > 1 else ''}." if n else ""
+        return tr(" Sincronia não conferida em {0} vídeo{1}.", n, 's' if n > 1 else '') if n else ""
 
     def _idle(self, text: str):
         for w, on in ((self.go, True), (self.halt, False), (self.bar, False), (self.note, True), (self.now, False)):
             w.setVisible(on)
-        self.go.setText("Verificar de novo" if self.results else "Verificar")
+        self.go.setText(tr("Verificar de novo") if self.results else tr("Verificar"))
         self.note.setText(text)
         self._refresh()
 
@@ -387,7 +388,7 @@ class CheckWindow(QDialog):
             text = " · ".join(f"{kinds[k]} {SHORT[k]}" for k in SHORT if k in kinds)
             if problem:
                 names = list(dict.fromkeys(self._name(f[0].video) for f in videos))
-                text = ", ".join(names[:4]) + (f" e mais {len(names) - 4}" if len(names) > 4 else "")
+                text = ", ".join(names[:4]) + (tr(" e mais {0}", len(names) - 4) if len(names) > 4 else "")
             g = QTreeWidgetItem(self.tree, [f"{title} ({len(videos)})", text])
             font = g.font(0)
             font.setBold(True)
@@ -407,7 +408,7 @@ class CheckWindow(QDialog):
             g.setExpanded(was_open.get(title, not problem and len(works) <= 2))
         right = [v for v, f in self.results.items() if f[0].kind == "ok"]
         if right:
-            g = QTreeWidgetItem(self.tree, [f"Tudo certo ({len(right)})", ""])
+            g = QTreeWidgetItem(self.tree, [tr("Tudo certo ({0})", len(right)), ""])
             for v in sorted(right):
                 QTreeWidgetItem(g, [v.name, self.results[v][0].reason]).setData(0, Qt.UserRole, v)
             g.setExpanded(was_open.get(None, False))
@@ -433,7 +434,7 @@ class CheckWindow(QDialog):
     def _refresh(self, *_):
         n = len({f[0].video for videos in self.checked().values() for f in videos}) if self.scan is None else 0
         self.open_btn.setEnabled(n > 0)
-        self.open_btn.setText("Corrigir os marcados" + (f" ({n})" if n else ""))
+        self.open_btn.setText(tr("Corrigir os marcados") + (f" ({n})" if n else ""))
         self.go.setEnabled(self.scan is None and (self.straight or any(cb.isChecked() for cb in self.shelves.values())))
 
     # ---------------------------------------------------------------- abrir para corrigir
@@ -458,7 +459,7 @@ class CheckWindow(QDialog):
         video = item.data(0, Qt.UserRole) if item is not None else None
         if video is not None:
             m = QMenu(self)
-            m.addAction(QIcon.fromTheme("document-open-folder"), "Abrir a pasta do vídeo",
+            m.addAction(QIcon.fromTheme("document-open-folder"), tr("Abrir a pasta do vídeo"),
                         lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(video.parent))))
             m.exec(self.tree.viewport().mapToGlobal(pos))
 

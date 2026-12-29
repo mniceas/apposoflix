@@ -21,6 +21,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import quote
 
+from .i18n import tr
 from . import __version__
 from .naming import SUB_EXTS, VIDEO_EXTS
 
@@ -235,7 +236,7 @@ def report(title: str, story: str, error: str = "", logtext: str = "", info: lis
     rows, error_rows = logtext.splitlines(), error.strip().splitlines()
     cut_log = cut_error = False
     while True:
-        body = "### O que aconteceu\n\n" + (story or "(conte aqui o que você estava fazendo)") + "\n"
+        body = tr("### O que aconteceu\n\n") + (story or tr("(conte aqui o que você estava fazendo)")) + "\n"
         if info:
             body += "\n### Sistema\n\n" + "\n".join(f"- {i}" for i in info) + "\n"
         if error_rows:

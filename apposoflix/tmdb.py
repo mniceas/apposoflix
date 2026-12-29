@@ -19,6 +19,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .i18n import tr
 from . import __version__
 
 API = "https://api.themoviedb.org/3/"
@@ -27,7 +28,7 @@ TIMEOUT = 20
 RETRIES = (0.7, 2.0)          # espera antes da 2ª e da 3ª tentativa
 CACHE_DAYS = 7
 KEEP_DAYS = 150                    # os termos do TMDB não deixam guardar nada por mais de 6 meses
-NOTICE = "Este produto usa o TMDB e as APIs do TMDB, mas não é endossado, certificado nem aprovado de outra forma pelo TMDB."
+NOTICE = tr("Este produto usa o TMDB e as APIs do TMDB, mas não é endossado, certificado nem aprovado de outra forma pelo TMDB.")
 LOGO = Path(__file__).with_name("tmdb.svg")       # oficial, sem alterações: themoviedb.org/about/logos-attribution
 SITE = "https://www.themoviedb.org/"
 
@@ -91,7 +92,7 @@ class TMDB:
                  images: str = IMAGES):
         key = (key or "").strip()
         if not key:
-            raise TMDBError("Falta a chave do TMDB (Configurações).")
+            raise TMDBError(tr("Falta a chave do TMDB (Configurações)."))
         self.key, self.language, self.base, self.images = key, language, base, images
         self.cache = cache_dir
         if cache_dir:
@@ -161,15 +162,15 @@ class TMDB:
     def _fail(e: Exception):
         if isinstance(e, urllib.error.HTTPError):
             if e.code == 401:
-                err = TMDBError("O TMDB recusou a chave (confira em Configurações).")
+                err = TMDBError(tr("O TMDB recusou a chave (confira em Configurações)."))
                 err.refused = True
                 raise err from e
             if e.code == 404:
-                raise TMDBError("O TMDB não achou esse título.") from e
+                raise TMDBError(tr("O TMDB não achou esse título.")) from e
             if e.code == 429:
-                raise TMDBError("Muitos pedidos seguidos ao TMDB; tente de novo em alguns segundos.") from e
-            raise TMDBError(f"O TMDB respondeu com erro {e.code}.") from e
-        raise TMDBError(f"Sem conexão com o TMDB ({getattr(e, 'reason', e)}).") from e
+                raise TMDBError(tr("Muitos pedidos seguidos ao TMDB; tente de novo em alguns segundos.")) from e
+            raise TMDBError(tr("O TMDB respondeu com erro {0}.", e.code)) from e
+        raise TMDBError(tr("Sem conexão com o TMDB ({0}).", getattr(e, 'reason', e))) from e
 
     # ------------------------------------------------------------ API
 

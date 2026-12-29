@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .i18n import LANG, tr
+
 VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm", ".ts", ".m2ts", ".wmv", ".flv", ".mpg", ".mpeg"}
 SUB_EXTS = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".sup", ".idx"}
 
@@ -21,7 +23,7 @@ class EpisodeKey:
 
     def label(self) -> str:
         base = f"S{self.season:02d}E{self.episode:02d}" if self.season is not None else f"E{self.episode:02d}"
-        return base + (f" parte {self.part}" if self.part else "")
+        return base + (tr(" parte {0}", self.part) if self.part else "")
 
     def whole(self) -> "EpisodeKey":
         """O episódio, sem a parte."""
@@ -184,7 +186,7 @@ class Language:
 LANGUAGES = {
     "pt-br": Language("por", "Português (Brasil)"),
     "pt-pt": Language("por", "Português (Portugal)"),
-    "por": Language("por", "Português"),
+    "por": Language("por", tr("Português")),
     "eng": Language("eng", "English"),
     "spa": Language("spa", "Español"),
     "es-419": Language("spa", "Español (Latinoamérica)"),
@@ -211,11 +213,11 @@ LANGUAGES = {
 PREFERRED = ["pt-br", "eng"]
 _PREFER_SDH = False
 _SAME = {"pt-br": ("pt-br", "por"), "pt-pt": ("pt-pt", "por"), "es-419": ("es-419", "spa")}     # variante não escrita
-_IN_TEXT = {"pt-br": "português", "pt-pt": "português de Portugal", "eng": "inglês", "spa": "espanhol",
-            "es-419": "espanhol", "jpn": "japonês", "fre": "francês", "ger": "alemão", "ita": "italiano",
-            "kor": "coreano", "chi": "chinês", "rus": "russo", "hin": "hindi", "ara": "árabe", "tur": "turco",
-            "pol": "polonês", "dut": "holandês", "swe": "sueco", "ukr": "ucraniano", "tha": "tailandês",
-            "vie": "vietnamita", "ind": "indonésio"}
+_IN_TEXT = {"pt-br": tr("português"), "pt-pt": tr("português de Portugal"), "eng": tr("inglês"), "spa": tr("espanhol"),
+            "es-419": tr("espanhol"), "jpn": tr("japonês"), "fre": tr("francês"), "ger": tr("alemão"), "ita": tr("italiano"),
+            "kor": tr("coreano"), "chi": tr("chinês"), "rus": tr("russo"), "hin": tr("hindi"), "ara": tr("árabe"), "tur": tr("turco"),
+            "pol": tr("polonês"), "dut": tr("holandês"), "swe": tr("sueco"), "ukr": tr("ucraniano"), "tha": tr("tailandês"),
+            "vie": tr("vietnamita"), "ind": tr("indonésio")}
 
 
 def set_preferred(languages: list[str], sdh: bool = False) -> None:
@@ -240,11 +242,17 @@ def is_main(key: str) -> bool:
 
 def in_text(key: str) -> str:
     """Nome do idioma no meio de uma frase em português."""
-    return _IN_TEXT.get(key) or (OTHER_NAMES[key].lower() if key in OTHER_NAMES else
+    return _IN_TEXT.get(key) or ((OTHER_NAMES[key].lower() if LANG == "pt" else OTHER_NAMES[key]) if key in OTHER_NAMES else
                                  LANGUAGES[key].name if key in LANGUAGES else key)
 
 
-_TITLE_NAMES = {"pt-br": "Português Brasileiro", "pt-pt": "Português de Portugal", "es-419": "Espanhol Latino"}
+_TITLE_NAMES = {"pt-br": tr("Português Brasileiro"), "pt-pt": tr("Português de Portugal"), "es-419": tr("Espanhol Latino")}
+
+
+def variant_name(key: str) -> str:
+    """O nome completo no meio de uma frase: "português brasileiro", "Brazilian Portuguese"."""
+    name = title_name(key)
+    return name[:1].lower() + name[1:].replace("Brasileiro", "brasileiro") if LANG == "pt" else name
 
 
 def title_name(key: str) -> str:
@@ -417,12 +425,12 @@ def flag(key: str) -> str:
 
 # Nomes dos outros idiomas comuns em releases (códigos ISO 639-2 como vêm nas faixas)
 OTHER_NAMES = {
-    "ara": "Árabe", "cze": "Tcheco", "ces": "Tcheco", "dan": "Dinamarquês", "gre": "Grego", "ell": "Grego",
-    "fin": "Finlandês", "heb": "Hebraico", "hrv": "Croata", "hun": "Húngaro", "ind": "Indonésio",
-    "may": "Malaio", "msa": "Malaio", "dut": "Holandês", "nld": "Holandês", "nor": "Norueguês", "nob": "Norueguês",
-    "pol": "Polonês", "rum": "Romeno", "ron": "Romeno", "slo": "Eslovaco", "slk": "Eslovaco", "swe": "Sueco",
-    "tha": "Tailandês", "tur": "Turco", "ukr": "Ucraniano", "vie": "Vietnamita", "hin": "Hindi", "bul": "Búlgaro",
-    "srp": "Sérvio", "slv": "Esloveno", "est": "Estoniano", "lav": "Letão", "lit": "Lituano", "fil": "Filipino",
-    "tgl": "Tagalo", "ice": "Islandês", "isl": "Islandês", "per": "Persa", "fas": "Persa", "cat": "Catalão",
-    "glg": "Galego", "baq": "Basco", "eus": "Basco", "tam": "Tâmil", "tel": "Telugo", "ben": "Bengali",
+    "ara": tr("Árabe"), "cze": tr("Tcheco"), "ces": tr("Tcheco"), "dan": tr("Dinamarquês"), "gre": tr("Grego"), "ell": tr("Grego"),
+    "fin": tr("Finlandês"), "heb": tr("Hebraico"), "hrv": tr("Croata"), "hun": tr("Húngaro"), "ind": tr("Indonésio"),
+    "may": tr("Malaio"), "msa": tr("Malaio"), "dut": tr("Holandês"), "nld": tr("Holandês"), "nor": tr("Norueguês"), "nob": tr("Norueguês"),
+    "pol": tr("Polonês"), "rum": tr("Romeno"), "ron": tr("Romeno"), "slo": tr("Eslovaco"), "slk": tr("Eslovaco"), "swe": tr("Sueco"),
+    "tha": tr("Tailandês"), "tur": tr("Turco"), "ukr": tr("Ucraniano"), "vie": tr("Vietnamita"), "hin": tr("Hindi"), "bul": tr("Búlgaro"),
+    "srp": tr("Sérvio"), "slv": tr("Esloveno"), "est": tr("Estoniano"), "lav": tr("Letão"), "lit": tr("Lituano"), "fil": tr("Filipino"),
+    "tgl": tr("Tagalo"), "ice": tr("Islandês"), "isl": tr("Islandês"), "per": tr("Persa"), "fas": tr("Persa"), "cat": tr("Catalão"),
+    "glg": tr("Galego"), "baq": tr("Basco"), "eus": tr("Basco"), "tam": tr("Tâmil"), "tel": tr("Telugo"), "ben": tr("Bengali"),
 }

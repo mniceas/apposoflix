@@ -17,6 +17,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from .i18n import tr
 from .plan import Track
 from .probe import MediaInfo
 
@@ -104,14 +105,14 @@ def download_model(progress=None, should_stop=lambda: False) -> Path:
         while chunk := r.read(1 << 20):
             if should_stop():
                 part.unlink(missing_ok=True)
-                raise TranscribeError("download cancelado")
+                raise TranscribeError(tr("download cancelado"))
             f.write(chunk)
             done += len(chunk)
             if progress:
                 progress(done / total)
     if part.stat().st_size < MODEL_SIZE * 0.9:
         part.unlink(missing_ok=True)
-        raise TranscribeError("o download do modelo veio incompleto")
+        raise TranscribeError(tr("o download do modelo veio incompleto"))
     part.replace(dest)
     return dest
 
@@ -254,9 +255,9 @@ def transcribe(info: MediaInfo, audio: Track, dest: Path, progress=None, should_
     whisper = whisper or find_whisper()
     model = model or find_model()
     if whisper is None:
-        raise TranscribeError("o whisper.cpp (whisper-cli) não foi encontrado")
+        raise TranscribeError(tr("o whisper.cpp (whisper-cli) não foi encontrado"))
     if model is None:
-        raise TranscribeError("falta o modelo de transcrição (large-v3-turbo)")
+        raise TranscribeError(tr("falta o modelo de transcrição (large-v3-turbo)"))
     lang = WHISPER_LANG.get(language or audio.language, "auto")
     with tempfile.TemporaryDirectory(prefix="apposoflix-whisper-") as d:
         wav = Path(d) / "audio.wav"
@@ -265,7 +266,7 @@ def transcribe(info: MediaInfo, audio: Track, dest: Path, progress=None, should_
                             "-af", af + "aresample=16000", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)],
                            capture_output=True, text=True)
         if r.returncode != 0:
-            raise TranscribeError(r.stderr.strip()[-300:] or "não deu para extrair o áudio")
+            raise TranscribeError(r.stderr.strip()[-300:] or tr("não deu para extrair o áudio"))
         base = Path(d) / "saida"
         cmd = [str(whisper), "-m", str(model), "-f", str(wav), "-l", lang, "-osrt", "-of", str(base),
                "-ml", "60", "-sow", "-mc", "0", "-pp", "-np"] + (["-tr"] if english else [])
@@ -283,13 +284,13 @@ def transcribe(info: MediaInfo, audio: Track, dest: Path, progress=None, should_
             proc.wait()
         srt = base.with_suffix(".srt")
         if proc.returncode != 0 or not srt.exists():
-            raise TranscribeError("o whisper.cpp falhou: " + "".join(tail)[-300:].strip())
+            raise TranscribeError(tr("o whisper.cpp falhou: ") + "".join(tail)[-300:].strip())
         cues = clean(parse_srt(srt.read_text(encoding="utf-8", errors="replace")), info.duration)
         if english:
             for c in cues:
                 c.text = fix_ells(c.text)
         if not cues:
-            raise TranscribeError("nenhuma fala reconhecida nesse áudio")
+            raise TranscribeError(tr("nenhuma fala reconhecida nesse áudio"))
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(write_srt(cues), encoding="utf-8")
     return dest
@@ -309,7 +310,7 @@ def subtitle_cues(info: MediaInfo, track: Track, progress=None, should_stop=lamb
         stream = 0
     else:
         if track.codec not in TEXT_SUB_CODECS:
-            raise TranscribeError("legenda de imagem não dá para traduzir (não é texto)")
+            raise TranscribeError(tr("legenda de imagem não dá para traduzir (não é texto)"))
         src, stream = info.path, track.stream
     with tempfile.TemporaryDirectory(prefix="apposoflix-leg-") as d:
         dst = Path(d) / "faixa.srt"
@@ -319,5 +320,5 @@ def subtitle_cues(info: MediaInfo, track: Track, progress=None, should_stop=lamb
         r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(src), "-map", f"0:{stream}", str(dst)],
                            capture_output=True, text=True, timeout=600)
         if r.returncode != 0:
-            raise TranscribeError(r.stderr.strip()[-200:] or "não deu para ler a legenda")
+            raise TranscribeError(r.stderr.strip()[-200:] or tr("não deu para ler a legenda"))
         return parse_srt(dst.read_text(encoding="utf-8", errors="replace"))

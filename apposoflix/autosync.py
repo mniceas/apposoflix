@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .i18n import tr
 from . import mkvindex
 from .cognates import EN_PT
 from .memo import Memo
@@ -59,7 +60,7 @@ OTHER_EPISODE = 4.5
 def other_episode(r: "SyncResult") -> bool:
     if r.reference.startswith(BY_TEXT):
         return r.confidence < TEXT_OTHER
-    return (not r.segments and r.reference.startswith("transcrição") and r.confidence < OTHER_EPISODE)
+    return (not r.segments and r.reference.startswith(tr("transcrição")) and r.confidence < OTHER_EPISODE)
 
 
 class SyncError(RuntimeError):
@@ -93,14 +94,14 @@ def _read_track_cues(info: MediaInfo, track: Track, ffmpeg: str) -> list[tuple[f
     if is_pgs(track):              # legenda de imagem do Blu-ray: os tempos dá para ler sem OCR
         return [(p.start, p.end) for p in pgs_pictures(info, track, ffmpeg)]
     if track.codec not in TEXT_SUB_CODECS:
-        raise SyncError("legenda de imagem não dá para ler como texto")
+        raise SyncError(tr("legenda de imagem não dá para ler como texto"))
     with tempfile.TemporaryDirectory(prefix="apposoflix-sync-") as d:
         dst = Path(d) / f"faixa{TEXT_SUB_CODECS[track.codec]}"
         src, stream = mkvindex.source(info, track.stream, d)
         r = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", str(src), "-map", f"0:{stream}",
                             str(dst)], capture_output=True, text=True, timeout=600)
         if r.returncode != 0:
-            raise SyncError(r.stderr.strip()[-200:] or "não deu para ler a legenda do vídeo")
+            raise SyncError(r.stderr.strip()[-200:] or tr("não deu para ler a legenda do vídeo"))
         return read_cues(dst)
 
 
@@ -125,7 +126,7 @@ def _read_speech(info: MediaInfo, audio: Track, ffmpeg: str) -> np.ndarray:
         with _DECODERS:
             r = subprocess.run(cmd, capture_output=True, timeout=1800)
         if r.returncode != 0 or (not r.stdout and parts == 1):
-            raise SyncError(r.stderr.decode(errors="replace").strip()[-200:] or "não deu para ler o áudio")
+            raise SyncError(r.stderr.decode(errors="replace").strip()[-200:] or tr("não deu para ler o áudio"))
         x = np.frombuffer(r.stdout, dtype=np.int16).astype(np.float32)
         n = len(x) // step
         e = np.log10((x[: n * step].reshape(n, step) ** 2).mean(axis=1) + 1.0) if n else np.zeros(0, dtype=np.float32)
@@ -138,7 +139,7 @@ def _read_speech(info: MediaInfo, audio: Track, ffmpeg: str) -> np.ndarray:
         with ThreadPoolExecutor(parts) as pool:
             energy = np.concatenate(list(pool.map(read, range(parts))))
     if not len(energy):
-        raise SyncError("não deu para ler o áudio")
+        raise SyncError(tr("não deu para ler o áudio"))
     # Voz = acima de um limiar entre o "silêncio" e o "alto" deste áudio; suaviza 100 ms
     low, high = np.percentile(energy, 20), np.percentile(energy, 97)
     sig = np.clip((energy - (low + 0.35 * (high - low))) / max(high - low, 1e-6) * 4, 0, 1)
@@ -155,7 +156,7 @@ def voice_energy(info: MediaInfo, stream: int, seconds: int = 600, ffmpeg: str =
     x = np.frombuffer(r.stdout, dtype=np.int16).astype(np.float32)
     n = len(x) // 80
     if r.returncode != 0 or n < RATE * 30:
-        raise SyncError("não deu para ler o áudio")
+        raise SyncError(tr("não deu para ler o áudio"))
     return np.log10((x[: n * 80].reshape(n, 80) ** 2).mean(axis=1) + 1.0)
 
 
@@ -184,7 +185,7 @@ def _best_lag(spectrum: np.ndarray, size: int, sub: np.ndarray, max_shift: int) 
 def find_offset(ref: np.ndarray, cues: list[tuple[float, float]], max_shift: float = MAX_SHIFT) -> tuple[float, float, float]:
     """(offset, scale, confiança) que melhor alinham as falas com o sinal de referência."""
     if len(cues) < 10:
-        raise SyncError("legenda com poucas falas para sincronizar")
+        raise SyncError(tr("legenda com poucas falas para sincronizar"))
     best = None
     shift = int(max_shift * RATE)
     size = _fft_size(len(ref) + shift + 1)
@@ -241,19 +242,19 @@ def sync(info: MediaInfo, tracks: list[Track], target: Track, reference: Track |
                 and len(track_cues(info, reference, ffmpeg)) < len(cues) * FEW:
             left = [t for t in left if t is not reference]       # só placas, mesmo sem a marca de forçada: não serve de régua
     if reference is None:
-        raise SyncError("o vídeo não tem áudio nem outra legenda para comparar")
+        raise SyncError(tr("o vídeo não tem áudio nem outra legenda para comparar"))
     length = int(max(info.duration, max(b for _, b in cues) if cues else 0) * RATE) + 1
     ref_cues = None
     if reference.kind == "subtitle":
         ref_cues = track_cues(info, reference, ffmpeg)
         ref = cue_signal(ref_cues, length)
-        desc = f"legenda do vídeo ({reference.language}{', ' + reference.orig_title if reference.orig_title else ''})"
+        desc = tr("legenda do vídeo ({0}{1})", reference.language, ', ' + reference.orig_title if reference.orig_title else '')
     else:
         ref = speech_signal(info, reference, ffmpeg)
         if len(ref) < length:
             ref = np.pad(ref, (0, length - len(ref)))
         ref = ref[:length]
-        desc = f"áudio {reference.language} {reference.describe_format()}"
+        desc = tr("áudio {0} {1}", reference.language, reference.describe_format())
     offset, scale, conf = find_offset(ref, cues)
     plain = SyncResult(offset, scale, conf, desc)
     if ref_cues is None:
@@ -417,7 +418,7 @@ def sync_with_transcript(info: MediaInfo, target: Track, transcript: Track,
     length = int(max(info.duration, max((b for _, b in cues), default=0)) * RATE) + 1
     ref_cues = track_cues(info, transcript, ffmpeg)
     offset, scale, conf = find_offset(cue_signal(ref_cues, length), cues)
-    plain = SyncResult(offset, scale, conf, "transcrição do áudio (falas achadas pelo whisper)", TRANSCRIPT_THRESHOLD)
+    plain = SyncResult(offset, scale, conf, tr("transcrição do áudio (falas achadas pelo whisper)"), TRANSCRIPT_THRESHOLD)
     return _with_pieces(info, target, plain, ref_cues, transcript, 0.5, ffmpeg)
 
 
@@ -590,7 +591,7 @@ def find_pieces(ref: list[tuple[float, float]], cues: list[tuple[float, float]],
 
     Com os textos (podem ser de línguas diferentes), nomes e palavras parecidas ajudam a decidir."""
     if len(cues) < 10 or len(ref) < 10:
-        raise SyncError("poucas falas para sincronizar")
+        raise SyncError(tr("poucas falas para sincronizar"))
     anchors = text_anchors(ref_text, text) if ref_text and text else None
     best = None
     for scale in scales:
@@ -656,7 +657,7 @@ def find_pieces(ref: list[tuple[float, float]], cues: list[tuple[float, float]],
 # confiança 0,6), a transcrição TRADUZIDA para o idioma da legenda diz pelo conteúdo onde cada fala está. Medido em 8 episódios
 # dessa série (transcrição traduzida × legenda pt embutida): das palavras raras em comum, a sincronia por trechos põe no lugar
 # 46–66% na legenda do próprio episódio e no máximo 15% na de outro episódio. Achou também legenda feita para 25 fps.
-BY_TEXT = "texto da transcrição"
+BY_TEXT = tr("texto da transcrição")
 TEXT_SWITCH = 12.0      # mudar de deslocamento custa mais que pelo tempo: o texto tem falsos encontros ("Eu sei.")
 TEXT_ANCHOR = 5.0
 TEXT_STRONG = 0.9       # encontro de palavras que conta para a nota
@@ -686,7 +687,7 @@ def sync_by_text(ref: list[tuple[float, float, str]], mine: list[tuple[float, fl
     ref = sorted((a, b, said) for a, b, t in ref if (said := strip_for_translation(t)))
     mine = sorted((a, b, t) for a, b, t in mine)
     if len(ref) < 10 or len(mine) < 10:
-        raise SyncError("poucas falas para comparar pelo texto")
+        raise SyncError(tr("poucas falas para comparar pelo texto"))
     ref_t, mine_t = [r[2] for r in ref], [m[2] for m in mine]
     ref_c, mine_c = [(a, b) for a, b, _ in ref], [(a, b) for a, b, _ in mine]
     p = tidy(find_pieces(ref_c, mine_c, 0.5, ref_text=ref_t, text=mine_t, switch=TEXT_SWITCH, anchor_weight=TEXT_ANCHOR),
@@ -694,8 +695,8 @@ def sync_by_text(ref: list[tuple[float, float, str]], mine: list[tuple[float, fl
     anchors = text_anchors(ref_t, mine_t)
     agree, strong = _agreement(ref_c, mine_c, anchors, p.segments, p.scale)
     if strong < TEXT_MIN:
-        raise SyncError("a legenda e a transcrição têm poucas palavras em comum")
-    desc = f"{BY_TEXT} (falas com as mesmas palavras)"
+        raise SyncError(tr("a legenda e a transcrição têm poucas palavras em comum"))
+    desc = tr("{0} (falas com as mesmas palavras)", BY_TEXT)
     # trechos que mudam só um pouco são ruído do texto (lido: legenda certa, e o texto punha trechos de −3,6 a −0,6 s): um ajuste só
     offsets = [o for _, o in p.segments if o is not None]
     if len(p.segments) > 1 and max(offsets) - min(offsets) <= TEXT_SMALL:

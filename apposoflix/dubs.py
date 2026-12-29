@@ -17,6 +17,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .i18n import tr
 from . import __version__
 from .library import _TMDB_ID, guess_year, movie_title
 from .match import TEMP_MARK, _walk
@@ -58,7 +59,7 @@ class DubList:
                 raw = r.read()
             return json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
         except (OSError, ValueError, EOFError, http.client.HTTPException) as e:
-            raise DubError(f"não deu para baixar a lista de dublagens ({getattr(e, 'reason', e)})") from e
+            raise DubError(tr("não deu para baixar a lista de dublagens ({0})", getattr(e, 'reason', e))) from e
 
     def _kept(self, name: str, days: float, path: str, small, force: bool = False):
         """O arquivo guardado; baixa de novo quando envelhece. Sem internet, serve o velho."""
@@ -112,11 +113,11 @@ class DubList:
 
 def _only_counts(data) -> dict:
     if not isinstance(data, dict):
-        raise DubError("a lista de dublagens mudou de formato")
+        raise DubError(tr("a lista de dublagens mudou de formato"))
     partial = {str(x) for x in data.get("partial") or []}
     out = {k: v for k, v in data.items() if k.isdigit() and isinstance(v, int) and k not in partial}
     if not out:
-        raise DubError("a lista de dublagens veio vazia")
+        raise DubError(tr("a lista de dublagens veio vazia"))
     return out
 
 
@@ -132,7 +133,7 @@ def _by_work(data) -> dict:
                     out.setdefault(f"{kind}:{n}", []).append(
                         [(x.get("season") or {}).get("tmdb"), (x.get("episode_offset") or {}).get("tmdb") or 0, mal])
     if not out:
-        raise DubError("o mapa de animes mudou de formato")
+        raise DubError(tr("o mapa de animes mudou de formato"))
     return out
 
 

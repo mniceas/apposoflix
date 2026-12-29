@@ -21,6 +21,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .i18n import decimal, tr
 from . import __version__, naming
 
 API_URL = "https://api.opensubtitles.com/api/v1/"
@@ -146,14 +147,14 @@ def rank(results: list[Result], video_name: str, languages: list[str], quality: 
         fps_bad = bool(fps and r.fps and not same_fps and not near_fps)
         reasons = []
         if r.hash_match:
-            reasons.append("feita para este arquivo")
+            reasons.append(tr("feita para este arquivo"))
         if quality and q == quality:
             reasons.append(q)
         far = abs(steps[q] - steps[quality]) if q and quality else (1.5 if quality else 0)
         if my_source and src == my_source:
             reasons.append(src)
         if same_fps:
-            reasons.append(f"{r.fps:g} fps".replace(".", ","))
+            reasons.append(decimal(f"{r.fps:g} fps"))
         r.fits = r.hash_match or (not fps_bad and (q == quality if quality else False) and (same_fps or not r.fps))
         r.why = " · ".join(reasons)
         r.score = (-lang_pos * 10_000 + (2000 if r.hash_match else 0)
@@ -198,7 +199,7 @@ class Alias:
     season: int
 
     def __str__(self) -> str:
-        return f"{self.title}, temporada {self.season}"
+        return tr("{0}, temporada {1}", self.title, self.season)
 
 
 def _title_case(text: str) -> str:
@@ -222,7 +223,7 @@ def telling(name: str) -> bool:
 class OpenSubtitles:
     def __init__(self, api_key: str, base_url: str = API_URL, user_agent: str = USER_AGENT):
         if not api_key:
-            raise OSError_("Falta a chave da API do OpenSubtitles (Configurações).")
+            raise OSError_(tr("Falta a chave da API do OpenSubtitles (Configurações)."))
         self.api_key = api_key
         self.base = base_url if base_url.endswith("/") else base_url + "/"
         self.user_agent = user_agent
@@ -258,28 +259,28 @@ class OpenSubtitles:
         except urllib.error.HTTPError as e:
             code = e.code
             if code == 401:
-                err = OSError_("OpenSubtitles recusou o login (usuário ou senha errados, ou chave da API inválida).")
+                err = OSError_(tr("OpenSubtitles recusou o login (usuário ou senha errados, ou chave da API inválida)."))
                 err.refused = True
                 raise err from e
             if code == 400 and path == "login":
-                raise OSError_("Login recusado: use o NOME DE USUÁRIO do OpenSubtitles, não o e-mail.") from e
+                raise OSError_(tr("Login recusado: use o NOME DE USUÁRIO do OpenSubtitles, não o e-mail.")) from e
             if code == 406:
-                raise QuotaExceeded("A cota diária de downloads do OpenSubtitles acabou. Ela volta amanhã "
-                                    "(com login a cota é maior).") from e
+                raise QuotaExceeded(tr("A cota diária de downloads do OpenSubtitles acabou. Ela volta amanhã "
+                                    "(com login a cota é maior).")) from e
             if code == 429:
                 after = e.headers.get("Retry-After", "10") if e.headers else "10"
-                raise OSError_(f"Muitas buscas seguidas no OpenSubtitles: espere {after} s e tente de novo.") from e
+                raise OSError_(tr("Muitas buscas seguidas no OpenSubtitles: espere {0} s e tente de novo.", after)) from e
             if code == 403:
-                err = OSError_("OpenSubtitles recusou a chave da API (403).")
+                err = OSError_(tr("OpenSubtitles recusou a chave da API (403)."))
                 err.refused = True
                 raise err from e
             if 500 <= code < 600:
-                raise OSError_(f"OpenSubtitles fora do ar no momento (erro {code}).") from e
-            raise OSError_(f"OpenSubtitles respondeu com erro {code}.") from e
+                raise OSError_(tr("OpenSubtitles fora do ar no momento (erro {0}).", code)) from e
+            raise OSError_(tr("OpenSubtitles respondeu com erro {0}.", code)) from e
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             if method == "GET" and again and isinstance(getattr(e, "reason", e), ConnectionResetError):
                 return self._request(method, path, params, body, again=False)      # o site derruba uma ou outra conexão
-            raise OSError_(f"Sem conexão com o OpenSubtitles ({getattr(e, 'reason', e)}).") from e
+            raise OSError_(tr("Sem conexão com o OpenSubtitles ({0}).", getattr(e, 'reason', e))) from e
 
     # ------------------------------------------------------------ API
 
@@ -287,7 +288,7 @@ class OpenSubtitles:
         if not username or not password:
             return
         if "@" in username:
-            raise OSError_("Use o NOME DE USUÁRIO do OpenSubtitles, não o e-mail.")
+            raise OSError_(tr("Use o NOME DE USUÁRIO do OpenSubtitles, não o e-mail."))
         r = self._request("POST", "login", body={"username": username, "password": password})
         self.token = r.get("token")
         base = r.get("base_url")        # contas VIP usam outro servidor
@@ -422,18 +423,18 @@ class OpenSubtitles:
         r = self._request("POST", "download", body={"file_id": result.file_id, "sub_format": "srt"})
         link = r.get("link")
         if not isinstance(link, str) or not link.startswith(("http://", "https://")):
-            raise OSError_("OpenSubtitles não devolveu o link da legenda.")
+            raise OSError_(tr("OpenSubtitles não devolveu o link da legenda."))
         if "remaining" in r:
             self.remaining = r.get("remaining")
         if r.get("reset_time"):
-            self.reset_time = "em " + str(r["reset_time"]).replace("hours", "h").replace("hour", "h") \
+            self.reset_time = tr("em {0}", "") + str(r["reset_time"]).replace("hours", "h").replace("hour", "h") \
                 .replace("minutes", "min").replace("minute", "min").replace(" and ", " ")
         req = urllib.request.Request(link, headers={"User-Agent": self.user_agent})
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as f:
                 content = f.read()
         except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise OSError_(f"Não deu para baixar a legenda ({getattr(e, 'reason', e)}).") from e
+            raise OSError_(tr("Não deu para baixar a legenda ({0}).", getattr(e, 'reason', e))) from e
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(content)
         return dest

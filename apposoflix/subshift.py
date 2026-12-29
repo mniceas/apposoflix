@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from .i18n import tr
 from .naming import read_text
 
 _SRT_TIME = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})")
@@ -120,7 +121,7 @@ def shift_file(src: Path, dst: Path, offset: float, scale: float = 1.0, segments
     elif ext in (".srt", ".vtt"):
         result = _shift_srt(text, offset, vtt=ext == ".vtt", scale=scale, segments=segments)
     else:
-        raise ValueError(f"não sei ajustar o tempo de legendas {ext}")
+        raise ValueError(tr("não sei ajustar o tempo de legendas {0}", ext))
     dst.write_text(result, encoding="utf-8")
 
 

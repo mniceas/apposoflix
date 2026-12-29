@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import fmean
 
+from .i18n import tr
 from .mkvindex import weight_curve
 from .plan import AV1_PRESETS, Options, video_codec
 from .probe import MediaInfo
@@ -181,7 +182,7 @@ def sample(info: MediaInfo, opt: Options, n: int, stopped=lambda: False, seen: d
             return None
         found = re.findall(r"video:\s*(\d+)\s*[kK]i?B", text)           # “video:123KiB audio:…”, no resumo do fim
         if not found or not int(found[-1]):
-            raise RuntimeError("a amostra não saiu: " + " | ".join(text.strip().splitlines()[-3:]))
+            raise RuntimeError(tr("a amostra não saiu: ") + " | ".join(text.strip().splitlines()[-3:]))
         return int(found[-1]) * 1024 / SECONDS
     if (info.path, at) in seen:
         return result(*seen[info.path, at])

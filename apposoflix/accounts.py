@@ -11,6 +11,7 @@ from PySide6.QtCore import QSettings
 
 from . import logbook
 from .config import SESSION, dub_list, find_dubs, remember_quota, store_dubs_check, tmdb_key
+from .i18n import stamp
 
 EVERY = timedelta(hours=6)
 WHEN = "contas/conferidas_auto"
@@ -82,7 +83,7 @@ def check_online(values: dict) -> dict:
 
 def store(settings: QSettings, values: dict, out: dict, now: datetime | None = None) -> list[str]:
     """Grava o resultado (na thread da janela). Devolve as contas cuja chave foi recusada."""
-    stamp = (now or datetime.now()).strftime("%d/%m %H:%M")
+    when = stamp(now)
     refused = []
     r = out.get("opensubtitles")
     if isinstance(r, Exception):
@@ -102,7 +103,7 @@ def store(settings: QSettings, values: dict, out: dict, now: datetime | None = N
                 settings.setValue(f"{name}/erro", str(r))
                 refused.append(label)
         elif r:
-            settings.setValue(f"{name}/conferido", stamp)
+            settings.setValue(f"{name}/conferido", when)
             settings.setValue(f"{name}/erro", "")
     if "dubs" in out:
         store_dubs_check(settings, str(out["dubs"]) if isinstance(out["dubs"], Exception) else "")

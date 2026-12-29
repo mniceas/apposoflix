@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from .i18n import tr
 from . import mkvedit, runner, trashcan
 from .logbook import log
 
@@ -148,7 +149,7 @@ def _todo(entry: dict) -> list[dict]:
 def check(entry: dict) -> tuple[list[str], list[str]]:
     """(o que desfazer vai fazer, o que não volta). Blocked se não dá: nada é tocado."""
     if entry["undone"]:
-        raise Blocked("já foi desfeito")
+        raise Blocked(tr("já foi desfeito"))
     will, lost = [], []
     steps = _todo(entry)
     created = {s["path"] for s in steps if s["kind"] == "created" and Path(s["path"]).exists()}
@@ -158,35 +159,35 @@ def check(entry: dict) -> tuple[list[str], list[str]]:
         if s["kind"] == "created":
             if not path.exists():
                 if not back:
-                    raise Blocked("o arquivo novo não está mais lá (ou o disco não está ligado): não há o que desfazer")
+                    raise Blocked(tr("o arquivo novo não está mais lá (ou o disco não está ligado): não há o que desfazer"))
                 continue
             if not trashcan.same(path, s):
-                raise Blocked("o arquivo novo mudou depois disto; se foi o ApposoFlix, desfaça primeiro a mudança mais recente")
+                raise Blocked(tr("o arquivo novo mudou depois disto; se foi o ApposoFlix, desfaça primeiro a mudança mais recente"))
             if not back and not Path(entry["source"]).exists():
-                raise Blocked("o vídeo original não existe mais: sem o arquivo novo, você ficaria sem o vídeo")
-            will.append(f"“{path.name}” (o arquivo novo) vai para a lixeira")
+                raise Blocked(tr("o vídeo original não existe mais: sem o arquivo novo, você ficaria sem o vídeo"))
+            will.append(tr("“{0}” (o arquivo novo) vai para a lixeira", path.name))
             if s.get("replaced"):
-                lost.append("o arquivo que tinha esse mesmo nome antes foi substituído e não volta")
+                lost.append(tr("o arquivo que tinha esse mesmo nome antes foi substituído e não volta"))
         elif s["kind"] == "tags":
             src = Path(s["src"])
             if not _tags_intact(s):
-                raise Blocked("o arquivo mudou depois disto, ou não está mais lá; se foi o ApposoFlix, desfaça primeiro a mudança mais recente")
+                raise Blocked(tr("o arquivo mudou depois disto, ou não está mais lá; se foi o ApposoFlix, desfaça primeiro a mudança mais recente"))
             if src != path and src.exists():
-                raise Blocked(f"já existe outro arquivo com o nome antigo (“{src.name}”)")
-            will.append("as etiquetas antigas voltam ao próprio arquivo" + (f", com o nome “{src.name}”" if src != path else ""))
+                raise Blocked(tr("já existe outro arquivo com o nome antigo (“{0}”)", src.name))
+            will.append(tr("as etiquetas antigas voltam ao próprio arquivo") + (tr(", com o nome “{0}”", src.name) if src != path else ""))
         elif s["kind"] == "trashed":
-            what = {"original": f"o original “{path.name}”", "subtitle": f"a legenda “{path.name}”", "folder": f"a pasta “{path.name}”"}[s["role"]]
+            what = {"original": tr("o original “{0}”", path.name), "subtitle": tr("a legenda “{0}”", path.name), "folder": tr("a pasta “{0}”", path.name)}[s["role"]]
             found = _item(s) is not None
             free = str(path) in created or not path.exists() or s["role"] == "folder"
             if found and free:
-                will.append(f"{what} volta da lixeira" + (f" para “{path.parent.name}”" if s["role"] == "original" else ""))
+                will.append(tr("{0} volta da lixeira", what) + (tr(" para “{0}”", path.parent.name) if s["role"] == "original" else ""))
             elif s["role"] == "original":
-                raise Blocked("o vídeo original não está mais na lixeira (ou o disco não está ligado)" if not found else
-                              f"já existe outro arquivo no lugar do original (“{path.name}”)")
+                raise Blocked(tr("o vídeo original não está mais na lixeira (ou o disco não está ligado)") if not found else
+                              tr("já existe outro arquivo no lugar do original (“{0}”)", path.name))
             else:
-                lost.append(f"{what} " + ("não está mais na lixeira" if not found else "fica na lixeira: já existe outra no lugar"))
+                lost.append(f"{what} " + (tr("não está mais na lixeira") if not found else tr("fica na lixeira: já existe outra no lugar")))
     if not will:
-        raise Blocked("não há o que desfazer")
+        raise Blocked(tr("não há o que desfazer"))
     return will, lost
 
 

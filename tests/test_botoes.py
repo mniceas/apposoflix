@@ -10,10 +10,11 @@ import unittest.mock
 
 import shiboken6
 
+from apposoflix.i18n import tr
 from tests.harness import Bench, sub, video
 
 # fecham o app ou trocam o estado de todo o resto: clicados por último, num teste próprio
-LAST = {"Sair", "Limpar", "Fechar todas as abas", "Fechar aba", "Fechar esta aba", "Fechar as outras abas"}
+LAST = {tr(x) for x in ("Limpar", "Fechar todas as abas", "Fechar esta aba")}
 
 
 def label(w):
@@ -207,7 +208,7 @@ class BotoesTest(unittest.TestCase):
     def test_o_que_fecha_e_limpa(self):
         w = self.window_with_media()
         acts = dict(self.actions(w))
-        for text in ("Limpar", "Fechar aba", "Fechar todas as abas"):
+        for text in (tr("Limpar"), tr("Fechar todas as abas")):
             if text in acts:
                 self.b.answer(lambda box: box.accept())
                 self.click(w, text, acts[text].trigger)

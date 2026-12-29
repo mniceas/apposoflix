@@ -6,18 +6,29 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, QStandardPaths
 
+from .i18n import LANG, stamp, system_language, tr
 from . import library, logbook, naming, plan
 from .mediaserver import PROGRAMS
 from .shelves import TYPES, Shelf
 
 # ------------------------------------------------------------------ idiomas
 
-APP_LANGUAGE = "pt-BR"            # a interface só existe em português do Brasil
+APP_LANGUAGE = "pt-BR" if LANG == "pt" else "en-US"       # o da interface: vale para os títulos do TMDB
+_SYSTEM_SUBTITLES = {"pt": "pt-br", "en": "eng", "es": "spa", "fr": "fre", "de": "ger", "it": "ita", "ja": "jpn", "ko": "kor", "zh": "chi",
+                     "ru": "rus", "pl": "pol", "nl": "dut", "sv": "swe", "tr": "tur", "uk": "ukr", "ar": "ara", "hi": "hin"}
 SUBTITLE_CHOICES = [k for k in naming.LANGUAGES if k not in ("und", "por")]
-METADATA_CHOICES = (("pt-BR", "Português (Brasil)"), ("pt-PT", "Português (Portugal)"), ("en-US", "English"),
+METADATA_CHOICES = (("pt-BR", tr("Português (Brasil)")), ("pt-PT", tr("Português (Portugal)")), ("en-US", "English"),
                     ("es-ES", "Español"), ("es-MX", "Español (Latinoamérica)"), ("fr-FR", "Français"),
                     ("de-DE", "Deutsch"), ("it-IT", "Italiano"), ("ja-JP", "日本語"), ("ko-KR", "한국어"),
                     ("zh-CN", "中文"), ("ru-RU", "Русский"))
+
+
+def first_languages(settings: QSettings) -> None:
+    """Primeira abertura: os idiomas de legenda começam pelo do sistema. Quem já usava o app fica com o que tinha."""
+    if settings.value("idiomas/legendas") or settings.value("opensubtitles/idiomas"):
+        return
+    main = "pt-br" if settings.value("janela/versao_vista") else _SYSTEM_SUBTITLES.get(system_language(), "eng")
+    settings.setValue("idiomas/legendas", "eng" if main == "eng" else f"{main}, eng")
 
 
 def subtitle_languages(settings: QSettings) -> list[str]:
@@ -49,7 +60,7 @@ def apply_languages(settings: QSettings) -> None:
 
 # ------------------------------------------------------------------ comportamento
 
-NOTIFY_CHOICES = (("Quando o ApposoFlix não estiver na frente", "fundo"), ("Sempre", "sempre"), ("Nunca", "nunca"))
+NOTIFY_CHOICES = ((tr("Quando o ApposoFlix não estiver na frente"), "fundo"), (tr("Sempre"), "sempre"), (tr("Nunca"), "nunca"))
 
 
 def auto_sync(settings: QSettings) -> bool:
@@ -152,19 +163,19 @@ def dubs_status(settings: QSettings) -> tuple[str, str]:
     """(estado, texto) da lista de dublagens, para o Status: sem usar a internet."""
     when, error = (str(settings.value(k, "") or "") for k in ("dublagem/conferida", "dublagem/erro"))
     if not find_dubs(settings):
-        return "falta", "desligada em Idiomas"
+        return "falta", tr("desligada em Idiomas")
     if error:
         return "erro", error
     if not when:
-        return "falta", "ainda não baixada: vem quando você abrir um anime sem áudio no seu idioma"
-    return "ok", f"lista de animes dublados · conferida {when}"
+        return "falta", tr("ainda não baixada: vem quando você abrir um anime sem áudio no seu idioma")
+    return "ok", tr("lista de animes dublados · conferida {0}", when)
 
 
 def store_dubs_check(settings: QSettings, error: str = "") -> None:
     from datetime import datetime
     settings.setValue("dublagem/erro", error)
     if not error:
-        settings.setValue("dublagem/conferida", datetime.now().strftime("%d/%m %H:%M"))
+        settings.setValue("dublagem/conferida", stamp())
 
 
 def update_status(settings: QSettings) -> tuple[str, str]:
@@ -174,13 +185,13 @@ def update_status(settings: QSettings) -> tuple[str, str]:
     when, last = str(settings.value("atualizacoes/conferida", "") or ""), str(settings.value("atualizacoes/ultima", "") or "")
     error = str(settings.value("atualizacoes/erro", "") or "")
     if error:
-        return "erro", f"{error} (você tem a {__version__})"
+        return "erro", tr("{0} (você tem a {1})", error, __version__)
     if not when:
-        return "falta", f"ainda não conferido (você tem a {__version__})" + ("" if check_updates(settings) else
-                                                                             " · conferência ao abrir desligada")
+        return "falta", tr("ainda não conferido (você tem a {0})", __version__) + ("" if check_updates(settings) else
+                                                                             tr(" · conferência ao abrir desligada"))
     if last and newer(last):
-        return "erro", f"versão {last} disponível (você tem a {__version__}): botão “Atualizar” no canto direito da barra"
-    return "ok", f"você tem a mais nova ({__version__}) · conferido {when}"
+        return "erro", tr("versão {0} disponível (você tem a {1}): botão “Atualizar” no canto direito da barra", last, __version__)
+    return "ok", tr("você tem a mais nova ({0}) · conferido {1}", __version__, when)
 
 
 def store_update_check(settings: QSettings, release, error: str = "") -> None:
@@ -190,7 +201,7 @@ def store_update_check(settings: QSettings, release, error: str = "") -> None:
         return
     settings.setValue("atualizacoes/erro", "")
     settings.setValue("atualizacoes/ultima", release.version)
-    settings.setValue("atualizacoes/conferida", datetime.now().strftime("%d/%m %H:%M"))
+    settings.setValue("atualizacoes/conferida", stamp())
 
 
 def warn_crowded(settings: QSettings) -> bool:
@@ -236,10 +247,10 @@ def import_settings(settings: QSettings, data) -> int:
     """Troca as preferências pelas do arquivo; contas e chaves continuam. ValueError se não for um arquivo destes."""
     values = data.get("configuracoes") if isinstance(data, dict) and data.get("apposoflix") == 1 else None
     if not isinstance(values, dict):
-        raise ValueError("este arquivo não é de configurações do ApposoFlix")
+        raise ValueError(tr("este arquivo não é de configurações do ApposoFlix"))
     good = {k: v for k, v in values.items() if _exportable(k) and isinstance(v, str) and len(v) < 4096}
     if not good:
-        raise ValueError("o arquivo não tem nenhuma configuração")
+        raise ValueError(tr("o arquivo não tem nenhuma configuração"))
     for k in settings.allKeys():
         if _exportable(k):
             settings.remove(k)
@@ -320,37 +331,37 @@ def start_dir(settings: QSettings) -> str:
 # ------------------------------------------------------------------ opções de saída (a aba e os padrões usam as mesmas)
 
 OUTPUT_CHOICES = {
-    "container": (("MKV (aceita tudo)", "mkv"), ("MP4", "mp4")),
-    "compress": (("Não (rápido, sem perda)", None), ("AV1 alta qualidade", "high"),
-                 ("AV1 equilibrado", "balanced"), ("AV1 compacto", "compact"),
-                 ("AV1 mais rápido (1/3 menos tempo, arquivo um pouco maior)", "fast")),
-    "out_mode": (("Na mesma pasta do vídeo", "same"), ("Numa pasta nova junto do vídeo", "subfolder"),
-                 ("Em outra pasta…", "custom"), ("Pastas %DO%, junto do vídeo", "library_here"),
-                 ("Na biblioteca %DO%", "library")),
-    "name_mode": (("Igual ao original", "{name}"), ("Padrão %DO% (Série S01E01 · Filme (Ano))", "{jellyfin}"),
-                  ("Personalizado…", None)),
-    "title_mode": (("Manter o que está no arquivo", "keep"), ("Usar o nome do arquivo novo", "name"), ("Apagar", "clear")),
+    "container": ((tr("MKV (aceita tudo)"), "mkv"), ("MP4", "mp4")),
+    "compress": ((tr("Não (rápido, sem perda)"), None), (tr("AV1 alta qualidade"), "high"),
+                 (tr("AV1 equilibrado"), "balanced"), (tr("AV1 compacto"), "compact"),
+                 (tr("AV1 mais rápido (1/3 menos tempo, arquivo um pouco maior)"), "fast")),
+    "out_mode": ((tr("Na mesma pasta do vídeo"), "same"), (tr("Numa pasta nova junto do vídeo"), "subfolder"),
+                 (tr("Em outra pasta…"), "custom"), (tr("Pastas %DO%, junto do vídeo"), "library_here"),
+                 (tr("Na biblioteca %DO%"), "library")),
+    "name_mode": ((tr("Igual ao original"), "{name}"), (tr("Padrão %DO% (Série S01E01 · Filme (Ano))"), "{jellyfin}"),
+                  (tr("Personalizado…"), None)),
+    "title_mode": ((tr("Manter o que está no arquivo"), "keep"), (tr("Usar o nome do arquivo novo"), "name"), (tr("Apagar"), "clear")),
 }
 
 
 def output_choices(key: str) -> tuple:
     """As opções com o nome do programa de mídia em uso ("Na biblioteca do Jellyfin")."""
     p = library.program()
-    return tuple((text.replace("%DO%", p.of).replace("biblioteca de biblioteca", "biblioteca"), data)
+    return tuple((text.replace("%DO%", p.of).replace(tr("biblioteca de biblioteca"), tr("biblioteca")), data)
                  for text, data in OUTPUT_CHOICES[key])
 
 
 # na aba a coluna é estreita: o nome curto na opção e o completo na dica
-SHORT_CHOICES = {"compress": {None: "Não (sem perda)", "balanced": "AV1 equilibrado", "fast": "AV1 mais rápido"},
-                 "out_mode": {"same": "Na mesma pasta", "subfolder": "Numa pasta nova", "library_here": "Pastas %DO%", "library": "Biblioteca %DO%"},
-                 "name_mode": {"{jellyfin}": "Padrão %DO%"},
-                 "title_mode": {"keep": "Manter o atual", "name": "Usar o nome novo"}}
+SHORT_CHOICES = {"compress": {None: tr("Não (sem perda)"), "balanced": tr("AV1 equilibrado"), "fast": tr("AV1 mais rápido")},
+                 "out_mode": {"same": tr("Na mesma pasta"), "subfolder": tr("Numa pasta nova"), "library_here": tr("Pastas %DO%"), "library": tr("Biblioteca %DO%")},
+                 "name_mode": {"{jellyfin}": tr("Padrão %DO%")},
+                 "title_mode": {"keep": tr("Manter o atual"), "name": tr("Usar o nome novo")}}
 
 
 def short_choices(key: str) -> tuple:
     """(nome curto, valor, nome completo) das opções, para as caixas da aba."""
     of, short = library.program().of, SHORT_CHOICES.get(key, {})
-    return tuple((short[data].replace("%DO%", of).replace("Biblioteca de biblioteca", "Biblioteca") if data in short else text, data, text) for text, data in output_choices(key))
+    return tuple((short[data].replace("%DO%", of).replace(tr("Biblioteca de biblioteca"), tr("Biblioteca")) if data in short else text, data, text) for text, data in output_choices(key))
 
 
 def output_key(settings: QSettings, key: str) -> str:
@@ -362,41 +373,41 @@ def output_key(settings: QSettings, key: str) -> str:
 # ------------------------------------------------------------------ atalhos: (nome, grupo, o que faz, tecla de fábrica)
 
 SHORTCUTS = (
-    ("abrir_pasta", "Arquivos", "Abrir pasta", "Ctrl+O"),
-    ("varias_pastas", "Arquivos", "Abrir várias pastas", "Ctrl+Shift+O"),
-    ("adicionar_arquivos", "Arquivos", "Adicionar arquivos", "Ctrl+I"),
-    ("chegaram", "Arquivos", "Abrir os vídeos que chegaram", ""),
-    ("historico", "Arquivos", "Histórico e desfazer", "Ctrl+H"),
-    ("conferir", "Arquivos", "Verificar a biblioteca", "Ctrl+Shift+B"),
-    ("verificar_pasta", "Arquivos", "Verificar uma pasta", ""),
-    ("verificar_arquivos", "Arquivos", "Verificar arquivos", ""),
-    ("limpar", "Arquivos", "Limpar a lista", ""),
-    ("marcar_arquivos", "Arquivos", "Marcar ou desmarcar todos os arquivos", "Ctrl+M"),
-    ("nova_aba", "Abas e janela", "Nova aba", "Ctrl+T"),
-    ("fechar_aba", "Abas e janela", "Fechar a aba", "Ctrl+W"),
-    ("fechar_todas", "Abas e janela", "Fechar todas as abas", "Ctrl+Shift+W"),
-    ("proxima_aba", "Abas e janela", "Próxima aba", "Ctrl+Tab"),
-    ("aba_anterior", "Abas e janela", "Aba anterior", "Ctrl+Shift+Tab"),
-    ("informacoes", "Abas e janela", "Mostrar ou ocultar as informações", "F9"),
-    ("configuracoes", "Abas e janela", "Configurações", "Ctrl+,"),
-    ("ajuda", "Abas e janela", "Documentação", "F1"),
-    ("relatar", "Abas e janela", "Relatar um erro", ""),
-    ("buscar_legendas", "Legendas", "Buscar legendas na internet", "Ctrl+F"),
-    ("adicionar_legenda", "Legendas", "Adicionar legenda ao vídeo", "Ctrl+L"),
-    ("faixas_de_outro", "Faixas", "Adicionar outro vídeo ou áudio", "Ctrl+Shift+E"),
-    ("sincronizar", "Legendas", "Sincronizar as legendas", "Ctrl+Shift+S"),
-    ("traduzir", "Legendas", "Traduzir para português (Brasil)", "Ctrl+Shift+T"),
-    ("transcrever", "Legendas", "Gerar legenda em português pelo áudio", "Ctrl+Shift+G"),
-    ("marcar_legendas", "Faixas", "Marcar ou desmarcar todas as legendas", "Ctrl+Shift+L"),
-    ("marcar_audios", "Faixas", "Marcar ou desmarcar todos os áudios", "Ctrl+Shift+A"),
-    ("manter_idiomas", "Faixas", "Manter só alguns idiomas", "Ctrl+K"),
-    ("subir_faixa", "Faixas", "Subir a faixa", "Alt+Up"),
-    ("descer_faixa", "Faixas", "Descer a faixa", "Alt+Down"),
-    ("aplicar_todos", "Faixas", "Aplicar a todos os vídeos", "Ctrl+Shift+D"),
-    ("processar", "Processar", "Processar vídeos marcados", "Ctrl+Return"),
-    ("parar", "Processar", "Parar o que está em andamento", "Ctrl+Shift+X"),
-    ("testar", "Processar", "Testar um trecho", "Ctrl+P"),
-    ("pasta_gerado", "Processar", "Abrir pasta do arquivo gerado", "Ctrl+G"),
+    ("abrir_pasta", tr("Arquivos"), tr("Abrir pasta"), "Ctrl+O"),
+    ("varias_pastas", tr("Arquivos"), tr("Abrir várias pastas"), "Ctrl+Shift+O"),
+    ("adicionar_arquivos", tr("Arquivos"), tr("Adicionar arquivos"), "Ctrl+I"),
+    ("chegaram", tr("Arquivos"), tr("Abrir os vídeos que chegaram"), ""),
+    ("historico", tr("Arquivos"), tr("Histórico e desfazer"), "Ctrl+H"),
+    ("conferir", tr("Arquivos"), tr("Verificar a biblioteca"), "Ctrl+Shift+B"),
+    ("verificar_pasta", tr("Arquivos"), tr("Verificar uma pasta"), ""),
+    ("verificar_arquivos", tr("Arquivos"), tr("Verificar arquivos"), ""),
+    ("limpar", tr("Arquivos"), tr("Limpar a lista"), ""),
+    ("marcar_arquivos", tr("Arquivos"), tr("Marcar ou desmarcar todos os arquivos"), "Ctrl+M"),
+    ("nova_aba", tr("Abas e janela"), tr("Nova aba"), "Ctrl+T"),
+    ("fechar_aba", tr("Abas e janela"), tr("Fechar a aba"), "Ctrl+W"),
+    ("fechar_todas", tr("Abas e janela"), tr("Fechar todas as abas"), "Ctrl+Shift+W"),
+    ("proxima_aba", tr("Abas e janela"), tr("Próxima aba"), "Ctrl+Tab"),
+    ("aba_anterior", tr("Abas e janela"), tr("Aba anterior"), "Ctrl+Shift+Tab"),
+    ("informacoes", tr("Abas e janela"), tr("Mostrar ou ocultar as informações"), "F9"),
+    ("configuracoes", tr("Abas e janela"), tr("Configurações"), "Ctrl+,"),
+    ("ajuda", tr("Abas e janela"), tr("Documentação"), "F1"),
+    ("relatar", tr("Abas e janela"), tr("Relatar um erro"), ""),
+    ("buscar_legendas", tr("Legendas"), tr("Buscar legendas na internet"), "Ctrl+F"),
+    ("adicionar_legenda", tr("Legendas"), tr("Adicionar legenda ao vídeo"), "Ctrl+L"),
+    ("faixas_de_outro", tr("Faixas"), tr("Adicionar outro vídeo ou áudio"), "Ctrl+Shift+E"),
+    ("sincronizar", tr("Legendas"), tr("Sincronizar as legendas"), "Ctrl+Shift+S"),
+    ("traduzir", tr("Legendas"), tr("Traduzir para português (Brasil)"), "Ctrl+Shift+T"),
+    ("transcrever", tr("Legendas"), tr("Gerar legenda em português pelo áudio"), "Ctrl+Shift+G"),
+    ("marcar_legendas", tr("Faixas"), tr("Marcar ou desmarcar todas as legendas"), "Ctrl+Shift+L"),
+    ("marcar_audios", tr("Faixas"), tr("Marcar ou desmarcar todos os áudios"), "Ctrl+Shift+A"),
+    ("manter_idiomas", tr("Faixas"), tr("Manter só alguns idiomas"), "Ctrl+K"),
+    ("subir_faixa", tr("Faixas"), tr("Subir a faixa"), "Alt+Up"),
+    ("descer_faixa", tr("Faixas"), tr("Descer a faixa"), "Alt+Down"),
+    ("aplicar_todos", tr("Faixas"), tr("Aplicar a todos os vídeos"), "Ctrl+Shift+D"),
+    ("processar", tr("Processar"), tr("Processar vídeos marcados"), "Ctrl+Return"),
+    ("parar", tr("Processar"), tr("Parar o que está em andamento"), "Ctrl+Shift+X"),
+    ("testar", tr("Processar"), tr("Testar um trecho"), "Ctrl+P"),
+    ("pasta_gerado", tr("Processar"), tr("Abrir pasta do arquivo gerado"), "Ctrl+G"),
 )
 
 
@@ -447,11 +458,11 @@ def quota_text(settings: QSettings) -> str:
     reset = str(settings.value("opensubtitles/renova", "") or "")
     # o limite pode ser de uma conferência antiga (a conta mudou de plano): mais restantes que o limite = limite velho
     fresh = allowed not in (None, "") and int(allowed) >= int(left)
-    used = f"{int(allowed) - int(left)} de {allowed} usados, " if fresh else ""
-    text = f"Downloads hoje: {used}restam {left}"
+    used = tr("{0} de {1} usados, ", int(allowed) - int(left), allowed) if fresh else ""
+    text = tr("Downloads hoje: {0}restam {1}", used, left)
     if reset:
-        text += f" (renova {reset})"
-    return text + (f" · conferido {when}" if when else "")
+        text += tr(" (renova {0})", reset)
+    return text + (tr(" · conferido {0}", when) if when else "")
 
 
 def remember_quota(settings: QSettings, client) -> None:
@@ -465,7 +476,7 @@ def remember_quota(settings: QSettings, client) -> None:
         settings.remove("opensubtitles/permitidos")         # limite guardado ficou velho
     if getattr(client, "reset_time", ""):
         settings.setValue("opensubtitles/renova", client.reset_time)
-    settings.setValue("opensubtitles/cota_quando", datetime.now().strftime("%d/%m %H:%M"))
+    settings.setValue("opensubtitles/cota_quando", stamp())
 
 
 def translate_config(settings: QSettings) -> dict:

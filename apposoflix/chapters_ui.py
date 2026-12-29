@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
 
+from .i18n import tr
 from . import dialogos, tema
 from .chapters import Mark, clock, portuguese, seconds
 
@@ -18,11 +19,11 @@ class ChaptersDialog(QDialog):
         self.original, self.duration, self.look = list(original), duration, look
         self.translated = False               # usou “Nomes em português”: vale para os outros vídeos também
         self.names: dict[str, str] = {}       # nome de antes → nome novo
-        self.setWindowTitle("ApposoFlix — Capítulos")
+        self.setWindowTitle(tr("ApposoFlix — Capítulos"))
         lay = QVBoxLayout(self)
-        dialogos.header(lay, "view-list-details", "Capítulos", f"{name}\nClique duas vezes num tempo ou num nome para mudar.")
+        dialogos.header(lay, "view-list-details", tr("Capítulos"), tr("{0}\nClique duas vezes num tempo ou num nome para mudar.", name))
         self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["Começa em", "Nome"])
+        self.table.setHorizontalHeaderLabels([tr("Começa em"), tr("Nome")])
         self.table.verticalHeader().hide()
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
@@ -40,17 +41,17 @@ class ChaptersDialog(QDialog):
             b.clicked.connect(slot)
             row.addWidget(b)
             return b
-        self.add = button("list-add", "Adicionar", "Um capítulo depois do selecionado", self._add)
-        self.drop = button("list-remove", "Tirar", "Tira os selecionados", self._drop)
-        self.peek = button("media-playback-start", "Ver este ponto", "Abre no seu player um trecho a partir dele", self._peek)
+        self.add = button("list-add", tr("Adicionar"), tr("Um capítulo depois do selecionado"), self._add)
+        self.drop = button("list-remove", tr("Tirar"), tr("Tira os selecionados"), self._drop)
+        self.peek = button("media-playback-start", tr("Ver este ponto"), tr("Abre no seu player um trecho a partir dele"), self._peek)
         row.addStretch(1)
-        self.pt = button("preferences-desktop-locale", "Nomes em português",
-                         "Intro → Abertura, Credits → Créditos, Part 01 → Parte 1… Os sem nome viram Capítulo 1, 2, 3.\n"
-                         "Se o seu player pula a abertura sozinho, ele pode depender dos nomes em inglês.", self._portuguese)
-        self.back = button("edit-undo", "Como no arquivo", "Desfaz tudo o que foi mudado aqui", lambda: self._fill(self.original))
+        self.pt = button("preferences-desktop-locale", tr("Nomes em português"),
+                         tr("Intro → Abertura, Credits → Créditos, Part 01 → Parte 1… Os sem nome viram Capítulo 1, 2, 3.\n"
+                         "Se o seu player pula a abertura sozinho, ele pode depender dos nomes em inglês."), self._portuguese)
+        self.back = button("edit-undo", tr("Como no arquivo"), tr("Desfaz tudo o que foi mudado aqui"), lambda: self._fill(self.original))
         lay.addLayout(row)
-        self.all = QCheckBox("Trocar os mesmos nomes nos outros vídeos desta aba" if others != 1 else "Trocar os mesmos nomes no outro vídeo desta aba")
-        self.all.setToolTip("Só os nomes: os tempos dos outros vídeos não mudam")
+        self.all = QCheckBox(tr("Trocar os mesmos nomes nos outros vídeos desta aba") if others != 1 else tr("Trocar os mesmos nomes no outro vídeo desta aba"))
+        self.all.setToolTip(tr("Só os nomes: os tempos dos outros vídeos não mudam"))
         self.all.setVisible(others > 0)
         lay.addWidget(self.all)
         self.note = QLabel()
@@ -103,11 +104,11 @@ class ChaptersDialog(QDialog):
         for r in range(self.table.rowCount()):
             at, text = self._time(r), self.table.item(r, 0).text()
             if at is None:
-                return f"“{text}” não é um tempo. Use horas:minutos:segundos, como 0:22:18."
+                return tr("“{0}” não é um tempo. Use horas:minutos:segundos, como 0:22:18.", text)
             if self.duration and at >= self.duration:
-                return f"{text} passa do fim do vídeo ({clock(int(self.duration))})."
+                return tr("{0} passa do fim do vídeo ({1}).", text, clock(int(self.duration)))
             if round(at * 1000) in seen:
-                return f"Há dois capítulos em {text}."
+                return tr("Há dois capítulos em {0}.", text)
             seen.add(round(at * 1000))
         return ""
 
@@ -155,4 +156,4 @@ class ChaptersDialog(QDialog):
         self.translated = True
         for r in range(self.table.rowCount()):
             it = self.table.item(r, 1)
-            it.setText(portuguese(it.text()) if it.text().strip() else f"Capítulo {r + 1}")
+            it.setText(portuguese(it.text()) if it.text().strip() else tr("Capítulo {0}", r + 1))

@@ -2,7 +2,13 @@
 Também não usam o whisper que estiver instalado: quem testa a transcrição ou o idioma do áudio põe um falso."""
 import os
 
-from apposoflix import notify, priority, transcribe
+os.environ.setdefault("APPOSOFLIX_LANG", "pt")          # a interface em português; os testes em inglês pedem "en"
+
+from apposoflix import i18n  # noqa: E402
+
+i18n.system_language = lambda: "pt"
+
+from apposoflix import notify, priority, transcribe  # noqa: E402
 
 priority.crowded = lambda *_a, **_k: ""
 notify.send = lambda *_a, **_k: None

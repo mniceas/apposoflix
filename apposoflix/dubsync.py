@@ -15,12 +15,13 @@ from functools import partial
 
 import numpy as np
 
+from .i18n import tr
 from .autosync import _DECODERS, RATE, SCALES, SyncError, SyncResult, _fft_size
 from .memo import Memo
 from .plan import Track
 from .probe import MediaInfo
 
-BASIS = "som dos dois vídeos"
+BASIS = tr("som dos dois vídeos")
 THRESHOLD = 8.0
 _HZ, _HOP, _WIN = 8000, 8000 // RATE, 512
 _BANDS = ((50, 150), (150, 300), (300, 600), (600, 1000), (1000, 1600), (1600, 2400), (2400, 3200), (3200, 3900))
@@ -66,7 +67,7 @@ def _read(info: MediaInfo, audio: Track, ffmpeg: str) -> np.ndarray:
         with _DECODERS:
             r = subprocess.run(cmd, capture_output=True, timeout=1800)
             if r.returncode != 0:
-                raise SyncError(r.stderr.decode(errors="replace").strip()[-200:] or "não deu para ler o áudio")
+                raise SyncError(r.stderr.decode(errors="replace").strip()[-200:] or tr("não deu para ler o áudio"))
             f = _attacks(np.frombuffer(r.stdout[:len(r.stdout) // 4 * 4], dtype=np.int16).reshape(-1, 2))
         if not last:                     # o pedaço seguinte começa no lugar certo
             f = np.pad(f[:, :size * RATE], ((0, 0), (0, max(0, size * RATE - f.shape[1]))))
@@ -74,7 +75,7 @@ def _read(info: MediaInfo, audio: Track, ffmpeg: str) -> np.ndarray:
     with ThreadPoolExecutor(parts) as pool:
         f = np.concatenate(list(pool.map(read, range(parts))), axis=1)
     if f.shape[1] < 20 * RATE:
-        raise SyncError("áudio curto demais para comparar")
+        raise SyncError(tr("áudio curto demais para comparar"))
     return _even(f)
 
 
@@ -186,7 +187,7 @@ def sync_audio(info: MediaInfo, tracks: list[Track], other: MediaInfo, audio: Tr
     mine = [t for t in tracks if t.kind == "audio" and t.donor is None and not (inside and t.stream == audio.stream)]
     theirs = [Track("audio", stream=s.index, channels=s.channels, language=s.language) for s in other.audios]
     if not mine or not theirs:
-        raise SyncError("um dos dois não tem áudio para comparar")
+        raise SyncError(tr("um dos dois não tem áudio para comparar"))
     chosen = next((t for t in theirs if audio is not None and t.stream == audio.stream), theirs[0])
     ref = next((t for t in mine if t.default), mine[0])
 

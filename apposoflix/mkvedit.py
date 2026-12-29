@@ -14,6 +14,7 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
+from .i18n import tr
 from .mkvindex import _int, _items, _Odd, _vint
 from .probe import MediaInfo, probe
 
@@ -246,7 +247,7 @@ def apply(info: MediaInfo, patch: Patch, changes: dict[int, dict], title: str | 
             _write(patch.path, patch.at, patch.new)
             after = probe(patch.path)
             if not _same(info, after, changes, title):
-                raise Unfit("o arquivo relido não ficou como o esperado; voltou ao que era")
+                raise Unfit(tr("o arquivo relido não ficou como o esperado; voltou ao que era"))
         except BaseException:
             _write(patch.path, patch.at, patch.old)     # se nem isso der, a recuperação fica guardada para a próxima abertura
             note.unlink(missing_ok=True)

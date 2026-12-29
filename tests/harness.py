@@ -8,6 +8,7 @@
 - todo erro não tratado (num botão ou num trabalho em segundo plano) é guardado em `errors`.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -133,10 +134,68 @@ class FakeTMDB:
 
 # ------------------------------------------------------------------ a bancada
 
+PORTUGUESE = re.compile(r"\b\w*(?:ção|ções|ão|ões|ê|ç|ã|õ)\w*\b|\b(?:não|da|dos|nas|uma?|que|para|por|sem|já|é|só|você|"
+                        r"vídeos?|legendas?|faixas?|áudios?|pastas?|arquivos?|abrir|fechar|idiomas?|pronto|falta|erro|nenhuma?|mais|"
+                        r"original d|forçada|padrão|inglês|japonês|português|brasil|episódios?|biblioteca|lixeira|temporadas?|filmes?|séries?)\b", re.I)
+# o que é português de propósito: a escolha do idioma, dados de mentira do TMDB e nomes de arquivos dos testes
+ON_PURPOSE = re.compile(r"Episódio \d+|Uma série inventada|Um filme inventado|Animação|Français|Türkçe|vídeo Matroska|legendas SubRip|OpenSubtitles\.com|Vídeos|Português \((?:Brasil|Portugal)\)|Matheus Nicéas|/\S+|\S+\.(?:mkv|mp4|srt|ass|nfo)\b")
+
+
+def portuguese(text: str) -> str:
+    found = PORTUGUESE.search(ON_PURPOSE.sub(" ", re.sub(r"<[^>]*>", " ", text)))
+    return found[0] if found else ""
+
+
+def screen_texts(top):
+    """(onde, texto) de tudo o que uma janela mostra: rótulos, botões, dicas, listas, cabeçalhos, menus e campos."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QAbstractItemView, QComboBox, QTableView, QTabWidget, QTreeView, QWidget
+    for w in [top, *top.findChildren(QWidget), *top.findChildren(QAction)]:
+        if not shiboken6.isValid(w):
+            continue
+        name = type(w).__name__
+        for get in ("windowTitle", "text", "toolTip", "placeholderText", "title", "informativeText"):
+            fn = getattr(w, get, None)
+            if callable(fn):
+                try:
+                    value = fn()
+                except TypeError:
+                    continue
+                if isinstance(value, str) and value:
+                    yield f"{name}.{get}", value
+        if isinstance(w, QComboBox):
+            for i in range(w.count()):
+                yield f"{name}[{i}]", w.itemText(i)
+                yield f"{name}[{i}] dica", str(w.itemData(i, Qt.ToolTipRole) or "")
+        if isinstance(w, QTabWidget):
+            for i in range(w.count()):
+                yield f"{name} aba", w.tabText(i)
+                yield f"{name} dica da aba", w.tabToolTip(i)
+        if isinstance(w, QAbstractItemView) and w.model() is not None:
+            m = w.model()
+            columns = m.columnCount() if isinstance(w, (QTableView, QTreeView)) else 1
+            for c in range(columns):
+                for role in (Qt.DisplayRole, Qt.ToolTipRole):
+                    yield f"{name} cabeçalho", str(m.headerData(c, Qt.Horizontal, role) or "")
+            stack = [m.index(-1, -1)]
+            while stack:
+                parent = stack.pop()
+                for r in range(min(m.rowCount(parent), 60)):
+                    for c in range(columns):
+                        i = m.index(r, c, parent)
+                        for role in (Qt.DisplayRole, Qt.ToolTipRole):
+                            yield f"{name} célula", str(i.data(role) or "")
+                    stack.append(m.index(r, 0, parent))
+
+
 class Bench:
     def __init__(self, test):
         from PySide6.QtCore import QSettings, QTimer
         from PySide6.QtWidgets import QApplication
+        self.untranslated, self._read = {}, set()
+        test.addCleanup(lambda: test.assertFalse(self.untranslated, "textos em português na interface em inglês:\n"
+                                                 + "\n".join(f"  {t!r} em {w}" for t, w in self.untranslated.items())))
         self.app = QApplication.instance() or QApplication([])
         tmp = tempfile.TemporaryDirectory(prefix="apposoflix-bancada-")
         test.addCleanup(tmp.cleanup)
@@ -243,6 +302,7 @@ class Bench:
             elif isinstance(w, QDialog) and (w.isModal() or w is QApplication.activeModalWidget()):
                 text = w.text() if isinstance(w, QMessageBox) else w.windowTitle()
                 self.dialogs.append(text)
+                self.read_screen()
                 if self.answers:
                     self.answers.pop(0)(w)
                     continue
@@ -277,6 +337,23 @@ class Bench:
         timer.timeout.connect(look)
         timer.start(30)
         return timer
+
+    # ---------------------------------------------------------- interface em inglês: nenhum texto em português na tela
+    def read_screen(self):
+        """Em inglês, anota em self.untranslated todo texto em português que estiver em alguma janela aberta."""
+        from apposoflix import i18n
+        if i18n.LANG == "pt":
+            return
+        from PySide6.QtWidgets import QApplication
+        for top in QApplication.topLevelWidgets():
+            if shiboken6.isValid(top) and top.isVisible():
+                for where, text in screen_texts(top):
+                    if text in self._read:
+                        continue
+                    self._read.add(text)
+                    bad = portuguese(text)
+                    if bad:
+                        self.untranslated[text[:200]] = f"{where} ({bad})"
 
     def answer(self, *fns):
         """Respostas para as próximas janelas, na ordem (ex.: bench.button("Substituir"))."""
@@ -336,6 +413,7 @@ class Bench:
             if not quiet():
                 calm = None
             elif time.time() - calm > self.CALM:
+                self.read_screen()
                 return
 
     def window(self):

@@ -26,6 +26,8 @@ from typing import Callable
 from PySide6.QtCore import QObject, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 
+from .i18n import tr
+
 TEXT = 4.5                       # contraste mínimo para texto (WCAG AA)
 ROLES = ("positive", "negative", "neutral", "link")
 _KEYS = {"positive": "ForegroundPositive", "negative": "ForegroundNegative",
@@ -418,27 +420,27 @@ def span(role: str, text: str) -> str:
 
 # ------------------------------------------------------------------ Aparência: seguir o sistema, claro, escuro, pelo horário
 
-APPEARANCES = (("sistema", "Igual ao sistema (recomendado)"), ("claro", "Claro"), ("escuro", "Escuro"),
-               ("horario", "Claro de dia, escuro à noite"))
+APPEARANCES = (("sistema", tr("Igual ao sistema (recomendado)")), ("claro", tr("Claro")), ("escuro", tr("Escuro")),
+               ("horario", tr("Claro de dia, escuro à noite")))
 LIGHT_SCHEME, DARK_SCHEME = "BreezeLight", "BreezeDark"
 _forced_name = ""
 
 
 # esquemas do app (apposoflix/esquemas; os outros vêm de tools/gerar_esquemas.py): cada um tem versão clara e escura
-SCHEMES = (("", "Do sistema", "As cores do KDE"),
-           ("apposoflix", "ApposoFlix", "As cores do ícone: creme, café e âmbar"),
-           ("dracula", "Dracula", "Roxo e rosa sobre cinza-azulado; a versão clara é a Alucard"),
-           ("catppuccin", "Catppuccin", "Tons pastel: Latte (claro) e Mocha (escuro)"),
-           ("nord", "Nord", "Azuis frios do Ártico"),
-           ("gruvbox", "Gruvbox", "Retrô, quente, com laranja"),
-           ("solarized", "Solarized", "Creme de dia, azul-petróleo à noite"),
-           ("tokyonight", "Tokyo Night", "Azul da noite de Tóquio; Day na versão clara"),
-           ("rosepine", "Rosé Pine", "Rosa suave; Dawn na versão clara"),
-           ("one", "One (Atom)", "O do editor Atom: neutro, com azul"),
-           ("everforest", "Everforest", "Verdes de floresta, confortável"),
-           ("kanagawa", "Kanagawa", "Tinta e papel japonês: Wave (escuro) e Lotus (claro)"),
-           ("altocontraste", "Alto contraste", "Preto e branco puros, para ler com mais facilidade"),
-           ("negativo", "Negativo", "As cores do Breeze invertidas, como um negativo de foto"))
+SCHEMES = (("", tr("Do sistema"), tr("As cores do KDE")),
+           ("apposoflix", "ApposoFlix", tr("As cores do ícone: creme, café e âmbar")),
+           ("dracula", "Dracula", tr("Roxo e rosa sobre cinza-azulado; a versão clara é a Alucard")),
+           ("catppuccin", "Catppuccin", tr("Tons pastel: Latte (claro) e Mocha (escuro)")),
+           ("nord", "Nord", tr("Azuis frios do Ártico")),
+           ("gruvbox", "Gruvbox", tr("Retrô, quente, com laranja")),
+           ("solarized", "Solarized", tr("Creme de dia, azul-petróleo à noite")),
+           ("tokyonight", "Tokyo Night", tr("Azul da noite de Tóquio; Day na versão clara")),
+           ("rosepine", "Rosé Pine", tr("Rosa suave; Dawn na versão clara")),
+           ("one", "One (Atom)", tr("O do editor Atom: neutro, com azul")),
+           ("everforest", "Everforest", tr("Verdes de floresta, confortável")),
+           ("kanagawa", "Kanagawa", tr("Tinta e papel japonês: Wave (escuro) e Lotus (claro)")),
+           ("altocontraste", tr("Alto contraste"), tr("Preto e branco puros, para ler com mais facilidade")),
+           ("negativo", tr("Negativo"), tr("As cores do Breeze invertidas, como um negativo de foto")))
 OWN = {key: (f"{base}Claro", f"{base}Escuro") for key, base in (
     ("apposoflix", "ApposoFlix"), ("dracula", "Dracula"), ("catppuccin", "Catppuccin"), ("nord", "Nord"),
     ("gruvbox", "Gruvbox"), ("solarized", "Solarized"), ("tokyonight", "TokyoNight"), ("rosepine", "RosePine"),
@@ -511,8 +513,8 @@ def forced() -> str:
     return _forced_name
 
 
-ACCENTS = (("#3daee9", "Azul"), ("#1abc9c", "Verde-água"), ("#27ae60", "Verde"), ("#f1c40f", "Amarelo"),
-           ("#f67400", "Laranja"), ("#da4453", "Vermelho"), ("#e93a9a", "Rosa"), ("#9b59b6", "Roxo"), ("#7f8c8d", "Grafite"))
+ACCENTS = (("#3daee9", tr("Azul")), ("#1abc9c", tr("Verde-água")), ("#27ae60", tr("Verde")), ("#f1c40f", tr("Amarelo")),
+           ("#f67400", tr("Laranja")), ("#da4453", tr("Vermelho")), ("#e93a9a", tr("Rosa")), ("#9b59b6", tr("Roxo")), ("#7f8c8d", tr("Grafite")))
 _forced_key: tuple = ()
 
 
@@ -703,8 +705,8 @@ def listen_system(callback) -> bool:
 
 # ------------------------------------------------------------------ estilo dos controles (formato de botões, caixas, abas)
 
-STYLES = (("", "Igual ao sistema"), ("Union", "Union (o novo do KDE)"), ("Breeze", "Breeze"), ("Darkly", "Darkly"),
-          ("Fusion", "Fusion (simples e leve)"))
+STYLES = (("", tr("Igual ao sistema")), ("Union", tr("Union (o novo do KDE)")), ("Breeze", "Breeze"), ("Darkly", "Darkly"),
+          ("Fusion", tr("Fusion (simples e leve)")))
 _startup_style = ""
 
 

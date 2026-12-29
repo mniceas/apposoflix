@@ -1,8 +1,14 @@
-# Novidades da versão 0.6.16
+# Novidades da versão 0.7.0
 
 As versões anteriores, com os pacotes para baixar, estão nas [releases do GitHub](https://github.com/mniceas/apposoflix/releases). Para atualizar sem sair do app: o botão **Procurar atualização**, no canto direito da barra de cima (veja [[Instalação]]).
 
 ## Nesta versão
+- **ApposoFlix em inglês**: janelas, avisos, ajuda e atalhos. O app segue o idioma do sistema (português ou, nos outros, inglês), e dá para escolher em *Configurações → Geral → Idioma do aplicativo*.
+- **Idiomas pelo sistema**: numa instalação nova, a lista de idiomas de legenda começa pelo do sistema. Para quem já usava o app, nada muda.
+- **Instalação do Flatpak por endereço**: a loja do sistema mostra a logo e o número da versão. Veja [[Instalação]].
+- A tradução de legendas continua só para português do Brasil.
+
+## Tamanho e tempo da compressão (0.6.16)
 - **Tamanho antes de comprimir**: ao escolher uma compressão, o app mede uns trechos do seu vídeo e mostra, na *Saída desta aba*, que tamanho ele vai ter. Avisa também quando quase não compensa. Veja [[Formatos e compressão]].
 - **Tempo de compressão**: o app diz quanto deve levar antes de começar, e quanto falta desde o início (antes, só depois de 10%).
 - Ao clicar em Processar com uma dublagem achada e ainda não juntada, o app pergunta antes.

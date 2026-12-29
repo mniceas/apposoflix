@@ -14,6 +14,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from .i18n import tr
 from .naming import portuguese_variant
 from .plan import Track
 from .probe import MediaInfo
@@ -247,7 +248,7 @@ def _hear(whisper: Path, model: Path, files: list[Path], should_stop) -> list[tu
                 return None
         proc.wait()
     if proc.returncode != 0 or len(found) < len(files):
-        raise TranscribeError("o whisper.cpp falhou ao ouvir o áudio")
+        raise TranscribeError(tr("o whisper.cpp falhou ao ouvir o áudio"))
     out = []
     for f, (code, p) in zip(files, found):
         txt = Path(str(f) + ".txt")
@@ -293,7 +294,7 @@ def detect_many(jobs, whisper: Path | None = None, model: Path | None = None, sh
     whisper = whisper or find_whisper()
     model = model or find_model()
     if whisper is None or model is None:
-        raise TranscribeError("o whisper.cpp ou o modelo de transcrição não está instalado")
+        raise TranscribeError(tr("o whisper.cpp ou o modelo de transcrição não está instalado"))
     same = same or list(range(len(jobs)))
     known: dict = {}                           # grupo → idioma certo
     hint: dict = {}                            # grupo → palpite (só para começar os outros com 1 trecho)

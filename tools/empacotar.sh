@@ -50,10 +50,14 @@ flatpak_() {
     id=$(gpg --show-keys --with-colons packaging/apposoflix-flatpak.gpg | awk -F: '/^fpr/{print $10; exit}')
     flatpak-builder --user --force-clean --repo=build/repo --gpg-sign="$id" --gpg-homedir="$CHAVE" --install-deps-from=flathub \
         build/flatpak packaging/$APP.yml
+    # o pacote sai do repositório de atualizações (montado aqui, sem enviar): com o mesmo commit do publicado, o Discover não
+    # oferece "atualizar" para a versão que a pessoa acabou de instalar
+    tools/publicar_flatpak.sh
     # --repo-url liga o app instalado ao repositório (também o de quem instala por cima de uma versão antiga)
     flatpak build-bundle --repo-url="$REPO_URL" --gpg-keys=packaging/apposoflix-flatpak.gpg \
         --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
-        build/repo "dist/ApposoFlix-$VERSAO.flatpak" $APP
+        build/pages "dist/ApposoFlix-$VERSAO.flatpak" $APP
+    ostree --repo=build/pages rev-parse "app/$APP/$(uname -m)/master" > "dist/ApposoFlix-$VERSAO.flatpak.commit"
 }
 
 case "$ALVO" in

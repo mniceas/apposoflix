@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from .i18n import tr
 from . import __version__, naming
 
 BASE = "https://api.subdl.com/api/v1/"
@@ -50,18 +51,18 @@ class SubDL:
             except ValueError:
                 data = {}
             if e.code in (401, 403) or data.get("error") == "not_authorized":
-                err = SubDLError("O SubDL recusou a chave da API.")
+                err = SubDLError(tr("O SubDL recusou a chave da API."))
                 err.refused = True
                 raise err from e
             if e.code == 429:
-                raise SubDLError("Muitos pedidos seguidos ao SubDL: espere um pouco e tente de novo.") from e
-            raise SubDLError(f"O SubDL respondeu com erro {e.code}.") from e
+                raise SubDLError(tr("Muitos pedidos seguidos ao SubDL: espere um pouco e tente de novo.")) from e
+            raise SubDLError(tr("O SubDL respondeu com erro {0}.", e.code)) from e
         except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise SubDLError(f"Sem conexão com o SubDL ({getattr(e, 'reason', e)}).") from e
+            raise SubDLError(tr("Sem conexão com o SubDL ({0}).", getattr(e, 'reason', e))) from e
         except ValueError as e:
-            raise SubDLError("O SubDL mandou uma resposta que não deu para ler.") from e
+            raise SubDLError(tr("O SubDL mandou uma resposta que não deu para ler.")) from e
         if data.get("status") is False and data.get("error") == "not_authorized":
-            err = SubDLError("O SubDL recusou a chave da API.")
+            err = SubDLError(tr("O SubDL recusou a chave da API."))
             err.refused = True
             raise err
         return data
@@ -119,10 +120,10 @@ class SubDL:
                 raw = r.read()
         except urllib.error.HTTPError as e:
             if e.code == 429:
-                raise SubDLError("O SubDL limitou os downloads de hoje: tente amanhã.") from e
-            raise SubDLError(f"O SubDL respondeu com erro {e.code} ao baixar.") from e
+                raise SubDLError(tr("O SubDL limitou os downloads de hoje: tente amanhã.")) from e
+            raise SubDLError(tr("O SubDL respondeu com erro {0} ao baixar.", e.code)) from e
         except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise SubDLError(f"Não deu para baixar a legenda do SubDL ({getattr(e, 'reason', e)}).") from e
+            raise SubDLError(tr("Não deu para baixar a legenda do SubDL ({0}).", getattr(e, 'reason', e))) from e
         name, content = result.file_name, raw
         if raw[:2] == b"PK":
             name, content = _from_zip(raw, result.file_name)
@@ -173,13 +174,13 @@ def _from_zip(raw: bytes, hint: str) -> tuple[str, bytes]:
     try:
         z = zipfile.ZipFile(io.BytesIO(raw))
     except zipfile.BadZipFile as e:
-        raise SubDLError("O SubDL mandou um arquivo estragado.") from e
+        raise SubDLError(tr("O SubDL mandou um arquivo estragado.")) from e
     names = [n for n in z.namelist() if Path(n).suffix.lower() in SUBTITLE and not n.endswith("/")]
     if not names:
-        raise SubDLError("O pacote do SubDL não tem legenda que o app leia (srt, ass, vtt).")
+        raise SubDLError(tr("O pacote do SubDL não tem legenda que o app leia (srt, ass, vtt)."))
     k = naming.episode_key(hint) if hint else None
     best = [n for n in names if Path(n).name == Path(hint).name] or \
            ([n for n in names if _wanted(n, k.episode)] if k else []) or names
     if len(best) > 1 and k is None and len(names) > 1:
-        raise SubDLError("O pacote do SubDL tem várias legendas e não deu para saber qual é a do vídeo.")
+        raise SubDLError(tr("O pacote do SubDL tem várias legendas e não deu para saber qual é a do vídeo."))
     return best[0], z.read(best[0])

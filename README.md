@@ -1,6 +1,7 @@
 <p align="center"><img src="icons/png/256x256/apposoflix.png" width="160" alt="Logo do ApposoFlix: uma claquete com uma seta para baixo e .ASS | .SRT"></p>
 <h1 align="center">ApposoFlix</h1>
 <p align="center"><em>Facilite sua vida e assista suas coisas na paz.</em></p>
+<p align="center">Português · <a href="README.en.md">English</a></p>
 
 Para **séries, filmes, animes, doramas, desenhos** e o que mais você tiver em vídeo: junta legendas, escolhe os áudios e
 organiza **tudo de uma vez**, de um filme só a uma coleção inteira. Gera MKV ou MP4 prontos para o seu programa de mídia
@@ -32,15 +33,15 @@ Os originais não são alterados: só vão para a lixeira se você pedir.
 
 ## Instalar
 
-Baixe em [releases](https://github.com/mniceas/apposoflix/releases/latest).
+Os pacotes também estão em [releases](https://github.com/mniceas/apposoflix/releases/latest).
 
-**Flatpak** (qualquer distribuição):
+**Flatpak** (qualquer distribuição; não precisa baixar antes):
 
-    flatpak install --user ApposoFlix-0.6.16.flatpak
+    flatpak install --user --from https://mniceas.github.io/apposoflix-flatpak/ApposoFlix.flatpakref
 
 **RPM** (Fedora; o segundo pacote é opcional, para gerar legenda pelo áudio):
 
-    sudo dnf install ./apposoflix-0.6.16-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
+    sudo dnf install ./apposoflix-0.7.0-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
 
 ## Aprender a usar
 

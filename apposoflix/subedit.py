@@ -10,6 +10,7 @@ import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from .i18n import decimal, tr
 from .naming import read_text
 from .subshift import _SRT_LINE, _ass_cs, _ass_fmt, _srt_fmt, retime
 
@@ -127,10 +128,10 @@ def load(path: Path) -> Document:
     text = read_text(path, limit=50_000_000).replace("\r\n", "\n").replace("\r", "\n")
     ext = path.suffix.lower()
     if ext not in EXTS:
-        raise ValueError(f"não sei editar legendas {ext}")
+        raise ValueError(tr("não sei editar legendas {0}", ext))
     doc = _ass(text) if ext in (".ass", ".ssa") else _blocks(text, ext[1:])
     if not doc.lines:
-        raise ValueError("não achei falas nesse arquivo")
+        raise ValueError(tr("não achei falas nesse arquivo"))
     doc.ext = ext
     return doc
 
@@ -143,7 +144,7 @@ def open_track(info, track) -> Document:
         doc = load(track.path)
     else:
         if track.codec not in TEXT_SUB_CODECS:
-            raise ValueError(f"não sei editar legendas {track.codec}")
+            raise ValueError(tr("não sei editar legendas {0}", track.codec))
         ext = TEXT_SUB_CODECS[track.codec]
         with tempfile.TemporaryDirectory(prefix="apposoflix-falas-") as d:
             src, stream = source(info, track.stream, d)
@@ -152,14 +153,14 @@ def open_track(info, track) -> Document:
                 r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(src), "-map", f"0:{stream}", str(dst)],
                                    capture_output=True, text=True, timeout=900)
                 if r.returncode != 0:
-                    raise ValueError(r.stderr.strip()[-200:] or "o ffmpeg não conseguiu ler a legenda")
+                    raise ValueError(r.stderr.strip()[-200:] or tr("o ffmpeg não conseguiu ler a legenda"))
                 src = dst
             doc = load(src)
     doc.lines = on_video(doc.lines, track)
     if doc.kind != "ass":
         doc.lines = ordered(doc.lines)
     if not doc.lines:
-        raise ValueError("nenhuma fala fica dentro do tempo do vídeo")
+        raise ValueError(tr("nenhuma fala fica dentro do tempo do vídeo"))
     return doc
 
 
@@ -298,22 +299,22 @@ def problems(lines: list[Line]) -> dict[int, str]:
     talk = [(i, x) for i, x in enumerate(lines) if not x.placed]
     for i, x in talk:
         if x.end <= x.start:
-            say(i, "termina antes de começar")
+            say(i, tr("termina antes de começar"))
             continue
         if not x.plain:
-            say(i, "sem texto")
+            say(i, tr("sem texto"))
             continue
         if x.end - x.start < SHORT:
-            say(i, f"fica só {x.end - x.start:.1f} s na tela".replace(".", ","))
+            say(i, decimal(tr("fica só {0:.1f} s na tela", x.end - x.start)))
         elif x.speed > FAST:
-            say(i, f"rápida demais ({x.speed:.0f} letras por segundo)")
+            say(i, tr("rápida demais ({0:.0f} letras por segundo)", x.speed))
         if x.end - x.start > LONG:
-            say(i, f"fica {x.end - x.start:.0f} s na tela")
+            say(i, tr("fica {0:.0f} s na tela", x.end - x.start))
     last: dict = {}                                               # por estilo: no ASS, dois estilos podem se cruzar
     for i, x in sorted(talk, key=lambda p: (p[1].start, p[1].end)):
         style = x.extra[1] if len(x.extra) > 2 else ""
         if style in last and last[style][1] - x.start > GAP:
-            say(i, f"começa antes de a fala {last[style][0] + 1} sair")
+            say(i, tr("começa antes de a fala {0} sair", last[style][0] + 1))
         if style not in last or x.end > last[style][1]:
             last[style] = (i, x.end)
     return {i: "; ".join(t) for i, t in out.items()}

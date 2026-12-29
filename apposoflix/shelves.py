@@ -10,11 +10,12 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
+from .i18n import tr
 from .library import Identity, guess_year, strip_year
 from .naming import VIDEO_EXTS, episode_key, is_season_dir
 
-TYPES = (("serie", "Séries"), ("filme", "Filmes"), ("anime", "Animes"), ("dorama", "Doramas"),
-         ("filme_anime", "Filmes de anime"), ("manual", "Só quando eu escolher"))
+TYPES = (("serie", tr("Séries")), ("filme", tr("Filmes")), ("anime", tr("Animes")), ("dorama", tr("Doramas")),
+         ("filme_anime", tr("Filmes de anime")), ("manual", tr("Só quando eu escolher")))
 FILMS = {"filme", "filme_anime"}
 _NAMES = {"anime": {"anime", "animes"},
           "dorama": {"dorama", "doramas", "kdrama", "kdramas", "jdrama", "jdramas", "cdrama", "cdramas"},

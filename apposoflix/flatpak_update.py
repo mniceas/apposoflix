@@ -9,6 +9,8 @@ import subprocess
 from PySide6.QtCore import SLOT, QObject, Signal, Slot
 from PySide6.QtDBus import QDBusConnection, QDBusMessage, QDBusPendingCallWatcher
 
+from .i18n import clean_env, tr
+
 APP_ID = "io.github.mniceas.ApposoFlix"
 NAME, PATH = "org.freedesktop.portal.Flatpak", "/org/freedesktop/portal/Flatpak"
 MONITOR = NAME + ".UpdateMonitor"
@@ -34,7 +36,7 @@ class PortalUpdate(QObject):
     def start(self):
         reply = self.bus.call(self._call(PATH, NAME, "CreateUpdateMonitor", {"handle_token": f"apposoflix{os.getpid()}"}))
         if reply.type() != QDBusMessage.ReplyMessage or not reply.arguments():
-            self._finish(reply.errorMessage() or "o portal do Flatpak não respondeu")
+            self._finish(reply.errorMessage() or tr("o portal do Flatpak não respondeu"))
             return
         handle = reply.arguments()[0]
         self.monitor = handle.path() if hasattr(handle, "path") else str(handle)
@@ -45,7 +47,7 @@ class PortalUpdate(QObject):
     @Slot(QDBusPendingCallWatcher)
     def _asked(self, watcher):
         if watcher.isError():
-            self._finish(watcher.error().message() or "o sistema recusou a atualização")
+            self._finish(watcher.error().message() or tr("o sistema recusou a atualização"))
 
     @Slot("QVariantMap")                               # como QDBusMessage, o PySide entrega um QDBusArgument que não se lê
     def _moved(self, info):
@@ -56,9 +58,9 @@ class PortalUpdate(QObject):
         elif status == DONE:
             self._finish("")
         elif status == EMPTY:
-            self._finish("o repositório não tem versão nova")
+            self._finish(tr("o repositório não tem versão nova"))
         else:
-            self._finish(str(info.get("error_message") or info.get("error") or "o Flatpak não conseguiu atualizar"))
+            self._finish(str(info.get("error_message") or info.get("error") or tr("o Flatpak não conseguiu atualizar")))
 
     def _finish(self, error: str):
         if self.over:
@@ -86,5 +88,5 @@ def per_user(info: str = "/.flatpak-info") -> bool:
 
 def reopen() -> None:
     """Abre a versão que acabou de ser instalada; quem chama fecha esta."""
-    subprocess.Popen(["flatpak-spawn", "--latest-version", "apposoflix"], start_new_session=True,
+    subprocess.Popen(["flatpak-spawn", "--latest-version", "apposoflix"], start_new_session=True, env=clean_env(),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

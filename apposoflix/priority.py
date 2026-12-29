@@ -10,6 +10,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+from .i18n import decimal, tr
+
 GPU_BUSY, CPU_BUSY = 50, 60          # % que já é "outro programa trabalhando" (vídeo no navegador: 10–30%)
 CARDS = Path("/sys/class/drm")
 
@@ -69,7 +71,7 @@ def _ollama_memory() -> int:
 
 
 def _gb(n: float) -> str:
-    return f"{n / 1e9:.1f} GB".replace(".", ",")
+    return decimal(f"{n / 1e9:.1f} GB")
 
 
 def crowded(what: str, need: int = 0) -> str:
@@ -81,12 +83,12 @@ def crowded(what: str, need: int = 0) -> str:
 def _crowded(what: str, need: int) -> str:
     now = measure()
     if what == "cpu":
-        return f"o processador está {now['cpu']:.0f}% ocupado" if now.get("cpu", 0) >= CPU_BUSY else ""
+        return tr("o processador está {0:.0f}% ocupado", now['cpu']) if now.get("cpu", 0) >= CPU_BUSY else ""
     reasons = []
     if now.get("gpu", 0) >= GPU_BUSY:
-        reasons.append(f"a placa de vídeo está {now['gpu']:.0f}% ocupada")
+        reasons.append(tr("a placa de vídeo está {0:.0f}% ocupada", now['gpu']))
     if need and "free" in now:
         need = min(need, int(now["total"] * 0.6))        # modelo maior que a placa: ela nunca teria espaço para ele todo
         if now["free"] < need and now["free"] + _ollama_memory() < need:
-            reasons.append(("" if reasons else "a placa de vídeo ") + f"só tem {_gb(now['free'])} de memória livre (de {_gb(now['total'])})")
-    return " e ".join(reasons)
+            reasons.append(("" if reasons else tr("a placa de vídeo ")) + tr("só tem {0} de memória livre (de {1})", _gb(now['free']), _gb(now['total'])))
+    return tr(" e ").join(reasons)

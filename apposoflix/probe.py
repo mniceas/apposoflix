@@ -6,6 +6,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .i18n import tr
+
 # Legendas de imagem (não viram texto: não entram em MP4)
 IMAGE_SUB_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
 # Áudios que o MP4 não aceita bem (TrueHD só com -strict, alguns DTS…): avisar e sugerir MKV
@@ -38,7 +40,7 @@ class Stream:
     def describe(self) -> str:
         parts = [self.language if self.language != "und" else "?", self.codec]
         if self.channels:
-            parts.append({1: "mono", 2: "estéreo", 6: "5.1", 8: "7.1"}.get(self.channels, f"{self.channels} canais"))
+            parts.append({1: "mono", 2: tr("estéreo"), 6: "5.1", 8: "7.1"}.get(self.channels, tr("{0} canais", self.channels)))
         if self.title:
             parts.append(f"“{self.title}”")
         return " · ".join(parts)
@@ -102,9 +104,9 @@ def probe(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=True).stdout
     except FileNotFoundError as e:
-        raise ProbeError("ffprobe não encontrado (instale o ffmpeg)") from e
+        raise ProbeError(tr("ffprobe não encontrado (instale o ffmpeg)")) from e
     except subprocess.CalledProcessError as e:
-        raise ProbeError(f"não deu para ler {path.name}: {e.stderr.strip()[:200]}") from e
+        raise ProbeError(tr("não deu para ler {0}: {1}", path.name, e.stderr.strip()[:200])) from e
     data = json.loads(out or "{}")
     fmt = data.get("format", {})
     info = MediaInfo(path, float(fmt.get("duration") or 0), int(fmt.get("size") or 0), fmt.get("format_name", ""))

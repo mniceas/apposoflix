@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPlainTextEdit, QPushButton, QVBoxLayout,
 )
+from .i18n import tr
 from .dialogos import MessageBox as QMessageBox, fit, header   # janelas de aviso centralizadas
 
 from . import logbook
@@ -23,41 +24,41 @@ class ReportDialog(QDialog):
         self.logtext = logbook.tail() if logtext is None else logtext
         self.info = logbook.system_info()
         self.url = ""
-        self.setWindowTitle(f"{APP} — Relatar problema")
+        self.setWindowTitle(tr("{0} — Relatar problema", APP))
         fit(self, 760, 720)
         lay = QVBoxLayout(self)
-        header(lay, "tools-report-bug", "Relatar um erro",
-                       "Abre uma <b>issue</b> no GitHub do ApposoFlix, já preenchida, no seu navegador. Lá você confere e "
+        header(lay, "tools-report-bug", tr("Relatar um erro"),
+                       tr("Abre uma <b>issue</b> no GitHub do ApposoFlix, já preenchida, no seu navegador. Lá você confere e "
                        "envia (precisa de uma conta grátis do GitHub). <b>Issues são públicas</b>: nomes de vídeos e pastas, "
-                       "chaves e senhas são trocados no registro, mas dê uma olhada antes de enviar.")
+                       "chaves e senhas são trocados no registro, mas dê uma olhada antes de enviar."))
         form = QFormLayout()
         self.title = QLineEdit(logbook.default_title(error))
-        self.title.setPlaceholderText("o problema em uma frase")
-        form.addRow("Título:", self.title)
+        self.title.setPlaceholderText(tr("o problema em uma frase"))
+        form.addRow(tr("Título:"), self.title)
         self.story = QPlainTextEdit()
-        self.story.setPlaceholderText("O que você estava fazendo, o que esperava e o que aconteceu?")
+        self.story.setPlaceholderText(tr("O que você estava fazendo, o que esperava e o que aconteceu?"))
         self.story.setTabChangesFocus(True)
         self.story.setMaximumHeight(110)
-        form.addRow("O que aconteceu:", self.story)
+        form.addRow(tr("O que aconteceu:"), self.story)
         lay.addLayout(form)
-        self.with_log = QCheckBox("Incluir o erro e o fim do registro (ajuda muito a achar a causa)")
+        self.with_log = QCheckBox(tr("Incluir o erro e o fim do registro (ajuda muito a achar a causa)"))
         self.with_log.setChecked(True)
         lay.addWidget(self.with_log)
-        lay.addWidget(QLabel("Texto que vai para o GitHub:"))
+        lay.addWidget(QLabel(tr("Texto que vai para o GitHub:")))
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
         self.preview.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         lay.addWidget(self.preview, 1)
         row = QHBoxLayout()
-        folder = QPushButton(QIcon.fromTheme("document-open-folder"), "Abrir pasta do registro")
+        folder = QPushButton(QIcon.fromTheme("document-open-folder"), tr("Abrir pasta do registro"))
         folder.setEnabled(logbook.folder is not None)
         folder.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(logbook.folder))))
-        self.copy = QPushButton(QIcon.fromTheme("edit-copy"), "Copiar texto")
+        self.copy = QPushButton(QIcon.fromTheme("edit-copy"), tr("Copiar texto"))
         self.copy.clicked.connect(lambda: QApplication.clipboard().setText(self.preview.toPlainText()))
-        self.send = QPushButton(QIcon.fromTheme("internet-web-browser"), "Continuar no GitHub")
+        self.send = QPushButton(QIcon.fromTheme("internet-web-browser"), tr("Continuar no GitHub"))
         self.send.setDefault(True)
         self.send.clicked.connect(self.open_issue)
-        close = QPushButton("Cancelar")
+        close = QPushButton(tr("Cancelar"))
         close.clicked.connect(self.reject)
         row.addStretch()
         for b in (folder, self.copy, self.send, close):
@@ -82,7 +83,7 @@ class ReportDialog(QDialog):
             self.accept()
         else:
             QApplication.clipboard().setText(self.preview.toPlainText())
-            QMessageBox.warning(self, APP, "Não deu para abrir o navegador. O texto foi copiado: cole em\n"
+            QMessageBox.warning(self, APP, tr("Não deu para abrir o navegador. O texto foi copiado: cole em\n")
                                            + logbook.ISSUES_URL)
 
 
@@ -105,23 +106,23 @@ class ErrorWatcher(QObject):
         if key in self.seen or self.box is not None:      # o mesmo erro repetido não enche a tela
             return
         self.seen.add(key)
-        self._ask("Algo deu errado", "O ApposoFlix encontrou um erro inesperado.",
-                  "Dá para continuar usando, mas o que você acabou de pedir pode não ter sido feito.\n\n"
+        self._ask(tr("Algo deu errado"), tr("O ApposoFlix encontrou um erro inesperado."),
+                  tr("Dá para continuar usando, mas o que você acabou de pedir pode não ter sido feito.\n\n")
                   + logbook.default_title(error), error, None)
 
     def check_last_time(self):
         """O app caiu da última vez?"""
         if logbook.previous_crash:
-            self._ask("O app fechou sozinho", "Da última vez, o ApposoFlix fechou sozinho por causa de um erro.",
-                      "Quer relatar? O registro daquela hora ajuda a achar a causa.",
+            self._ask(tr("O app fechou sozinho"), tr("Da última vez, o ApposoFlix fechou sozinho por causa de um erro."),
+                      tr("Quer relatar? O registro daquela hora ajuda a achar a causa."),
                       logbook.previous_crash, logbook.previous_log)
 
     def _ask(self, title, text, detail, error, logtext):
         parent = QApplication.activeModalWidget() or self.window     # por cima de uma janela já aberta
         box = QMessageBox(QMessageBox.Warning, f"{APP} — {title}", text, QMessageBox.NoButton, parent)
         box.setInformativeText(detail)
-        tell = box.addButton("Relatar problema…", QMessageBox.AcceptRole)
-        box.addButton("Agora não", QMessageBox.RejectRole)
+        tell = box.addButton(tr("Relatar problema…"), QMessageBox.AcceptRole)
+        box.addButton(tr("Agora não"), QMessageBox.RejectRole)
         box.setAttribute(Qt.WA_DeleteOnClose)
         self.box = box
 

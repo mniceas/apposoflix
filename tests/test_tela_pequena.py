@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from apposoflix.i18n import tr
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 # Área da ABA (sem a barra de ferramentas e as abas) em telas comuns
@@ -114,12 +116,12 @@ class TodosOsTamanhosTest(Base):
         self.size(ws, *SIZES["notebook a 125%"])
         self.assertTrue(ws.output_box.isHidden(), "a saída vira uma linha de resumo")
         self.assertFalse(ws.out_summary.isHidden())
-        self.assertIn("Saída:", ws.out_summary_text.text())
+        self.assertIn(tr("<b>Saída:</b> ").strip(), ws.out_summary_text.text())
         self.assertTrue(ws.info.isHidden(), "a coluna de informações fecha sozinha")
         self.assertTrue(ws.fix_bar.more.isVisible(), "o painel da verificação vira uma linha com “Ver o que falta”")
         self.assertIn("(2)", ws.fix_bar.more.text())
-        self.assertEqual(ws.mark_subs.text(), "Desmarcar todas as legendas")     # o texto continua (na dica)
-        self.assertIn("Desmarcar todas as legendas", ws.mark_subs.toolTip())
+        self.assertEqual(ws.mark_subs.text(), tr("Desmarcar todas as legendas"))     # o texto continua (na dica)
+        self.assertIn(tr("Desmarcar todas as legendas"), ws.mark_subs.toolTip())
         self.size(ws, *SIZES["Full HD"])
         self.assertFalse(ws.output_box.isHidden())
         self.assertFalse(ws.info.isHidden(), "fechou sozinha: abre sozinha")
@@ -144,7 +146,7 @@ class TodosOsTamanhosTest(Base):
         self.assertTrue(d.isAncestorOf(ws.out_mode))
         self.assertTrue(d.isAncestorOf(ws.replace), "lixeira junto das opções de saída")
         ws.replace.setChecked(True)
-        self.assertIn("original vai para a lixeira", ws.out_summary_text.text())
+        self.assertIn(tr("original vai para a lixeira"), ws.out_summary_text.text())
         d.close()
         self.size(ws, *SIZES["Full HD"])
         self.assertTrue(ws.output_box.isAncestorOf(ws.out_mode), "as opções voltam para o painel")

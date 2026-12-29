@@ -16,6 +16,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .i18n import tr
 from . import __version__
 
 REPO = "mniceas/apposoflix"
@@ -59,14 +60,14 @@ def latest(api: str = API, timeout: float = 10) -> Release:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.loads(r.read())
     except urllib.error.HTTPError as e:
-        raise UpdateError(f"o GitHub respondeu {e.code}") from e
+        raise UpdateError(tr("o GitHub respondeu {0}", e.code)) from e
     except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise UpdateError("sem conexão com o GitHub") from e
+        raise UpdateError(tr("sem conexão com o GitHub")) from e
     except ValueError as e:
-        raise UpdateError("resposta estranha do GitHub") from e
+        raise UpdateError(tr("resposta estranha do GitHub")) from e
     tag = str(data.get("tag_name") or "")
     if not version_tuple(tag):
-        raise UpdateError("o GitHub não disse a versão")
+        raise UpdateError(tr("o GitHub não disse a versão"))
     assets = [Asset(str(a.get("name", "")), str(a.get("browser_download_url", "")), int(a.get("size") or 0),
                     str(a.get("digest") or "").removeprefix("sha256:")) for a in data.get("assets") or []]
     return Release(tag.lstrip("v"), str(data.get("html_url") or RELEASES), str(data.get("body") or ""), assets)
@@ -113,13 +114,13 @@ def download(asset: Asset, folder: Path, progress=None, should_stop=lambda: Fals
                     progress(got / total)
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         part.unlink(missing_ok=True)
-        raise UpdateError(f"o download falhou: {e}") from e
+        raise UpdateError(tr("o download falhou: {0}", e)) from e
     except UpdateError:
         part.unlink(missing_ok=True)
         raise
     if asset.sha256 and digest.hexdigest() != asset.sha256.lower():
         part.unlink(missing_ok=True)
-        raise UpdateError("o arquivo baixado não confere com o da release (SHA-256 diferente): não foi instalado")
+        raise UpdateError(tr("o arquivo baixado não confere com o da release (SHA-256 diferente): não foi instalado"))
     part.replace(dest)
     return dest
 

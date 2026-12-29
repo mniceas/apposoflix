@@ -11,6 +11,7 @@ import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from .i18n import tr
 from . import mkvindex
 from .match import TEMP_MARK, Pair, _match_key, _same_name, _walk
 from .naming import VIDEO_EXTS, episode_key, is_main
@@ -31,7 +32,7 @@ class Choice:
 
     def label(self) -> str:
         t = self.track
-        extra = [", ".join(self.formats)] + (["forçada"] if t.forced else []) + (["SDH"] if t.sdh else [])
+        extra = [", ".join(self.formats)] + ([tr("forçada")] if t.forced else []) + (["SDH"] if t.sdh else [])
         name = f" “{t.orig_title}”" if t.orig_title else ""
         return f"{language_name(t.language) or t.language} · {' · '.join(extra)}{name}"
 
@@ -119,7 +120,7 @@ def bring(info: MediaInfo, keys: set[tuple] | None, folder: Path) -> list[Track]
 
 def move_out(t: Track, info: MediaInfo, file: Path | None) -> None:
     """Uma faixa de dentro de `info` passa a ser "de outro vídeo". file: a legenda já extraída."""
-    t.origin = ("outro vídeo", *next((key for key, x in tracks_of(info) if x.stream == t.stream), (t.kind, t.language, t.forced, t.sdh, 1)))
+    t.origin = (tr("outro vídeo"), *next((key for key, x in tracks_of(info) if x.stream == t.stream), (t.kind, t.language, t.forced, t.sdh, 1)))
     t.donor, t.slot, t.offset, t.scale, t.segments = info, (), 0.0, 1.0, ()
     t.unsure = True                 # até a comparação do som dar certeza
     if t.kind == "audio":
@@ -157,7 +158,7 @@ def extract(info: MediaInfo, subs: list[Track], folder: Path) -> dict[int, Path]
             r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(info.path), *slow],
                                capture_output=True, text=True, timeout=1800)
             if r.returncode != 0:
-                raise RuntimeError(r.stderr.strip()[-200:] or "não deu para tirar a legenda do outro vídeo")
+                raise RuntimeError(r.stderr.strip()[-200:] or tr("não deu para tirar a legenda do outro vídeo"))
         for t in subs:
             dst = folder / f"{info.path.stem} [faixa {t.stream}].{t.language}{small[t.stream].suffix}"
             shutil.copyfile(small[t.stream], dst)

@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import uuid
 
+from .i18n import tr
 from .naming import LANGUAGES, OTHER_NAMES, EpisodeKey, SubTags, full_portuguese, guess_language, PREFERRED, is_main, prefers_sdh, same_language, series_name, subtitle_variant, title_name
 from . import tracknames
 from .probe import IMAGE_SUB_CODECS, MP4_BAD_AUDIO, MediaInfo
@@ -57,7 +58,7 @@ def language_name(key: str) -> str:
     return OTHER_NAMES.get(key, key)
 
 
-FORMAT_NAMES = {"hdmv_pgs_subtitle": "PGS (imagem)", "dvd_subtitle": "VobSub (imagem)", "subrip": "srt"}
+FORMAT_NAMES = {"hdmv_pgs_subtitle": tr("PGS (imagem)"), "dvd_subtitle": tr("VobSub (imagem)"), "subrip": "srt"}
 
 
 @dataclass
@@ -107,9 +108,9 @@ class Track:
         """Nome para a faixa sem nome: o idioma em português (+ forçada/SDH). "" = sem idioma conhecido (e não é arquivo)."""
         t = title_name(self.language)
         if not t:
-            return ("Áudio" if self.kind == "audio" else "Legenda") if self.external else ""
+            return (tr("Áudio") if self.kind == "audio" else tr("Legenda")) if self.external else ""
         if self.kind == "subtitle" and self.forced:
-            t += " (forçada)"
+            t += tr(" (forçada)")
         if self.kind == "subtitle" and self.sdh:
             t += " (SDH)"
         return t
@@ -123,7 +124,7 @@ class Track:
             return self.path.suffix.lower().lstrip(".")
         parts = [FORMAT_NAMES.get(self.codec, self.codec)]
         if self.channels:
-            parts.append({1: "mono", 2: "estéreo", 6: "5.1", 8: "7.1"}.get(self.channels, f"{self.channels} canais"))
+            parts.append({1: "mono", 2: tr("estéreo"), 6: "5.1", 8: "7.1"}.get(self.channels, tr("{0} canais", self.channels)))
         return " ".join(parts)
 
 
@@ -294,6 +295,11 @@ def detect_charset(path: Path) -> str:
 TEMPLATE_FIELDS = ("name", "serie", "ep", "pasta")
 
 
+def fill_fields(template: str, values: dict) -> str:
+    """Os campos valem em português e em inglês: {serie} = {show}, {pasta} = {folder}."""
+    return template.format(**values, show=values["serie"], folder=values["pasta"])
+
+
 def _fill(template: str, src: Path, key: EpisodeKey | None) -> str:
     """Preenche {name}, {serie}, {ep}, {pasta}. Sem episódio reconhecido, {ep} some (filmes)."""
     values = {"name": src.stem, "serie": series_name(src), "pasta": src.parent.name,
@@ -301,7 +307,7 @@ def _fill(template: str, src: Path, key: EpisodeKey | None) -> str:
                     + (f" - pt{key.part}" if key.part else "") if key else ""}
     if not key and "{ep}" in template:
         return src.stem  # sem número de episódio o padrão "série + episódio" não faz sentido
-    text = template.format(**values)
+    text = fill_fields(template, values)
     text = re.sub(r"[/\\:*?\"<>|]+", " ", text)   # caracteres que o NTFS/Windows não aceitam
     return re.sub(r"\s+", " ", text).strip(" .") or src.stem
 
@@ -421,7 +427,7 @@ def space_problems(plans: list["Plan"], opt: Options, margin: int = 2 * 1024**3)
     for probe_dir, total in need.values():
         free = shutil.disk_usage(probe_dir).free
         if total + margin > free:
-            out.append(f"{probe_dir}: precisa de ~{total / 1024**3:.1f} GB e tem {free / 1024**3:.1f} GB livres")
+            out.append(tr("{0}: precisa de ~{1:.1f} GB e tem {2:.1f} GB livres", probe_dir, total / 1024**3, free / 1024**3))
     return out
 
 
@@ -461,7 +467,7 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
                 original=original)
     w, err = plan.warnings, plan.errors
     if out == info.path != original:
-        err.append(f"o arquivo novo ficaria no lugar de {out.name}, de onde vem a imagem: mude o nome ou a pasta")
+        err.append(tr("o arquivo novo ficaria no lugar de {0}, de onde vem a imagem: mude o nome ou a pasta", out.name))
 
     args = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-nostats"]
     if opt.video == "av1" and opt.av1_encoder == "av1_vaapi":
@@ -481,27 +487,27 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
             continue
         name = t.path.name if t.external else f"{language_name(t.language)} {t.describe_format()}"
         if t.kind == "subtitle" and mp4 and t.image:
-            w.append(f"legenda de imagem ({name}) não cabe em MP4: ficou de fora (use MKV" + (", ou botão direito nela → Transformar em texto)" if t.codec in ("hdmv_pgs_subtitle", "pgssub", "sup") else ")"))
+            w.append(tr("legenda de imagem ({0}) não cabe em MP4: ficou de fora (use MKV", name) + (tr(", ou botão direito nela → Transformar em texto)") if t.codec in ("hdmv_pgs_subtitle", "pgssub", "sup") else ")"))
             continue
         if t.kind == "audio" and mp4 and t.codec in MP4_BAD_AUDIO:
-            err.append(f"o áudio {name} não é compatível com MP4 (use MKV para não recomprimir)")
+            err.append(tr("o áudio {0} não é compatível com MP4 (use MKV para não recomprimir)", name))
         if t.kind == "audio":
             src = f"0:{t.stream}"
             if t.donor is not None:
                 if not t.path.exists():
-                    err.append(f"o vídeo de onde vem o áudio não existe mais: {t.path.name}")
+                    err.append(tr("o vídeo de onde vem o áudio não existe mais: {0}", t.path.name))
                     continue
                 if t.path == out != original:
-                    err.append(f"o arquivo novo ficaria no lugar de {t.path.name}, de onde vem um dos áudios: mude o nome ou a pasta")
+                    err.append(tr("o arquivo novo ficaria no lugar de {0}, de onde vem um dos áudios: mude o nome ou a pasta", t.path.name))
                 args += ["-i", str(t.path)]
                 src = f"{next_input}:{t.stream}"
                 next_input += 1
                 plan.extra_size += int(info.duration * 80_000)       # até ~640 kbps
             if t.scale != 1:
-                w.append(f"o áudio {name} foi recomprimido (vinha de uma versão com outra velocidade)")
+                w.append(tr("o áudio {0} foi recomprimido (vinha de uma versão com outra velocidade)", name))
         elif t.external:
             if not t.path.exists():
-                err.append(f"a legenda {t.path.name} não existe mais")
+                err.append(tr("a legenda {0} não existe mais", t.path.name))
                 continue
             if t.retimed and not t.image:
                 dst = workfile(f"{len(plan.prepare)}{t.path.suffix.lower()}")
@@ -509,7 +515,7 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
                 shifted_ext[id(t)] = t.path.suffix.lower()
                 args += ["-sub_charenc", "UTF-8", "-i", str(dst)]
             elif t.offset and t.offset < 0:
-                err.append(f"não dá para adiantar a legenda de imagem {t.path.name} (só atrasar)")
+                err.append(tr("não dá para adiantar a legenda de imagem {0} (só atrasar)", t.path.name))
                 continue
             else:
                 if not t.image:
@@ -533,24 +539,24 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
                 args += ["-itsoffset", f"{t.offset:.3f}", "-i", str(info.path)]
                 src = f"{next_input}:{t.stream}"
             else:
-                err.append(f"não dá para adiantar a legenda de imagem {name} (só atrasar)")
+                err.append(tr("não dá para adiantar a legenda de imagem {0} (só atrasar)", name))
                 continue
             next_input += 1
         else:
             src = f"0:{t.stream}"
         (audios if t.kind == "audio" else subs).append((t, src))
         if t.kind == "subtitle" and mp4 and t.codec in ("ass", "ssa"):
-            w.append(f"{name}: em MP4 a legenda ASS perde cores, posições e fontes")
+            w.append(tr("{0}: em MP4 a legenda ASS perde cores, posições e fontes", name))
 
     if info.audios and not audios:
-        err.append("nenhuma faixa de áudio marcada (o vídeo ficaria mudo)")
+        err.append(tr("nenhuma faixa de áudio marcada (o vídeo ficaria mudo)"))
     dropped = [t for t in tracks if t.kind == "audio" and not t.keep]
     if dropped and audios:
-        w.append("áudios removidos: " + ", ".join(f"{language_name(t.language)} {t.describe_format()}" for t in dropped))
+        w.append(tr("áudios removidos: ") + ", ".join(f"{language_name(t.language)} {t.describe_format()}" for t in dropped))
 
     videos = info.videos
     if not videos:
-        err.append("o arquivo não tem vídeo")
+        err.append(tr("o arquivo não tem vídeo"))
     maps = ["-map", f"0:{videos[0].index}"] if opt.video == "av1" and videos else \
            [x for v in videos for x in ("-map", f"0:{v.index}")]
     for _, src in audios + subs:
@@ -558,7 +564,7 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
     if not mp4 and info.attachments:
         maps += ["-map", "0:t?"]   # fontes das legendas ASS: só no MKV
     elif mp4 and info.attachments:
-        w.append("MP4 não guarda os anexos (fontes) do vídeo")
+        w.append(tr("MP4 não guarda os anexos (fontes) do vídeo"))
     where = "0" if chapters else "-1"
     if isinstance(chapters, list) and chapters:
         dst = workfile("capitulos.txt")
@@ -571,10 +577,10 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
     if opt.video == "av1" and videos:
         args += video_codec(videos[0], opt)
         if videos[0].dolby_only:
-            err.append("este Dolby Vision (perfil 5) não dá para comprimir: as cores sairiam erradas. Deixe em “Não (sem perda)”")
+            err.append(tr("este Dolby Vision (perfil 5) não dá para comprimir: as cores sairiam erradas. Deixe em “Não (sem perda)”"))
         elif videos[0].dolby:
-            w.append("o Dolby Vision fica; o HDR10+, se houver, se perde" if keeps_dolby(videos[0], opt) else
-                     "a compressão tira o Dolby Vision (e o HDR10+, se houver); o HDR comum fica")
+            w.append(tr("o Dolby Vision fica; o HDR10+, se houver, se perde") if keeps_dolby(videos[0], opt) else
+                     tr("a compressão tira o Dolby Vision (e o HDR10+, se houver); o HDR comum fica"))
     else:
         args += ["-c:v", "copy"]
         if mp4 and videos and videos[0].codec == "hevc":
@@ -638,7 +644,7 @@ def keep_languages(tracks: list[Track], audio: set[str], subtitles: set[str]) ->
     if audios and not any(t.keep for t in audios):
         keep = next((t for t in audios if t.default), audios[0])
         keep.keep = True
-        notes.append(f"sem áudio nos idiomas escolhidos: ficou o {language_name(keep.language) or keep.language}")
+        notes.append(tr("sem áudio nos idiomas escolhidos: ficou o {0}", language_name(keep.language) or keep.language))
     for kind in ("audio", "subtitle"):
         for t in tracks:
             if t.kind == kind and t.default and not t.keep:

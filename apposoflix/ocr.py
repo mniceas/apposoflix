@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .i18n import tr
 from . import mkvindex
 from .memo import Memo
 from .plan import Track
@@ -108,10 +109,10 @@ class Tesseract:
         folder = find_tessdata(lang) if lang else None
         lib = _library()
         if lib is None:
-            raise OcrError("falta a biblioteca do Tesseract (no Fedora: sudo dnf install tesseract)")
+            raise OcrError(tr("falta a biblioteca do Tesseract (no Fedora: sudo dnf install tesseract)"))
         if folder is None:
-            raise OcrError(f"faltam os dados do Tesseract para o idioma “{language}”"
-                           + (f" (no Fedora: sudo dnf install tesseract-langpack-{lang})" if lang else ""))
+            raise OcrError(tr("faltam os dados do Tesseract para o idioma “{0}”", language)
+                           + (tr(" (no Fedora: sudo dnf install tesseract-langpack-{0})", lang) if lang else ""))
         lib.TessBaseAPICreate.restype = ctypes.c_void_p
         lib.TessBaseAPIInit3.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
         lib.TessBaseAPISetPageSegMode.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -126,7 +127,7 @@ class Tesseract:
         self.lib, self.api = lib, lib.TessBaseAPICreate()
         if lib.TessBaseAPIInit3(self.api, str(folder).encode(), lang.encode()) != 0:
             lib.TessBaseAPIDelete(self.api)
-            raise OcrError("o Tesseract não abriu os dados do idioma")
+            raise OcrError(tr("o Tesseract não abriu os dados do idioma"))
         lib.TessBaseAPISetVariable(self.api, b"debug_file", b"/dev/null")
         lib.TessBaseAPISetPageSegMode(self.api, 6)        # um bloco de texto
 
@@ -170,7 +171,7 @@ def read_sup(data: bytes) -> list[Picture]:
     current: Picture | None = None
     while pos + 13 <= len(data):
         if data[pos:pos + 2] != b"PG":
-            raise OcrError("a legenda de imagem está em um formato que não sei ler")
+            raise OcrError(tr("a legenda de imagem está em um formato que não sei ler"))
         stamp, kind, size = struct.unpack(">I4xBH", data[pos + 2:pos + 13])
         body = data[pos + 13:pos + 13 + size]
         pos += 13 + size
@@ -270,7 +271,7 @@ def pgs_pictures(info: MediaInfo, track: Track, ffmpeg: str = "ffmpeg") -> list[
 
 def _read_pictures(info: MediaInfo, track: Track, ffmpeg: str) -> list[Picture]:
     if not is_pgs(track):
-        raise OcrError("só sei ler legenda de imagem do tipo PGS (Blu-ray)")
+        raise OcrError(tr("só sei ler legenda de imagem do tipo PGS (Blu-ray)"))
     if track.external:
         return read_sup(track.path.read_bytes())
     with tempfile.TemporaryDirectory(prefix="apposoflix-pgs-") as d:
@@ -281,7 +282,7 @@ def _read_pictures(info: MediaInfo, track: Track, ffmpeg: str) -> list[Picture]:
         r = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", str(info.path), "-map", f"0:{track.stream}",
                             "-c", "copy", "-f", "sup", str(dst)], capture_output=True, text=True, timeout=900)
         if r.returncode != 0:
-            raise OcrError(r.stderr.strip()[-200:] or "não deu para ler a legenda de imagem")
+            raise OcrError(r.stderr.strip()[-200:] or tr("não deu para ler a legenda de imagem"))
         return read_sup(dst.read_bytes())
 
 
@@ -374,5 +375,5 @@ def _ocr_track(info: MediaInfo, track: Track, progress, should_stop, limit: int)
             else:
                 out.append(Cue(pic.start, pic.end, text))
     if not out:
-        raise OcrError("não reconheci texto nessa legenda de imagem")
+        raise OcrError(tr("não reconheci texto nessa legenda de imagem"))
     return out

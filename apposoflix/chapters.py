@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import re
 
+from .i18n import tr
+
 Mark = tuple[float, str]              # (segundos, nome ou "")
 
-_WORDS = (("Abertura", r"intro(?:duction)?|opening(?: credits| theme)?|op|main titles?"), ("Encerramento", r"ending(?: theme)?|outro|ed"),
-          ("Créditos", r"(?:end |closing |ending )?credits"), ("Recapitulação", r"recap|previously(?: on)?"), ("Prólogo", r"prologue|cold open"),
-          ("Epílogo", r"epilogue"), ("Prévia", r"(?:next(?: episode)? )?preview|next(?: episode)?"), ("Vinheta", r"eye-?catch"),
-          ("Episódio", r"episode|main"), ("Cena pós-créditos", r"post[- ]credits?(?: scene)?"))
-_NUMBERED = {"part": "Parte", "chapter": "Capítulo", "scene": "Cena", "act": "Ato"}
+_WORDS = ((tr("Abertura"), r"intro(?:duction)?|opening(?: credits| theme)?|op|main titles?"), (tr("Encerramento"), r"ending(?: theme)?|outro|ed"),
+          (tr("Créditos"), r"(?:end |closing |ending )?credits"), (tr("Recapitulação"), r"recap|previously(?: on)?"), (tr("Prólogo"), r"prologue|cold open"),
+          (tr("Epílogo"), r"epilogue"), (tr("Prévia"), r"(?:next(?: episode)? )?preview|next(?: episode)?"), (tr("Vinheta"), r"eye-?catch"),
+          (tr("Episódio"), r"episode|main"), (tr("Cena pós-créditos"), r"post[- ]credits?(?: scene)?"))
+_NUMBERED = {"part": tr("Parte"), "chapter": tr("Capítulo"), "scene": tr("Cena"), "act": tr("Ato")}
 
 
 def portuguese(name: str) -> str:

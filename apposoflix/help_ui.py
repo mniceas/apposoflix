@@ -14,13 +14,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .i18n import LANG, tr
 from . import tema
 
-PAGES_DIR = Path(__file__).parent / "ajuda"
+IMAGES_DIR = Path(__file__).parent / "ajuda"
+PAGES_DIR = IMAGES_DIR if LANG == "pt" else IMAGES_DIR / LANG         # as telas são as mesmas quando não há outra no idioma
 WIKI_URL = "https://github.com/mniceas/apposoflix/wiki"
-ORDER = ("Home", "Novidades", "Instalação", "Primeiros passos", "Faixas e idiomas", "Buscar e sincronizar legendas",
-         "Traduzir e transcrever", "Organizar a biblioteca", "Verificar os vídeos", "Formatos e compressão", "Configurações",
-         "Atalhos de teclado", "Dúvidas e problemas", "Desenvolvimento")
+ORDER = ("Home", tr("Novidades"), tr("Instalação"), tr("Primeiros passos"), tr("Faixas e idiomas"), tr("Buscar e sincronizar legendas"),
+         tr("Traduzir e transcrever"), tr("Organizar a biblioteca"), tr("Verificar os vídeos"), tr("Formatos e compressão"), tr("Configurações"),
+         tr("Atalhos de teclado"), tr("Dúvidas e problemas"), tr("Desenvolvimento"))
 _LINK = re.compile(r"\[\[(.+?)\]\]")
 
 
@@ -29,7 +31,7 @@ def page_file(name: str) -> Path:
 
 
 def title_of(name: str) -> str:
-    return "Início" if name == "Home" else name
+    return tr("Início") if name == "Home" else name
 
 
 def pages() -> dict[str, str]:
@@ -52,7 +54,7 @@ class PageView(QTextBrowser):
 
     def loadResource(self, kind, url):
         if kind == QTextDocument.ImageResource.value or kind == QTextDocument.ImageResource:
-            img = QImage(str(PAGES_DIR / Path(url.path()).name))
+            img = QImage(str(next(f for f in (PAGES_DIR / Path(url.path()).name, IMAGES_DIR / Path(url.path()).name) if f.is_file() or f.parent == IMAGES_DIR)))
             width = max(self.viewport().width() - 40, 200)
             return img.scaledToWidth(width, Qt.SmoothTransformation) if img.width() > width else img
         return super().loadResource(kind, url)
@@ -62,12 +64,12 @@ class HelpWindow(QDialog):
     def __init__(self, parent=None, page: str = "Home"):
         super().__init__(parent)
         tema.links(self)
-        self.setWindowTitle("ApposoFlix — Documentação")
+        self.setWindowTitle(tr("ApposoFlix — Documentação"))
         self.setWindowFlag(Qt.Window)                  # fica ao lado da janela principal, sem travar o app
         self.pages = pages()
         self.current = ""
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Procurar na documentação")
+        self.search.setPlaceholderText(tr("Procurar na documentação"))
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter)
         self.search.returnPressed.connect(self._next)
@@ -79,7 +81,7 @@ class HelpWindow(QDialog):
             item.setSizeHint(QSize(0, 32))
             self.nav.addItem(item)
         self.nav.currentItemChanged.connect(lambda item, _old: item and self.open_page(item.data(Qt.UserRole)))
-        self.nothing = QLabel("Nenhuma página fala disso.")
+        self.nothing = QLabel(tr("Nenhuma página fala disso."))
         self.nothing.setWordWrap(True)
         self.nothing.hide()
         self.view = PageView()
@@ -91,8 +93,8 @@ class HelpWindow(QDialog):
         side.addWidget(self.search)
         side.addWidget(self.nothing)
         side.addWidget(self.nav, 1)
-        web = QPushButton(QIcon.fromTheme("internet-web-browser"), "Abrir na internet")
-        web.setToolTip("A mesma página na wiki do GitHub, que pode estar mais atualizada")
+        web = QPushButton(QIcon.fromTheme("internet-web-browser"), tr("Abrir na internet"))
+        web.setToolTip(tr("A mesma página na wiki do GitHub, que pode estar mais atualizada"))
         web.setAutoDefault(False)
         web.clicked.connect(lambda: QDesktopServices.openUrl(self.web_url()))
         side.addWidget(web)
@@ -141,7 +143,9 @@ class HelpWindow(QDialog):
             bar.setValue(round(at * bar.maximum()))
 
     def web_url(self) -> QUrl:
-        return QUrl(WIKI_URL if self.current == "Home" else f"{WIKI_URL}/{self.current.replace(' ', '-')}")
+        if self.current == "Home":
+            return QUrl(WIKI_URL if LANG == "pt" else f"{WIKI_URL}/English")
+        return QUrl(f"{WIKI_URL}/{self.current.replace(' ', '-')}")
 
     def _link(self, url: QUrl):
         if url.scheme() == "pagina":

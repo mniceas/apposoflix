@@ -11,6 +11,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from .i18n import tr
 from . import __version__
 
 
@@ -43,16 +44,16 @@ _TESS = "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/"
 _HF = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
 
 EXTRAS: dict[str, Extra] = {e.key: e for e in (
-    Extra("whisper", "Modelo de transcrição large-v3-turbo",
-          "Gera legenda pelo áudio e descobre o idioma do áudio. Baixado na primeira transcrição.",
+    Extra("whisper", tr("Modelo de transcrição large-v3-turbo"),
+          tr("Gera legenda pelo áudio e descobre o idioma do áudio. Baixado na primeira transcrição."),
           (Package(_HF + "ggml-large-v3-turbo.bin",
                    "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69", 1_624_555_275),), "whisper", file="ggml-large-v3-turbo.bin"),
-    Extra("hindi", "Modelo de transcrição para hindi",
-          "Legenda em português pelo áudio de vídeos em hindi: bem mais fiel. Nos outros idiomas o modelo comum basta.",
+    Extra("hindi", tr("Modelo de transcrição para hindi"),
+          tr("Legenda em português pelo áudio de vídeos em hindi: bem mais fiel. Nos outros idiomas o modelo comum basta."),
           (Package(_HF + "ggml-large-v3-q5_0.bin",
                    "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1", 1_081_140_203),), "whisper", file="ggml-large-v3-q5_0.bin"),
-    Extra("leitura", "Leitura de legendas de imagem",
-          "Transforma legendas de Blu-ray em texto: português, inglês, espanhol, francês, alemão e italiano.",
+    Extra("leitura", tr("Leitura de legendas de imagem"),
+          tr("Transforma legendas de Blu-ray em texto: português, inglês, espanhol, francês, alemão e italiano."),
           tuple(Package(f"{_TESS}{lang}.traineddata", sha, size) for lang, sha, size in (
               ("por", "c4932b937207a9514b7514d518b931a99938c02a28a5a5a553f8599ed58b7deb", 1_982_756),
               ("eng", "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2", 4_113_088),
@@ -128,13 +129,13 @@ def _fetch(pkg: Package, dest: Path, progress, done: int, total: int, should_sto
         raise
     except OSError as e:
         part.unlink(missing_ok=True)
-        raise ExtraError(f"o download falhou: {e}") from e
+        raise ExtraError(tr("o download falhou: {0}", e)) from e
     if pkg.sha256 and digest.hexdigest() != pkg.sha256:
         part.unlink(missing_ok=True)
-        raise ExtraError("o arquivo baixado não confere (SHA-256 diferente): não foi instalado")
+        raise ExtraError(tr("o arquivo baixado não confere (SHA-256 diferente): não foi instalado"))
     if pkg.size and part.stat().st_size < pkg.size * 0.9:
         part.unlink(missing_ok=True)
-        raise ExtraError("o download veio incompleto")
+        raise ExtraError(tr("o download veio incompleto"))
     part.replace(dest)
     return done
 
@@ -156,7 +157,7 @@ def install(key: str, progress=None, should_stop=lambda: False) -> None:
 
 def remove(key: str) -> None:
     if not removable(key):
-        raise ExtraError("não foi baixado pelo app: fica como está")
+        raise ExtraError(tr("não foi baixado pelo app: fica como está"))
     if EXTRAS[key].kind == "leitura":
         for f in _tess_files(key):
             f.unlink()

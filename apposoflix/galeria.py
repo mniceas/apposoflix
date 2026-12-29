@@ -6,6 +6,7 @@ from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QFrame, QListView, QListWidget, QListWidgetItem
 
+from .i18n import tr
 from . import tema
 
 THUMB = QSize(104, 58)
@@ -76,7 +77,7 @@ class SchemeGallery(QListWidget):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
         self.viewport().setAutoFillBackground(False)               # o fundo é o do cartão
-        self.setAccessibleName("Esquema de cores")
+        self.setAccessibleName(tr("Esquema de cores"))
         self.setMinimumWidth(2 * (THUMB.width() + 16))
         self.cell = QSize(THUMB.width() + 16, THUMB.height() + self.fontMetrics().height() + 18)
         self.setGridSize(self.cell)

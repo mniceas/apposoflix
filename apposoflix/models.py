@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, QThread, Signal
 
+from .i18n import tr
 from . import logbook
 
 EXTRA = "extra:"              # nome do trabalho para um extra (extras.EXTRAS), não um modelo do Ollama

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QPlainTextEdit, QPushButton, QSizePolicy, QTableView, QVBoxLayout, QWidget)
 
+from .i18n import decimal, tr
 from . import dialogos, subedit, tema
 from .cartao import Splitter
 from .chapters import seconds
@@ -33,7 +34,7 @@ def many(n: int, one: str, more: str) -> str:
 
 
 class LinesModel(QAbstractTableModel):
-    HEAD = ("Nº", "Começa", "Termina", "Fala", "Conferir")
+    HEAD = (tr("Nº"), tr("Começa"), tr("Termina"), tr("Fala"), tr("Conferir"))
 
     def __init__(self, lines: list[Line]):
         super().__init__()
@@ -118,7 +119,7 @@ class Wave(QWidget):
         super().__init__()
         self.setMinimumHeight(64)
         self.setMouseTracking(True)
-        self.setToolTip("O som em volta da fala. Arraste as bordas para mudar quando ela aparece e some.")
+        self.setToolTip(tr("O som em volta da fala. Arraste as bordas para mudar quando ela aparece e some."))
         self.near: list[tuple[float, float]] = []
         self.start = self.end = self.at = 0.0
         self.span, self.sound, self.drag = 1.0, [], ""
@@ -188,19 +189,19 @@ class ShiftDialog(QDialog):
 
     def __init__(self, parent, picked: int, first: int, total: int):
         super().__init__(parent)
-        self.setWindowTitle("ApposoFlix — Mudar o tempo")
+        self.setWindowTitle(tr("ApposoFlix — Mudar o tempo"))
         lay = QVBoxLayout(self)
-        dialogos.header(lay, "chronometer", "Mudar o tempo", "Valor positivo: as falas aparecem depois. Negativo: antes.")
+        dialogos.header(lay, "chronometer", tr("Mudar o tempo"), tr("Valor positivo: as falas aparecem depois. Negativo: antes."))
         self.by = QDoubleSpinBox()
         self.by.setRange(-3600, 3600)
         self.by.setDecimals(2)
         self.by.setSingleStep(0.1)
-        self.by.setSuffix(" s")
+        self.by.setSuffix(tr(" s"))
         lay.addWidget(self.by)
         self.which = QComboBox()
-        self.which.addItem("Só a selecionada" if picked == 1 else f"Só as {picked} selecionadas", "picked")
-        self.which.addItem(f"Da fala {first} em diante", "after")
-        self.which.addItem(f"Todas as {total} falas", "all")
+        self.which.addItem(tr("Só a selecionada") if picked == 1 else tr("Só as {0} selecionadas", picked), "picked")
+        self.which.addItem(tr("Da fala {0} em diante", first), "after")
+        self.which.addItem(tr("Todas as {0} falas", total), "all")
         self.which.setCurrentIndex(0 if picked > 1 else 1)
         lay.addWidget(self.which)
         box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -216,7 +217,7 @@ class LinesEditor(QDialog):
     def __init__(self, parent, name: str, doc: Document, info, audio, save: Callable, others=(), look: Callable | None = None):
         super().__init__(parent)
         tema.links(self)
-        self.setWindowTitle(f"ApposoFlix — Falas de {name}")
+        self.setWindowTitle(tr("ApposoFlix — Falas de {0}", name))
         self.doc, self.info, self.audio, self.save_to, self.others, self.look = doc, info, audio, save, list(others), look
         self.model = LinesModel(doc.lines)
         self.saved = doc.lines                   # a lista como está no arquivo (as listas nunca mudam por dentro)
@@ -244,10 +245,10 @@ class LinesEditor(QDialog):
         self.note.setTextFormat(Qt.PlainText)
         foot.addWidget(self.note, 1)
         self.box = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Close)
-        self.box.button(QDialogButtonBox.Save).setText("Salvar")
-        self.box.button(QDialogButtonBox.Save).setToolTip("Grava numa cópia (Ctrl+S). O arquivo original não muda.")
+        self.box.button(QDialogButtonBox.Save).setText(tr("Salvar"))
+        self.box.button(QDialogButtonBox.Save).setToolTip(tr("Grava numa cópia (Ctrl+S). O arquivo original não muda."))
         self.box.button(QDialogButtonBox.Save).clicked.connect(self.save)
-        self.box.button(QDialogButtonBox.Close).setText("Fechar")
+        self.box.button(QDialogButtonBox.Close).setText(tr("Fechar"))
         self.box.rejected.connect(self.reject)
         for b in self.findChildren(QPushButton):
             b.setAutoDefault(False)
@@ -277,16 +278,16 @@ class LinesEditor(QDialog):
 
     def _tools(self):
         row = QHBoxLayout()
-        self.undo_btn = self._button("edit-undo", "", "Desfazer (Ctrl+Z)", self.undo, row)
-        self.redo_btn = self._button("edit-redo", "", "Refazer (Ctrl+Shift+Z)", self.redo, row)
-        self.add_btn = self._button("list-add", "Adicionar", "Uma fala vazia depois da selecionada", self.add, row)
-        self.split_btn = self._button("split", "Dividir", "Em duas, onde está o cursor no texto (sem cursor no meio, na quebra de linha)", self.split, row)
-        self.join_btn = self._button("merge", "Juntar", "As selecionadas numa só; com uma só, junta com a seguinte", self.join, row)
-        self.drop_btn = self._button("list-remove", "Apagar", "Apaga as selecionadas (Del)", self.drop, row)
-        self.shift_btn = self._button("chronometer", "Mudar o tempo…", "Adianta ou atrasa várias falas de uma vez", self.shift, row)
+        self.undo_btn = self._button("edit-undo", "", tr("Desfazer (Ctrl+Z)"), self.undo, row)
+        self.redo_btn = self._button("edit-redo", "", tr("Refazer (Ctrl+Shift+Z)"), self.redo, row)
+        self.add_btn = self._button("list-add", tr("Adicionar"), tr("Uma fala vazia depois da selecionada"), self.add, row)
+        self.split_btn = self._button("split", tr("Dividir"), tr("Em duas, onde está o cursor no texto (sem cursor no meio, na quebra de linha)"), self.split, row)
+        self.join_btn = self._button("merge", tr("Juntar"), tr("As selecionadas numa só; com uma só, junta com a seguinte"), self.join, row)
+        self.drop_btn = self._button("list-remove", tr("Apagar"), tr("Apaga as selecionadas (Del)"), self.drop, row)
+        self.shift_btn = self._button("chronometer", tr("Mudar o tempo…"), tr("Adianta ou atrasa várias falas de uma vez"), self.shift, row)
         row.addStretch(1)
-        self.find_btn = self._button("edit-find-replace", "Localizar", "Localizar e substituir (Ctrl+F)", self.find, row)
-        self.bad_btn = self._button("dialog-warning", "", "Vai para a próxima fala que vale conferir (F8)", self.next_problem, row)
+        self.find_btn = self._button("edit-find-replace", tr("Localizar"), tr("Localizar e substituir (Ctrl+F)"), self.find, row)
+        self.bad_btn = self._button("dialog-warning", "", tr("Vai para a próxima fala que vale conferir (F8)"), self.next_problem, row)
         return row
 
     def _find_bar(self):
@@ -294,19 +295,19 @@ class LinesEditor(QDialog):
         row = QHBoxLayout(self.bar)
         row.setContentsMargins(0, 0, 0, 0)
         self.what, self.new = QLineEdit(), QLineEdit()
-        self.what.setPlaceholderText("Localizar")
-        self.new.setPlaceholderText("Trocar por")
+        self.what.setPlaceholderText(tr("Localizar"))
+        self.new.setPlaceholderText(tr("Trocar por"))
         self.what.returnPressed.connect(self.find_next)
-        self.case, self.word = QCheckBox("Maiúsculas"), QCheckBox("Palavra inteira")
-        self.case.setToolTip("Diferenciar maiúsculas de minúsculas")
+        self.case, self.word = QCheckBox(tr("Maiúsculas")), QCheckBox(tr("Palavra inteira"))
+        self.case.setToolTip(tr("Diferenciar maiúsculas de minúsculas"))
         for w in (self.what, self.new):
             row.addWidget(w, 1)
         row.addWidget(self.case)
         row.addWidget(self.word)
-        self._button("go-down", "Próxima", "Próxima fala com esse texto (F3)", self.find_next, row)
-        self._button("edit-find-replace", "Trocar nesta", "Troca na fala selecionada e vai para a próxima", self.replace_here, row)
-        self._button("edit-select-all", "Trocar todas", "Troca em todas as falas (dá para desfazer)", self.replace_all, row)
-        self._button("window-close", "", "Fechar (Esc)", self.bar.hide, row)
+        self._button("go-down", tr("Próxima"), tr("Próxima fala com esse texto (F3)"), self.find_next, row)
+        self._button("edit-find-replace", tr("Trocar nesta"), tr("Troca na fala selecionada e vai para a próxima"), self.replace_here, row)
+        self._button("edit-select-all", tr("Trocar todas"), tr("Troca em todas as falas (dá para desfazer)"), self.replace_all, row)
+        self._button("window-close", "", tr("Fechar (Esc)"), self.bar.hide, row)
         self.bar.hide()
         return self.bar
 
@@ -345,8 +346,8 @@ class LinesEditor(QDialog):
         right = QVBoxLayout()
         times = QHBoxLayout()
         self.begin, self.finish = QLineEdit(), QLineEdit()
-        for label, edit, tip in (("Começa", self.begin, "Quando a fala aparece: horas:minutos:segundos"),
-                                 ("Termina", self.finish, "Quando a fala some")):
+        for label, edit, tip in ((tr("Começa"), self.begin, tr("Quando a fala aparece: horas:minutos:segundos")),
+                                 (tr("Termina"), self.finish, tr("Quando a fala some"))):
             edit.setFixedWidth(edit.fontMetrics().horizontalAdvance("0:00:00,000") + 26)
             edit.setToolTip(tip)
             edit.editingFinished.connect(self._timed)
@@ -354,18 +355,18 @@ class LinesEditor(QDialog):
             times.addWidget(edit)
         self.speed = QLabel()
         times.addWidget(self.speed, 1)
-        self.play = self._button("media-playback-start", "Ver no player", "Abre no seu player um trecho a partir daqui, com as falas como estão agora",
+        self.play = self._button("media-playback-start", tr("Ver no player"), tr("Abre no seu player um trecho a partir daqui, com as falas como estão agora"),
                                  self._play, times)
         self.play.setVisible(self.look is not None)
         right.addLayout(times)
         self.edit = QPlainTextEdit()
         self.edit.setTabChangesFocus(True)
         self.edit.setMinimumHeight(56)
-        self.edit.setToolTip("Marcas como <i>…</i> e {\\an8} valem na legenda e não aparecem na tela.\nCtrl+↓ e Ctrl+↑ passam para a fala seguinte ou a anterior.")
+        self.edit.setToolTip(tr("Marcas como <i>…</i> e {\\an8} valem na legenda e não aparecem na tela.\nCtrl+↓ e Ctrl+↑ passam para a fala seguinte ou a anterior."))
         self.edit.textChanged.connect(self._typed)
         right.addWidget(self.edit, 1)
         self.compare = QComboBox()
-        self.compare.addItem("Comparar com outra legenda…", None)
+        self.compare.addItem(tr("Comparar com outra legenda…"), None)
         for n, (label, _) in enumerate(self.others):
             self.compare.addItem(label, n)
         self.compare.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -432,8 +433,8 @@ class LinesEditor(QDialog):
             self.edit.setPlainText(x.text if x else "")
         self.loading = False
         self.screen_box.show_line(x.plain if x else "")
-        self.speed.setText(f"{x.end - x.start:.1f} s · {x.speed:.0f} letras/s".replace(".", ",") if x else "")
-        self.speed.setToolTip(f"Até uns 17 dá para ler com calma; acima de {subedit.FAST:.0f} é rápido demais.")
+        self.speed.setText(decimal(tr("{0:.1f} s · {1:.0f} letras/s", x.end - x.start, x.speed)) if x else "")
+        self.speed.setToolTip(tr("Até uns 17 dá para ler com calma; acima de {0:.0f} é rápido demais.", subedit.FAST))
         if x:
             window = max(0.0, x.start - AROUND), x.end + AROUND
             if self.shown and self.shown[0] == r and self.shown[1] <= x.start - 0.3 and self.shown[2] >= x.end + 0.3 or self.shown and self.wave.drag:
@@ -538,7 +539,7 @@ class LinesEditor(QDialog):
         a = x.start if self.begin.text() == clock(x.start) else seconds(self.begin.text())
         b = x.end if self.finish.text() == clock(x.end) else seconds(self.finish.text())
         if a is None or b is None or b <= a:
-            self._say("Tempo inválido: use horas:minutos:segundos, com o fim depois do começo.")
+            self._say(tr("Tempo inválido: use horas:minutos:segundos, com o fim depois do começo."))
             self._show_line(keep_text=True)
         else:
             self._retime(r, a, b)
@@ -571,7 +572,7 @@ class LinesEditor(QDialog):
             at = text.find("\n")
         lines = subedit.split(self.lines, r, at) if at > 0 else self.lines
         if lines is self.lines:
-            self._say("Ponha o cursor no texto, no ponto em que a fala deve se dividir.")
+            self._say(tr("Ponha o cursor no texto, no ponto em que a fala deve se dividir."))
         else:
             self._put(lines, r)
 
@@ -580,7 +581,7 @@ class LinesEditor(QDialog):
         if len(rows) == 1 and rows[0] + 1 < len(self.lines):
             rows.append(rows[0] + 1)
         if len(rows) > 1 and rows[-1] - rows[0] != len(rows) - 1:
-            self._say("Só dá para juntar falas seguidas.")
+            self._say(tr("Só dá para juntar falas seguidas."))
         elif len(rows) > 1:
             self._put(subedit.join(self.lines, rows), rows[0])
 
@@ -630,7 +631,7 @@ class LinesEditor(QDialog):
         if rx is None:
             self.find()
         elif not self._go_to(lambda r: rx.search(self.lines[r].plain) is not None):
-            self._say(f"Nenhuma fala com “{self.what.text()}”.")
+            self._say(tr("Nenhuma fala com “{0}”.", self.what.text()))
 
     def replace_here(self):
         rx, r = self._pattern(), self.row()
@@ -647,7 +648,7 @@ class LinesEditor(QDialog):
         if rx is not None:
             lines, n = subedit.replace_all(self.lines, rx, self.new.text())
             self._put(lines)
-            self._say(f"{many(n, 'troca feita', 'trocas feitas')}." if n else f"Nenhuma fala com “{self.what.text()}”.")
+            self._say(f"{many(n, tr('troca feita'), tr('trocas feitas'))}." if n else tr("Nenhuma fala com “{0}”.", self.what.text()))
 
     def next_problem(self):
         self._go_to(lambda r: r in self.model.bad)
@@ -659,7 +660,7 @@ class LinesEditor(QDialog):
         if n is None or self.reading is not None:
             return
         read = self.others[n][1]
-        self.beside.setText("Lendo…")
+        self.beside.setText(tr("Lendo…"))
         self.beside.show()
         self.reading = Check(lambda: (n, read()))
         self.reading.result.connect(self._compared)
@@ -668,7 +669,7 @@ class LinesEditor(QDialog):
     def _compared(self, out):
         self.reading = None
         if isinstance(out, Exception):
-            self.beside.setText("Não deu para ler essa legenda.")
+            self.beside.setText(tr("Não deu para ler essa legenda."))
         elif out[0] != self.compare.currentData():
             self._compare()                               # trocou enquanto lia
         else:
@@ -681,7 +682,7 @@ class LinesEditor(QDialog):
         if self.reference and r >= 0:
             x = self.lines[r]
             same = [o.plain for o in self.reference if min(o.end, x.end) - max(o.start, x.start) > min(0.3, (x.end - x.start) / 2) and o.plain]
-            self.beside.setText("<i>" + (html.escape(" / ".join(same)).replace("\n", " ") or "(nada neste momento)") + "</i>")
+            self.beside.setText("<i>" + (html.escape(" / ".join(same)).replace("\n", " ") or tr("(nada neste momento)")) + "</i>")
         self.beside.setVisible(self.compare.currentData() is not None and r >= 0 and bool(self.reference))
 
     # ---------------------------------------------------------------- estado, salvar e sair
@@ -691,8 +692,8 @@ class LinesEditor(QDialog):
 
     def _refresh(self):
         bad = len(self.model.bad)
-        self.note.setText(many(len(self.lines), "fala", "falas") + ("" if self.lines is self.saved or self.lines == self.saved else " · mudanças não salvas"))
-        self.bad_btn.setText(f"Conferir ({bad})" if bad else "Nada a conferir")
+        self.note.setText(many(len(self.lines), tr("fala"), tr("falas")) + ("" if self.lines is self.saved or self.lines == self.saved else tr(" · mudanças não salvas")))
+        self.bad_btn.setText(tr("Conferir ({0})", bad) if bad else tr("Nada a conferir"))
         self.bad_btn.setIcon(QIcon.fromTheme("dialog-warning" if bad else "dialog-ok-apply"))
         self.bad_btn.setEnabled(bool(bad))
         self._buttons()
@@ -720,11 +721,11 @@ class LinesEditor(QDialog):
         try:
             self.save_to(self._current())
         except OSError as e:
-            QMessageBox.warning(self, "Não deu para salvar", f"{e.strerror or e}. As mudanças continuam aqui.")
+            QMessageBox.warning(self, tr("Não deu para salvar"), tr("{0}. As mudanças continuam aqui.", e.strerror or e))
             return False
         self.saved = self.lines
         self._refresh()
-        self._say("Salvo. A legenda editada já está nas faixas do vídeo.")
+        self._say(tr("Salvo. A legenda editada já está nas faixas do vídeo."))
         return True
 
     def reject(self):
@@ -733,10 +734,10 @@ class LinesEditor(QDialog):
             self.table.setFocus()
             return
         if self.changed():
-            box = QMessageBox(QMessageBox.Question, "Salvar as mudanças?", "Salvar as mudanças nesta legenda?", QMessageBox.NoButton, self)
-            keep = box.addButton("Salvar", QMessageBox.AcceptRole)
-            lose = box.addButton("Descartar", QMessageBox.DestructiveRole)
-            box.addButton("Continuar editando", QMessageBox.RejectRole)
+            box = QMessageBox(QMessageBox.Question, tr("Salvar as mudanças?"), tr("Salvar as mudanças nesta legenda?"), QMessageBox.NoButton, self)
+            keep = box.addButton(tr("Salvar"), QMessageBox.AcceptRole)
+            lose = box.addButton(tr("Descartar"), QMessageBox.DestructiveRole)
+            box.addButton(tr("Continuar editando"), QMessageBox.RejectRole)
             box.exec()
             if box.clickedButton() is keep:
                 if not self.lines or not self.save():

@@ -10,6 +10,11 @@ TELAS="https://raw.githubusercontent.com/mniceas/apposoflix/main/docs/screenshot
 for f in apposoflix/ajuda/*.md; do
     sed -E "s#\]\(logo\.png\)#](https://raw.githubusercontent.com/mniceas/apposoflix/main/icons/png/128x128/apposoflix.png)#; s#\]\(([a-z]+)\.jpg\)#](${TELAS}/\1.png)#g" "$f" > "$W/$(basename "$f")"
 done
+# páginas em inglês: a inicial vira English.md, e as telas em inglês ficam em docs/screenshots/en
+for f in apposoflix/ajuda/en/*.md; do
+    n=$(basename "$f"); [ "$n" = Home.md ] && n=English.md
+    sed -E "s#\]\(logo\.png\)#](https://raw.githubusercontent.com/mniceas/apposoflix/main/icons/png/128x128/apposoflix.png)#; s#\]\(([a-z]+)\.jpg\)#](${TELAS}/en/\1.png)#g" "$f" > "$W/$n"
+done
 rm -f "$W/Organizar-para-o-Jellyfin.md"       # virou Organizar-a-biblioteca na 0.6.1
 git -C $W add -A
 git -C $W --no-pager diff --cached --stat

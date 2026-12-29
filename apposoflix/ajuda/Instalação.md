@@ -3,13 +3,17 @@ Baixe os arquivos na página de [releases](https://github.com/mniceas/apposoflix
 ## Flatpak (qualquer distribuição)
 Já inclui ffmpeg, whisper.cpp (transcrição) e Tesseract (leitura de legenda de imagem). O runtime do KDE vem do Flathub.
 ```
-flatpak install --user ApposoFlix-0.6.16.flatpak
+flatpak install --user --from https://mniceas.github.io/apposoflix-flatpak/ApposoFlix.flatpakref
+```
+Assim, a loja do sistema (como o Discover) mostra a logo e o número das versões. Se preferir baixar o arquivo da release:
+```
+flatpak install --user ApposoFlix-0.7.0.flatpak
 ```
 O Flatpak enxerga a sua pasta pessoal, `/mnt`, `/media` e `/run/media`. Vídeos em outros lugares não aparecem para ele.
 
 ## RPM (Fedora)
 ```
-sudo dnf install ./apposoflix-0.6.16-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
+sudo dnf install ./apposoflix-0.7.0-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
 ```
 O segundo pacote, `apposoflix-whisper`, é opcional: só serve para **gerar legenda pelo áudio**. Sem ele, o resto funciona igual.
 
@@ -40,6 +44,12 @@ Acontece ao vir da 0.6.4, 0.6.5 ou 0.6.6 pelo Flatpak: essas versões abrem o Di
     flatpak uninstall --system -y io.github.mniceas.ApposoFlix
 
 Se houver mais de um pacote do ApposoFlix em *Downloads*, escreva o nome do mais novo. Depois disso, o app se atualiza sozinho.
+
+### O Discover mostra um ícone genérico e "master" no lugar da versão
+Acontece com quem instalou pelo arquivo `.flatpak`: o sistema não baixa a lista de informações do app. Para ligar, uma vez só, cole no terminal e abra o Discover de novo:
+
+    flatpak remote-modify --user --enumerate apposoflix-origin
+    flatpak update --user --appstream apposoflix-origin
 
 As novidades de cada versão ficam em *Ajuda → Novidades desta versão* e nas [releases](https://github.com/mniceas/apposoflix/releases).
 
