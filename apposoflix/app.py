@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 from .chapters_ui import ChaptersDialog
 from .dialogos import MessageBox as QMessageBox, fit, header   # janelas de aviso centralizadas
 
-from . import __version__, cartao, chapters, choices, config, donor, fixes, history, library, logbook, mediaserver, mkvedit, mkvindex, naming, nfo, notify, priority, subedit, tema, watch
+from . import __version__, cartao, chapters, choices, config, donor, estimate, fixes, history, library, logbook, mediaserver, mkvedit, mkvindex, naming, nfo, notify, priority, subedit, tema, watch
 from .autosync import other_episode
 from .cartao import Card, Splitter
 from .check import SMALL
@@ -50,6 +50,7 @@ from .models import installer
 from .ocr import is_pgs
 from .naming import LANGUAGES, SUB_EXTS, EpisodeKey, clean_release_name, flag, in_text, is_main, is_season_dir, series_name, subtitle_tags
 from .plan import (
+    can_keep_dolby, keeps_dolby,
     Options, Track, apply_to, best_main, build, counterpart, external_track, find_variants, keep_languages, keep_only_mine, language_name, layout,
     prefer_audio, space_problems, takes_over, tracks_from,
 )
@@ -64,7 +65,7 @@ from .settings_ui import Check, SettingsDialog, checks_running
 from .subedit_ui import LinesEditor
 from .tmdb import latin
 from .transcribe import transcript_code
-from .steps import Step
+from .steps import Step, about
 from .shelves import fits, kind_by_name, refine, route
 
 APP = "ApposoFlix"
@@ -826,6 +827,46 @@ class BurnedWorker(Worker):
         self.finished.emit()
 
 
+PACE_FROM = 60               # segundos: um vídeo mais curto que isso não diz nada sobre o ritmo do PC
+
+
+class SizeWorker(Worker):
+    """Comprime trechos curtos para saber que tamanho o vídeo vai ter (estimate.py). Fila própria: para na hora se for processar."""
+    quiet = True
+    measured = Signal(object, int, object)       # MediaInfo, número do trecho, estimate.Sample
+    failed = Signal(str)
+    waiting = Signal(str)                        # outro programa está usando a placa ou o processador
+    finished = Signal()
+
+    def __init__(self, jobs, opt, pace=False):
+        super().__init__()
+        self.jobs, self.opt = jobs, opt          # [(MediaInfo, número do trecho)]
+        self.pace = pace                         # só para aprender o ritmo, depois do vídeo pronto (Workspace._measure_pace)
+        self.heavy = "gpu" if opt.av1_encoder == "av1_vaapi" else "cpu"
+        self.stop = False
+
+    @guarded
+    def work(self):
+        from . import estimate
+        why = priority.crowded(self.heavy) if self.watch and not others_working(self) else ""
+        if why and not self.stop:
+            self.waiting.emit(why)
+        elif not self.stop:
+            try:
+                seen: dict = {}
+                for info, n in self.jobs:
+                    began = time.monotonic()
+                    got = estimate.sample(info, self.opt, n, lambda: self.stop, seen)
+                    if got is None or self.stop:
+                        break
+                    got.seconds = time.monotonic() - began
+                    self.measured.emit(info, n, got)
+            except (OSError, RuntimeError) as e:
+                self.problem(e)
+                self.failed.emit(str(e))
+        self.finished.emit()
+
+
 class DubWorker(Worker):
     """Vídeos sem áudio no idioma principal: existe dublagem? onde passa? há uma cópia dublada nas pastas da pessoa? (dubs.py)"""
     quiet = True
@@ -1182,6 +1223,11 @@ def others_working(me) -> bool:
                for t, w in list(_THREADS))
 
 
+def short_tasks() -> bool:
+    """O próprio app está numa das conferências curtas de quando abre os vídeos?"""
+    return any(isinstance(w, (ProbeWorker, LanguageWorker, BurnedWorker, DubWorker)) and not t.isFinished() for t, w in list(_THREADS))
+
+
 class Note(QLabel):
     """Recado de texto que não ocupa lugar quando está vazio."""
 
@@ -1191,6 +1237,28 @@ class Note(QLabel):
         self.setVisible(bool(text))
 
 
+class FormBox(QWidget):
+    """Formulário que avisa quando muda o que ele precisa (um recado que quebrou em duas linhas) ou o espaço que tem."""
+    changed = Signal(bool)              # True = mudou o conteúdo ou a largura; False = só a altura
+
+    def event(self, e):
+        got = super().event(e)
+        if e.type() == QEvent.LayoutRequest or (e.type() == QEvent.Resize and e.size().width() != e.oldSize().width()):
+            self.changed.emit(True)
+        elif e.type() in (QEvent.Resize, QEvent.Show):
+            self.changed.emit(False)
+        return got
+
+    def minimumSizeHint(self):
+        """Os recados não seguram a altura da janela: abaixo de Workspace.SHORT a saída vira uma linha de resumo."""
+        notes = sum(w.minimumSizeHint().height() for w in self.findChildren(Note) if not w.isHidden())
+        return super().minimumSizeHint() - QSize(0, notes)
+
+    def need(self) -> int:
+        f = self.layout()
+        return max(f.heightForWidth(self.width()) if f.hasHeightForWidth() else 0, f.sizeHint().height() if not f.hasHeightForWidth() else 0)
+
+
 class FolderPreview(Note):
     """As pastas e o arquivo que vão sair, uma linha cada: a que não cabe encurta no meio (inteira na dica)."""
     PAD = 8
@@ -1198,9 +1266,14 @@ class FolderPreview(Note):
     def __init__(self):
         super().__init__()
         self.names: list[str] = []
+        self.room = True                # sem lugar para ele inteiro, some (a pasta também aparece nas faixas)
         self.setObjectName("arvore")
         tema.style(self, f"#arvore {{ background: palette(base); border-radius: 4px; padding: {self.PAD}px; }}")
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+
+    def setText(self, text: str):
+        super().setText(text)
+        self.setVisible(bool(text) and self.room)
 
     def show_names(self, names: list[str]):
         self.names = names
@@ -1392,7 +1465,7 @@ class MessageBar(QFrame):
         lay.setContentsMargins(10, 6, 6, 6)
         lay.setSpacing(8)
         self.icon = QLabel()
-        lay.addWidget(self.icon, 0, Qt.AlignTop)
+        lay.addWidget(self.icon, 0, Qt.AlignVCenter)
         self.text = QLabel()
         self.text.setWordWrap(True)
         self.text.setTextFormat(Qt.PlainText)
@@ -1406,7 +1479,7 @@ class MessageBar(QFrame):
         close.setToolTip("Fechar este aviso")
         close.setAccessibleName("Fechar aviso")
         close.clicked.connect(self.hide)
-        lay.addWidget(close, 0, Qt.AlignTop)
+        lay.addWidget(close, 0, Qt.AlignVCenter)
         self.timer = QTimer(self, singleShot=True, interval=self.LINGER)
         self.timer.timeout.connect(self.hide)
         tema.style(self, self._css)
@@ -1433,7 +1506,7 @@ class MessageBar(QFrame):
         for label, fn in actions:
             b = QPushButton(label)
             b.clicked.connect(lambda _=False, fn=fn: (self.hide(), fn()))
-            self.actions_row.addWidget(b, 0, Qt.AlignTop)
+            self.actions_row.addWidget(b, 0, Qt.AlignVCenter)
         tema.style(self, self._css)
         self.show()
         self.toggled.emit()
@@ -2173,7 +2246,6 @@ class InfoPanel(QScrollArea):
     """Pôster + informações da série/filme selecionado (TMDB), como um cartaz de cinema.
     Rola quando a janela é baixa (nada se sobrepõe)."""
     identify = Signal()
-    join = Signal()               # juntar a dublagem achada nos arquivos da pessoa
 
     W, H = 160, 240
 
@@ -2220,9 +2292,6 @@ class InfoPanel(QScrollArea):
         self.dub.setOpenExternalLinks(True)
         tema.follow_html(self.dub)
         lay.addWidget(self.dub)
-        self.join_btn = QPushButton(QIcon.fromTheme("list-add"), "Juntar a dublagem")
-        self.join_btn.clicked.connect(self.join.emit)
-        lay.addWidget(self.join_btn, 0, Qt.AlignHCenter)
         self.text = QLabel()
         self.text.setWordWrap(True)
         self.text.setAlignment(Qt.AlignTop | Qt.AlignLeft)
@@ -2258,22 +2327,18 @@ class InfoPanel(QScrollArea):
         self._poster(getattr(self, "_data", None))
 
     def _show_dub(self, ep: "Episode | None"):
-        """Só em vídeo sem áudio no idioma principal. As fontes pedem crédito: MyDubList e JustWatch (pelo TMDB)."""
-        about = ep.dub if ep is not None and Workspace._lacks_dub(ep) else None
-        self.join_btn.setVisible(bool(about and about.file))
+        """Só em vídeo sem áudio no idioma principal: se a dublagem existe e onde passa. As fontes pedem crédito: MyDubList e
+        JustWatch (pelo TMDB). Cópia dublada nos arquivos da pessoa não entra aqui: é com o aviso, o Status e o botão direito."""
+        about = ep.dub if ep is not None and Workspace._lacks_dub(ep) and ep.dub is not None and ep.dub.file is None else None
         parts, credit = [], []
         if about is not None:
             from .dubs import SITE
             name = in_text(naming.PREFERRED[0])
-            if about.file:
-                parts.append(f"<b>Dublagem em {name}:</b> você tem, em “{html.escape(about.file.name)}”")
-                self.join_btn.setToolTip(f"{about.file}\nTraz só o áudio em {name} e acerta a sincronia pelo som. O arquivo não muda.")
-            elif about.sources is not None:
+            if about.sources is not None:
                 parts.append(f"<b>Dublagem em {name}:</b> " + ("não consta na lista" if not about.sources else
                                                                "existe" if about.sources > 1 else "talvez exista (só uma fonte diz)"))
-            if about.sources is not None and not about.file:
                 credit.append(f"<a href='{SITE}'>MyDubList</a>")
-            if about.where and not about.file:
+            if about.where:
                 parts.append("<b>Onde assistir:</b> " + html.escape(", ".join(about.where[:4])) + ("…" if len(about.where) > 4 else "")
                              + " <small>(confira o áudio lá)</small>")
                 credit.append(f"<a href='{html.escape(about.link, True)}'>JustWatch</a>" if about.link.startswith("https://") else "JustWatch")
@@ -2659,9 +2724,19 @@ class Workspace(QWidget):
         self.priority_boxes: dict[Worker, QMessageBox] = {}     # perguntas “continuar mesmo assim?” abertas
         self.auto_timer = QTimer(self, singleShot=True, interval=150)
         self.auto_timer.timeout.connect(self._next_auto_sync)
+        self.mux_guess, self.mux_raw, self.mux_began = 0.0, {}, 0.0   # quanto a compressão deve levar (expected_time)
         self.go_after_sync = False            # clicou em Processar antes de a sincronia terminar
         self.mode_dirs = {"custom": "", "library": ""}     # a pasta escolhida em cada modo de salvar
         self.dir_mode = ""
+        self.sizing = Lane()                  # estimativa do tamanho comprimido: não ocupa a aba e para quando se processa
+        self.size_book = estimate.Book()
+        self.size_short = ""                  # “~2,1 GB”, para o resumo da janela estreita
+        self.size_trouble: tuple | None = None                 # (opções, recado): não deu, ou está esperando outro programa
+        self.size_timer = QTimer(self, singleShot=True, interval=1200)          # espera acabar de escolher e de marcar
+        self.size_timer.timeout.connect(self._measure_size)
+        self.pace_due: tuple | None = None    # (MediaInfo, opções, segundos): vídeo que ficou pronto sem trecho medido antes
+        self.pace_timer = QTimer(self, singleShot=True, interval=1500)
+        self.pace_timer.timeout.connect(self._measure_pace)
         self.episodes: list[Episode] = []
         self.leftover: list[SubtitleFile] = []
         self.current: Episode | None = None
@@ -2735,6 +2810,10 @@ class Workspace(QWidget):
         bottom.addWidget(self._tracks_box())
         self.output_form = self._output_form()
         self.output_form.setAutoFillBackground(False)
+        self.form_grew = False
+        self.form_timer = QTimer(self, singleShot=True, interval=0)
+        self.form_timer.timeout.connect(self._fit_form)
+        self.output_form.changed.connect(self._form_changed)
         no_wheel(*self.output_form.findChildren(QComboBox), *self.output_form.findChildren(QSpinBox))
         self.output_box = Card("Saída desta aba")
         QVBoxLayout(self.output_box).addWidget(self.output_form)
@@ -2753,7 +2832,6 @@ class Workspace(QWidget):
         left.setSizes([380, 460] if self.compact else [420, 420])
         self.info = InfoPanel()
         self.info.identify.connect(self.identify_dialog)
-        self.info.join.connect(self.join_dubs)
         self.across = across = Splitter(Qt.Horizontal)
         across.addWidget(left)
         across.addWidget(self.info)
@@ -3020,7 +3098,7 @@ class Workspace(QWidget):
             parts.append(Path(out).name or out)
         parts += [self.name_mode.currentText(), self.container.currentText().split(" (")[0]]
         if self.compress.currentData():
-            parts.append("comprimir: " + self.compress.currentText())
+            parts.append("comprimir: " + self.compress.currentText() + (f" ({self.size_short})" if self.size_short else ""))
         if self.replace.isChecked():
             parts.append("original vai para a lixeira")
         self.out_summary_text.setText("<b>Saída:</b> " + " · ".join(html.escape(p) for p in parts if p))
@@ -3264,8 +3342,31 @@ class Workspace(QWidget):
             if full != text:
                 combo.setItemData(i, full, Qt.ToolTipRole)
 
+    def _form_changed(self, grew: bool):
+        self.form_grew = self.form_grew or grew
+        self.form_timer.start()
+
+    def _fit_form(self):
+        """A saída precisa de mais altura do que tem? A lista de vídeos cede; se não der, o exemplo das pastas some inteiro."""
+        form, tree, grew = self.output_form, self.tree, self.form_grew
+        self.form_grew = False
+        if not form.isVisible():
+            return
+        extra = tree.sizeHint().height() + form.layout().verticalSpacing() if tree.text() and tree.isHidden() else 0
+        lack = form.need() + extra - form.height()
+        if form.parent() is not self.output_box:       # na janela “Alterar…” há lugar
+            lack = 0
+        elif lack > 0 and grew:
+            top, low = self.splitters["lista"].sizes()
+            give = min(lack, top - max(self.splitters["lista"].widget(0).minimumSizeHint().height(), 150))
+            if give > 0:
+                self.splitters["lista"].setSizes([top - give, low + give])
+                lack -= give
+        tree.room = lack <= 0
+        tree.setVisible(bool(tree.text()) and tree.room)
+
     def _output_form(self):
-        box = QWidget()
+        box = FormBox()
         f = QFormLayout(box)
         f.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
         f.setVerticalSpacing(4)
@@ -3340,7 +3441,7 @@ class Workspace(QWidget):
         self.compress = QComboBox()
         self._fill_choices(self.compress, "compress")
         self.compress.setToolTip("O áudio nunca é recomprimido. Sem compressão é instantâneo;\n"
-                                 "AV1 demora, mas o vídeo fica com ~10–15% do tamanho.")
+                                 "AV1 demora, mas o vídeo fica bem menor: o app mede uns trechos e diz quanto.")
         f.addRow("Comprimir vídeo:", self.compress)
         self.encoder = QComboBox()
         self.encoder.addItem("Processador", "libsvtav1")
@@ -3352,6 +3453,16 @@ class Workspace(QWidget):
         self.compress.currentIndexChanged.connect(
             lambda: f.setRowVisible(self.encoder, self.compress.currentData() is not None))
         f.setRowVisible(self.encoder, False)          # só interessa a quem comprime
+        self.size_note = Note()
+        self.size_note.setWordWrap(True)
+        f.addRow(self.size_note)
+        self.dolby_note = Note()
+        self.dolby_note.setWordWrap(True)
+        tema.style(self.dolby_note, lambda: f"color: {tema.css('neutral')};")
+        self.dolby_note.linkActivated.connect(self._use_processor)
+        f.addRow(self.dolby_note)
+        for combo in (self.compress, self.encoder):
+            combo.currentIndexChanged.connect(lambda _i: self._refresh_size())
         self.title_mode = QComboBox()
         self._fill_choices(self.title_mode, "title_mode")
         self.title_mode.setToolTip("Título gravado dentro do vídeo (players mostram; releases costumam trazer\n"
@@ -3482,6 +3593,163 @@ class Workspace(QWidget):
         self.warn.setText("MP4: legendas ASS perdem cores e posições; legendas de imagem e fontes anexadas "
                           "ficam de fora. O app avisa por vídeo antes de começar."
                           if self.container.currentData() == "mp4" else "")
+
+    # ---------------------------------------------------------------- tamanho comprimido (estimate.py)
+
+    def _size_targets(self) -> list[Episode]:
+        """Os vídeos da conta: os marcados; sem nenhum, o que está aberto nas faixas."""
+        marked = [ep for ep in self.episodes if ep.checked and ep.info]
+        return marked or ([self.current] if self.current in self.episodes and self.current.info and not self.current.done_output else [])
+
+    def expected_size(self, ep, opt) -> tuple[float, float] | None:
+        """(bytes do arquivo novo, margem), pelos trechos já medidos."""
+        got = self.size_book.size(ep.info, opt, [e.info for e in self.episodes if e.info])
+        return (got.video + estimate.tracks_size(ep.info, ep.tracks or []), got.error) if got else None
+
+    def expected_time(self, eps, opt) -> float | None:
+        """Segundos para comprimir estes vídeos neste PC; None enquanto algum não tem trecho medido."""
+        infos = [e.info for e in self.episodes if e.info]
+        times = [self.size_book.time(ep.info, opt, infos) for ep in eps]
+        return sum(times) * config.encode_pace(self.settings, opt.av1_encoder) if times and all(times) else None
+
+    def _use_processor(self, _href=""):
+        self.encoder.setCurrentIndex(self.encoder.findData("libsvtav1"))
+
+    def _refresh_dolby(self, opt, eps):
+        """O que acontece com o Dolby Vision; se só o processador guarda, oferece trocar."""
+        have = [ep.info.videos[0] for ep in eps if ep.info.videos and ep.info.videos[0].dolby and not ep.info.videos[0].dolby_only]
+        text = ""
+        if opt.video == "av1" and have:
+            lost = [v for v in have if not keeps_dolby(v, opt)]
+            if not lost:
+                text = "O Dolby Vision fica. O HDR10+, se houver, se perde."
+            else:
+                text = "O Dolby Vision se perde; o HDR comum fica."
+                if any(can_keep_dolby(v) for v in lost):
+                    text += " <a href='cpu'>Usar o processador</a> mantém (bem mais lento)."
+        self.dolby_note.setText(text)
+        self.dolby_note.setToolTip("Pelo processador demora várias vezes mais: horas, num filme 4K." if "href" in text else "")
+
+    def _refresh_size(self):
+        """Reescreve a estimativa e, se faltam trechos, mede daqui a pouco."""
+        opt, eps = self.options(), self._size_targets()
+        self._refresh_dolby(opt, eps)
+        self.size_short = ""
+        if opt.video != "av1" or not eps:
+            self.size_timer.stop()
+            if self.sizing.running() and not self.sizing.worker.pace:
+                self.sizing.worker.stop = True
+            self.size_note.setText("")
+            self._refresh_out_summary()
+            return
+        kind = (opt.av1_encoder, opt.av1_preset)
+        if self.size_trouble and self.size_trouble[0] != kind:
+            self.size_trouble = None
+        w = self.sizing.worker
+        if self.sizing.running() and not w.pace and (w.opt.av1_encoder, w.opt.av1_preset) != kind:
+            w.stop = True
+        fit = [ep for ep in eps if estimate.possible(ep.info, opt)]
+        missing = self.size_book.missing([ep.info for ep in fit], opt)
+        if not missing and self.sizing.running() and not w.pace and (w.opt.av1_encoder, w.opt.av1_preset) == kind:
+            w.stop = True                      # a margem já é pequena, ou já demorou o bastante
+        known = [(ep, self.expected_size(ep, opt)) for ep in fit]
+        known = [(ep, x) for ep, x in known if x]
+        tip = ("O app comprime trechos curtos, espalhados pelo vídeo, com as opções escolhidas, e soma os áudios que vão ficar.\n"
+               "Nada é gravado no disco.")
+        tone = "muted"
+        if fit and len(known) == len(fit):
+            new, old = sum(x[0] for _, x in known), sum(ep.info.size for ep, _ in known)
+            error = sum(x[0] * x[1] for _, x in known) / new
+            self.size_short = f"~{gb(int(new))}"
+            many_eps = len(known) > 1
+            text = f"Tamanho: <b>{self.size_short}</b>" + (f" nos {len(known)} vídeos (eram {gb(old)})" if many_eps else f" (era {gb(old)})")
+            if error > 0.12:
+                text += f", margem de {round(error * 100)}%"
+            long = self.expected_time(fit, opt)
+            if long and long >= 60:
+                text += f" · leva cerca de {about(long)}"
+                tip = "O tempo é com o computador livre como durante a medida: jogo ou outro programa pesado aberto deixa mais lento.\n" + tip
+            if new > old * 0.9:
+                tone, text = "neutral", text + ". Quase não economiza: melhor não comprimir."
+            tip = f"Pode variar uns {max(5, round(error * 100))}% para mais ou para menos.\n" + tip
+            if missing and not self.size_trouble:
+                text += " · refinando…"
+        elif fit:
+            done = self.size_book.count([ep.info for ep in fit], opt)
+            text = "Tamanho: medindo uns trechos…" + (f" ({done} de {estimate.SHOW_AT})" if done and len(fit) == 1 else "")
+        else:
+            text = "Tamanho: não dá para estimar neste vídeo."
+        if self.size_trouble and missing:
+            text = (text + "<br>" if known else "") + html.escape(self.size_trouble[1])
+        tema.style(self.size_note, lambda: f"color: {tema.css(tone)};")
+        self.size_note.setText(text)
+        self.size_note.setToolTip(tip)
+        self._refresh_out_summary()
+        if missing and not self.size_trouble and not self.sizing.running() and not self.busy_muxing():
+            self.size_timer.start()
+
+    def _measure_size(self):
+        opt = self.options()
+        if opt.video != "av1" or self.sizing.running() or self.busy_muxing():
+            return
+        if any(ep.info is None and not ep.error for ep in self.episodes):
+            self.size_timer.start()            # ainda lendo a pasta
+            return
+        if short_tasks():
+            self.size_timer.start()            # o app ainda confere os vídeos: atrapalharia, e pareceria "computador ocupado"
+            return
+        jobs = self.size_book.missing([ep.info for ep in self._size_targets()], opt)
+        if jobs:
+            self._spawn(SizeWorker(jobs, opt), self._refresh_size, measured=self._size_measured,
+                        failed=lambda _e: self._size_stuck("Tamanho: não deu para medir com estas opções."), waiting=self._size_waits)
+
+    def _size_measured(self, info, n: int, got):
+        self.size_book.add(info, self.sizing.worker.opt, n, got)
+        self._refresh_size()
+
+    def _size_stuck(self, text: str):
+        o = self.sizing.worker.opt
+        self.size_trouble = ((o.av1_encoder, o.av1_preset), text)
+
+    def _size_waits(self, why: str):
+        self._size_stuck(f"Meço o tamanho quando o computador estiver livre: {why}.")
+        QTimer.singleShot(30_000, self, self._size_again)
+
+    def _size_again(self):
+        if not self.sizing.running():
+            self.size_trouble = None
+            self._refresh_size()
+
+    def _measure_pace(self):
+        """Processou antes de haver trechos: mede uns poucos agora, só para aprender o ritmo deste PC."""
+        if self.pace_due is None:
+            return
+        info, opt, _took = self.pace_due
+        if not info.path.is_file():            # o original já foi para a lixeira: não há de onde medir
+            self.pace_due = None
+        elif self.sizing.running() or short_tasks() or others_working(None):
+            self.pace_timer.start(60_000)      # medir com outra tarefa do app rodando daria um ritmo errado
+        else:
+            self._spawn(SizeWorker([(info, n) for n in estimate.pace_clips(info, opt)], opt, pace=True), self._pace_measured,
+                        measured=self._size_measured, waiting=lambda _w: self.pace_timer.start(60_000), failed=self._pace_failed)
+
+    def _pace_failed(self, _error: str):
+        self.pace_due = None
+
+    def _pace_measured(self):
+        if self.pace_due is not None and not self.sizing.worker.stop and not self.pace_timer.isActive():
+            info, opt, took = self.pace_due
+            self.pace_due = None
+            raw = self.size_book.time(info, opt)
+            if raw:
+                config.learn_pace(self.settings, opt.av1_encoder, took / raw)
+        self._refresh_size()
+
+    def _stop_sizing(self):
+        self.size_timer.stop()
+        self.pace_timer.stop()
+        if self.sizing.running():
+            self.sizing.worker.stop = True
 
     # ---------------------------------------------------------------- configurações lembradas
 
@@ -4205,6 +4473,7 @@ class Workspace(QWidget):
             many(len(self.episodes), "vídeo", "vídeos") + f" ({many(marked, 'selecionado', 'selecionados')})",
             many(kept, "legenda marcada", "legendas marcadas"),
             many(found, "legenda de arquivo", "legendas de arquivo"))))
+        self._refresh_size()
 
     def _probed(self, ep, info, error):
         if ep not in self.episodes:
@@ -4324,6 +4593,10 @@ class Workspace(QWidget):
                 tip.append(ep.status_tip)
             if ep.burned is not None:
                 tip.append(burned_tip(ep.burned))
+        if self._can_join(ep):                      # o aviso pode ter sido fechado: aqui continua à vista
+            if ep.status in self.IDLE and not ep.not_found:
+                text += " · dublagem para juntar"
+            tip.append(f"Dublagem em {in_text(naming.PREFERRED[0])} achada em: {ep.dub.file}\nPara usar: botão direito → Juntar a dublagem.")
         if ep.done_output:
             tip.append(f"gerado: {ep.done_output}")
         return text, "\n".join(tip)
@@ -4686,6 +4959,10 @@ class Workspace(QWidget):
             if series:
                 m.addAction(QIcon.fromTheme("edit-rename"), "Mudar a temporada" + (f" ({len(series)})" if len(series) > 1 else "") + "…",
                             lambda: self._fix_season(series))
+            dubbed = [ep for ep in sel if self._can_join(ep)]
+            if dubbed:
+                m.addAction(QIcon.fromTheme("list-add"), "Juntar a dublagem" + (f" ({len(dubbed)})" if len(dubbed) > 1 else ""),
+                            lambda: self.join_dubs(dubbed))
             again = self._choices_for(ready)
             if again:
                 m.addAction(QIcon.fromTheme("edit-copy"), "Repetir as escolhas de faixas desta série"
@@ -5900,16 +6177,20 @@ class Workspace(QWidget):
     def _dub_found(self, ep, about):
         if ep in self.episodes:
             ep.dub = about
+            self._set(ep.row, COL_STATUS, *self._info_cell(ep))
             if ep is self.current:
                 self._show_info()
 
+    def _can_join(self, ep) -> bool:
+        return ep.dub is not None and ep.dub.file is not None and self._lacks_dub(ep)
+
     def _dub_ready(self) -> list:
         """[(vídeo, cópia dublada)] que ainda dá para juntar."""
-        return [(ep, ep.dub.file) for ep in self.episodes if ep.dub is not None and ep.dub.file is not None and self._lacks_dub(ep)]
+        return [(ep, ep.dub.file) for ep in self.episodes if self._can_join(ep)]
 
     def _dubs_looked(self):
         ready = self._dub_ready()
-        if ready and not (self.message.isVisible() and self.message.actions_row.count()):    # outra pergunta na tela: fica o botão do painel
+        if ready and not (self.message.isVisible() and self.message.actions_row.count()):    # outra pergunta na tela: fica no Status e no botão direito
             folders = list(dict.fromkeys(f.parent.name for _, f in ready))
             self.say(f"Achei nos seus arquivos a dublagem em {in_text(naming.PREFERRED[0])} de {many_videos(len(ready))} (pasta "
                      f"“{folders[0]}”" + (f" e mais {len(folders) - 1}" if len(folders) > 1 else "") + ").", "positive",
@@ -5917,12 +6198,12 @@ class Workspace(QWidget):
         self._show_info()
         self._auto_synced_all()
 
-    def join_dubs(self):
+    def join_dubs(self, eps=None):
         """Traz só o áudio no idioma principal de cada cópia; a sincronia sai da comparação do som dos dois."""
         if self.busy():
             self.hint.setText("Espere a tarefa atual desta aba terminar.")
             return
-        ready = [(ep, f) for ep, f in self._dub_ready() if f.is_file()]
+        ready = [(ep, f) for ep, f in self._dub_ready() if f.is_file() and (eps is None or ep in eps)]
         if not ready:
             self.hint.setText("A cópia com a dublagem não está mais na pasta.")
             return
@@ -6976,6 +7257,22 @@ class Workspace(QWidget):
             if QMessageBox.question(self, APP, text + "\n\nProcessar agora só " + ("o outro" if len(marked) == 1 else f"os outros {len(marked)}")
                                     + "? O que espera continua marcado para depois.") != QMessageBox.Yes:
                 return
+        dubbed = [ep for ep in marked if self._can_join(ep) and ep.dub.file.is_file()]
+        if dubbed:                         # o aviso fica fácil de passar batido, e comprimir pode levar horas
+            box = QMessageBox(QMessageBox.Question, APP, "A dublagem não vai entrar",
+                              parent=self)
+            box.setInformativeText(f"Achei nos seus arquivos a dublagem em {in_text(naming.PREFERRED[0])} de {many_videos(len(dubbed))}, "
+                                   "mas ela ainda não foi juntada. Depois de juntar, confira a sincronia e clique em Processar de novo.")
+            join = box.addButton("Juntar a dublagem", QMessageBox.AcceptRole)
+            without = box.addButton("Processar sem ela", QMessageBox.ActionRole)
+            box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(join)
+            box.exec()
+            if box.clickedButton() is join:
+                self.join_dubs(dubbed)
+                return
+            if box.clickedButton() is not without:
+                return
         asked = False
         if self.in_place and marked:
             choice = self._ask_replace(marked, opt)
@@ -7014,6 +7311,7 @@ class Workspace(QWidget):
                 continue
             plan = build(ep.info, ep.tracks, opt, key=ep.pair.key, output=self.planned_output(ep, opt),
                          original=ep.pair.video, chapters=ep.chapters and (True if ep.edited_marks is None else ep.edited_marks))
+            plan.expected = int(size[0] * (1 + size[1])) if opt.video == "av1" and (size := self.expected_size(ep, opt)) else 0
             plan.undo_dir = config.cache_dir() / "etiquetas"
             plan.journal = batch.journal(ep.pair.video)
             plan.tidy_root = self.fix_roots.get(ep.pair.video) or self._tidy_root(ep, plan.output, opt)
@@ -7080,6 +7378,12 @@ class Workspace(QWidget):
         self.jobs_total, self.jobs_done, self.job_fraction = len(jobs), 0, 0.0
         self.jobs_ok, self.jobs_bad = 0, 0
         heavy = "" if opt.video != "av1" else "gpu" if opt.av1_encoder == "av1_vaapi" else "cpu"
+        self._stop_sizing()
+        self.mux_guess, self.mux_raw = 0.0, {}
+        if heavy:
+            infos = [e.info for e in self.episodes if e.info]
+            self.mux_guess = self.expected_time([ep for ep, _ in jobs], opt) or 0.0
+            self.mux_raw = {id(ep): (opt, self.size_book.time(ep.info, opt, infos) or 0.0) for ep, _ in jobs}
         self._spawn(MuxWorker(jobs, heavy), self._all_done, started_ep=self._mux_started, progress=self._mux_progress,
                     logged=self._logged, ep_done=self._ep_done)
         self.progress_changed.emit()
@@ -7108,13 +7412,16 @@ class Workspace(QWidget):
                                                        + ("." if kept == 1 else "m.") if kept else ""), "positive" if n else "info")
 
     def _mux_started(self, ep):
-        self.job_fraction = 0.0
+        self.job_fraction, self.mux_began = 0.0, time.monotonic()
+        if self.main.worker.heavy and not self.jobs_done:        # conta daqui: antes, podia estar esperando a pessoa responder
+            self.main.step = Step("", long=True, guess=self.mux_guess)
         self._set_status(ep, "processando… 0%")
         self.progress_changed.emit()
 
     def _mux_progress(self, ep, f):
         self.job_fraction = f
-        self._set_status(ep, f"processando… {f * 100:.0f}%")
+        # comprimindo, 1% pode levar minutos: a casa a mais mostra que está andando
+        self._set_status(ep, f"processando… {f * 100:.{1 if self.main.worker.heavy else 0}f}%".replace(".", ","))
         self.progress_changed.emit()
 
     def _logged(self, ep, entry):
@@ -7143,6 +7450,12 @@ class Workspace(QWidget):
         self._set_status(ep, f"{label}: {msg}" if msg else label, tip=msg)
         self.jobs_ok += status == "ok"
         self.jobs_bad += status == "erro"
+        opt, raw = self.mux_raw.pop(id(ep), (None, 0.0))
+        took = time.monotonic() - self.mux_began
+        if status == "ok" and raw >= 60:
+            config.learn_pace(self.settings, opt.av1_encoder, took / raw)
+        elif status == "ok" and opt and not raw and took >= PACE_FROM and ep.info and estimate.possible(ep.info, opt):
+            self.pace_due = ep.info, opt, took
         if status == "ok":
             ep.checked = False      # já foi: não reprocessa se apertar de novo (marque de novo para refazer)
             ep.done_output = str(self.planned_output(ep)) if ep.info else ""
@@ -7164,6 +7477,8 @@ class Workspace(QWidget):
         except OSError as e:
             logbook.problem("guardar as escolhas da série", e)
         self.choices_made = {}
+        if self.pace_due:
+            self.pace_timer.start(1500)
         ok = self.jobs_ok                    # só os desta rodada (a aba pode ter outros já prontos de antes)
         self.finished_note = f"{ok}/{self.jobs_total}"
         self.hint.setText("Concluído: " + ("vídeo pronto." if ok == self.jobs_total == 1 else f"{ok} de {many(self.jobs_total, 'vídeo', 'vídeos')}."))
@@ -7214,7 +7529,8 @@ class Workspace(QWidget):
 
     def _spawn(self, worker, on_finished=None, **handlers):
         """Começa um trabalho na fila dele. handlers: sinal=função; todas rodam na thread da janela."""
-        lane = self.ai if isinstance(worker, AI_WORKERS) else self.auto if worker.quiet else self.main
+        lane = self.ai if isinstance(worker, AI_WORKERS) else self.sizing if isinstance(worker, SizeWorker) \
+            else self.auto if worker.quiet else self.main
         worker.watch = config.warn_crowded(self.settings)
         for old in lane.relays:
             old.deleteLater()
@@ -7404,7 +7720,9 @@ class Workspace(QWidget):
     def shutdown(self, wait_ms=15000):
         self.ai_queue, self.auto_queue, self.listen_queue, self.burn_queue, self.dub_queue = [], [], [], [], []
         self.auto_timer.stop()
-        lanes = [x for x in (self.main, self.ai, self.auto) if x.running()]
+        self.size_timer.stop()
+        self.pace_timer.stop()
+        lanes = [x for x in (self.main, self.ai, self.auto, self.sizing) if x.running()]
         for lane in lanes:
             lane.worker.stop = True
             lane.worker.answer.set()

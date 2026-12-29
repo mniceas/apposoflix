@@ -55,3 +55,9 @@ import atexit as _atexit  # noqa: E402
 import shutil as _shutil  # noqa: E402
 
 _atexit.register(_shutil.rmtree, _os.environ["XDG_DATA_HOME"], True)
+
+# a estimativa de tamanho nunca usa a placa de vídeo nos testes (vídeo minúsculo já travou o codificador dela)
+from apposoflix import estimate  # noqa: E402
+
+_possible = estimate.possible
+estimate.possible = lambda info, opt: opt.av1_encoder != "av1_vaapi" and _possible(info, opt)

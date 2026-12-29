@@ -324,7 +324,7 @@ class Bench:
     def idle(self, ws, timeout=30.0):
         """Até a aba não ter nenhuma tarefa (ler, identificar, processar, sincronizar) nem passo agendado."""
         def quiet():
-            return not (ws.busy() or ws.busy_ai() or ws.opening_lines or ws.auto.running() or ws.auto_queue or ws.listen_queue or ws.burn_queue
+            return not (ws.busy() or ws.busy_ai() or ws.opening_lines or ws.auto.running() or ws.sizing.running() or ws.auto_queue or ws.listen_queue or ws.burn_queue
                         or any(ep.info is None and not ep.error for ep in ws.episodes) or self.pending())
         end = time.time() + timeout
         calm = None

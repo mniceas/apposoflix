@@ -27,6 +27,12 @@ class Stream:
     width: int = 0
     height: int = 0
     fps: float = 0.0            # quadros por segundo (vídeo)
+    bit_rate: int = 0           # bits por segundo, se o arquivo diz (0 = não diz)
+    bits: int = 8               # bits por cor (vídeo)
+    hdr: bool = False           # HDR (PQ ou HLG)
+    dolby: int = 0              # perfil do Dolby Vision (0 = não tem)
+    dolby_base: int = 0         # o que aparece sem o Dolby Vision: 1 = HDR10, 2 = SDR, 4 = HLG
+    dolby_only: bool = False    # sem o Dolby Vision as cores saem erradas (perfil 5)
     count: int = 0              # legendas: quantas falas, se o arquivo diz (0 = não diz)
 
     def describe(self) -> str:
@@ -79,6 +85,13 @@ def _rate(text: str) -> float:
         return 0.0
 
 
+def _whole(text) -> int:
+    try:
+        return int(text or 0)
+    except ValueError:                     # "N/A"
+        return 0
+
+
 class ProbeError(RuntimeError):
     pass
 
@@ -106,6 +119,8 @@ def probe(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
     for s in data.get("streams", []):
         tags = {k.lower(): v for k, v in (s.get("tags") or {}).items()}
         disp = s.get("disposition") or {}
+        dovi = next((d for d in s.get("side_data_list") or [] if "dv_profile" in d), {})
+        pix = s.get("pix_fmt") or ""
         count = next((v for k, v in tags.items() if k.startswith("number_of_frames")), "")     # posto pelo mkvmerge
         info.streams.append(Stream(
             index=int(s["index"]),
@@ -121,6 +136,12 @@ def probe(path: str | Path, ffprobe: str = "ffprobe") -> MediaInfo:
             width=int(s.get("width") or 0),
             height=int(s.get("height") or 0),
             count=int(count) if s.get("codec_type") == "subtitle" and str(count).isdigit() else 0,
+            bit_rate=_whole(s.get("bit_rate")) or _whole(next((v for k, v in tags.items() if k == "bps" or k.startswith("bps-")), 0)),
+            bits=12 if "12" in pix[-4:] else 10 if "10" in pix[-4:] else 8,      # yuv420p10le, p010le, yuv420p12le…
+            hdr=s.get("color_transfer") in ("smpte2084", "arib-std-b67"),
+            dolby=int(dovi.get("dv_profile") or 0),
+            dolby_base=int(dovi.get("dv_bl_signal_compatibility_id") or 0),
+            dolby_only=bool(dovi) and not int(dovi.get("dv_bl_signal_compatibility_id") or 0),
             fps=_rate(s.get("avg_frame_rate") or s.get("r_frame_rate") or ""),
         ))
     return info

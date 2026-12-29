@@ -1,5 +1,5 @@
 Name:           apposoflix
-Version:        0.6.15
+Version:        0.6.16
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
 # o app é GPL-3.0-only; o pykakasi que vai junto é GPL-3.0-or-later
@@ -72,6 +72,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 %{_datadir}/apposoflix/
 
 %changelog
+* Tue Dec 29 2026 Matheus Nicéas - 0.6.16-1
+- Tamanho estimado da compressão; HDR em 10 bits na placa; Dolby Vision mantido no processador
+
 * Mon Dec 28 2026 Matheus Nicéas - 0.6.15-1
 - Editor de falas das legendas
 

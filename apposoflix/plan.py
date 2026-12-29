@@ -6,11 +6,13 @@ arquivos externos. O usuário marca o que fica, idioma, nome, padrão e forçada
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from functools import cache
 from pathlib import Path
 
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import uuid
 
@@ -258,6 +260,7 @@ class Plan:
     used_subtitles: list[Path] = field(default_factory=list)  # arquivos de legenda que entraram no vídeo
     original: Path | None = None      # o vídeo que foi aberto, se a imagem vem de outro (source): é ele que é trocado
     extra_size: int = 0               # bytes dos áudios que vêm de outros vídeos
+    expected: int = 0                 # bytes do arquivo comprimido, medidos por amostras (estimate.py); 0 = não medido
     replace_original: bool = False
     trash_subtitles: bool = False
     tidy_root: Path | None = None     # ao trocar o original de lugar: apaga as pastas que ficarem vazias até esta
@@ -348,8 +351,41 @@ def tag_changes(info: MediaInfo, tracks: list[Track], opt: Options, out: Path, o
     return changes, None if title == info.title else title
 
 
+@cache
+def writes_dolby(ffmpeg: str = "ffmpeg") -> bool:
+    """O codificador do processador sabe gravar o Dolby Vision? (ffmpeg 7.1 em diante)"""
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-h", "encoder=libsvtav1"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "-dolbyvision" in r.stdout
+
+
+def can_keep_dolby(video) -> bool:
+    """Dolby Vision de uma camada só, com o HDR10 por baixo (perfil 8.1, ou 10.1 em AV1): o único conferido."""
+    return video.dolby in (8, 10) and video.dolby_base == 1 and writes_dolby()
+
+
+def keeps_dolby(video, opt: Options) -> bool:
+    return opt.av1_encoder == "libsvtav1" and can_keep_dolby(video)
+
+
+def video_codec(video, opt: Options) -> list[str]:
+    """Opções do ffmpeg que comprimem a imagem em AV1 (também usadas nas amostras: estimate.py)."""
+    q = AV1_PRESETS[opt.av1_preset][opt.av1_encoder]
+    if opt.av1_encoder == "av1_vaapi":
+        # 10 bits continuam 10 bits: em 8, o HDR perde os degraus de cor (faixas no céu e nas sombras)
+        pixels = "p010" if video.bits > 8 else "nv12"
+        return ["-vf", f"format={pixels}|vaapi,hwupload", "-c:v", "av1_vaapi", "-rc_mode", "CQP", "-global_quality", str(q)]
+    return ["-c:v", "libsvtav1", "-crf", str(q), "-preset", AV1_SPEED.get(opt.av1_preset, "6"),
+            "-pix_fmt", "yuv420p10le", "-svtav1-params", "tune=0",
+            *(("-dolbyvision", "1", "-strict", "unofficial") if keeps_dolby(video, opt) else ())]
+
+
 def estimate_size(plan: "Plan", opt: Options) -> int:
     """Tamanho aproximado do arquivo novo (para checar o espaço livre antes)."""
+    if plan.expected:
+        return plan.expected + sum(p.stat().st_size for p in plan.used_subtitles if p.exists())
     size = plan.source.size or plan.source.path.stat().st_size
     if opt.video == "av1":
         size = int(size * 0.35)   # AV1 fica bem menor; margem folgada
@@ -532,14 +568,13 @@ def build(info: MediaInfo, tracks: list[Track], opt: Options, ffmpeg: str = "ffm
     args += maps + ["-map_metadata", "0", "-map_chapters", where]
 
     # codecs
-    if opt.video == "av1":
-        q = AV1_PRESETS[opt.av1_preset][opt.av1_encoder]
-        if opt.av1_encoder == "av1_vaapi":
-            args += ["-vf", "format=nv12|vaapi,hwupload", "-c:v", "av1_vaapi", "-rc_mode", "CQP",
-                     "-global_quality", str(q)]
-        else:
-            args += ["-c:v", "libsvtav1", "-crf", str(q), "-preset", AV1_SPEED.get(opt.av1_preset, "6"),
-                     "-pix_fmt", "yuv420p10le", "-svtav1-params", "tune=0"]
+    if opt.video == "av1" and videos:
+        args += video_codec(videos[0], opt)
+        if videos[0].dolby_only:
+            err.append("este Dolby Vision (perfil 5) não dá para comprimir: as cores sairiam erradas. Deixe em “Não (sem perda)”")
+        elif videos[0].dolby:
+            w.append("o Dolby Vision fica; o HDR10+, se houver, se perde" if keeps_dolby(videos[0], opt) else
+                     "a compressão tira o Dolby Vision (e o HDR10+, se houver); o HDR comum fica")
     else:
         args += ["-c:v", "copy"]
         if mp4 and videos and videos[0].codec == "hevc":

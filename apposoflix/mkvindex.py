@@ -61,6 +61,7 @@ class _Sub:
 class _Index:
     start: int                    # onde começa o conteúdo do arquivo
     scale: float                  # segundos por unidade de tempo
+    keys: list = field(default_factory=list)         # (segundos, posição do grupo) dos quadros-chave da imagem
     subs: dict[int, _Sub] = field(default_factory=dict)        # faixa do ffprobe → legenda
 
 
@@ -91,7 +92,7 @@ def _open(fd: int) -> _Index:
     _, p = _vint(head, p)
     if i != 0x18538067:
         raise _Odd("sem segmento")
-    out, cues, numbers = _Index(p, 0.001), None, {}
+    out, cues, numbers, picture = _Index(p, 0.001), None, {}, None
 
     def element(at: int) -> tuple[int, bytes]:
         b = os.pread(fd, 16, at)
@@ -117,6 +118,8 @@ def _open(fd: int) -> _Index:
             elif i == 0x1654AE6B:
                 for k, entry in enumerate(x for j, x in _items(body) if j == 0xAE):
                     d = dict(_items(entry))
+                    if _int(d.get(0x83, b"")) == 1 and picture is None:
+                        picture = _int(d.get(0xD7, b""))
                     if _int(d.get(0x83, b"")) == 17:
                         try:
                             out.subs[k] = _sub(d)
@@ -136,9 +139,14 @@ def _open(fd: int) -> _Index:
     for i, point in _items(body):
         if i != 0xBB:
             continue
+        at = 0
         for j, position in _items(point):
+            if j == 0xB3:
+                at = _int(position)
             if j == 0xB7:
                 d = dict(_items(position))
+                if picture is not None and _int(d.get(0xF7, b"")) == picture:
+                    out.keys.append((at * out.scale, _int(d[0xF1])))
                 s = numbers.get(_int(d.get(0xF7, b"")))
                 if s is not None:
                     s.where.append((_int(d[0xF1]), _int(d[0xF0]) if 0xF0 in d else None))
@@ -159,6 +167,16 @@ def _index(path: Path) -> _Index | None:
         return None
     finally:
         os.close(fd)
+
+
+def weight_curve(path: Path) -> list[tuple[float, int]]:
+    """[(segundos, bytes do arquivo até ali)] nos quadros-chave: onde o vídeo pesa mais. Vazio = não dá para saber."""
+    index = _index(path)
+    out: list[tuple[float, int]] = []
+    for at, where in sorted(index.keys) if index else ():
+        if not out or (at > out[-1][0] and where > out[-1][1]):       # vários quadros no mesmo grupo: vale o primeiro
+            out.append((at, where))
+    return out
 
 
 def _checked(info: MediaInfo, stream: int) -> tuple[_Index, _Sub] | None:

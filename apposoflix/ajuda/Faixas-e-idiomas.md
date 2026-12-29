@@ -32,10 +32,11 @@ Botão direito na legenda → **Editar as falas…**. Vale para legendas de arqu
 **O arquivo original não muda.** O app salva uma cópia, que entra nas faixas no lugar da original e vai para o vídeo quando você processar. Para desistir: botão direito → *Voltar à legenda original*. Se fechar o app antes de processar, a cópia fica guardada, e o editor oferece continuar dela. Numa legenda ASS, estilos e posições ficam como estavam.
 
 ## Dublagem no seu idioma
-Quando o vídeo não tem áudio no seu idioma principal, o painel de informações (`F9`) mostra:
+Quando o vídeo não tem áudio no seu idioma principal, o app procura nas suas bibliotecas, em Downloads e na última pasta usada em *Adicionar vídeo ou áudio…* outra cópia do mesmo episódio ou filme que tenha. Se achar, um aviso em cima da lista oferece **Juntar a dublagem**: traz só esse áudio e acerta a sincronia pelo som. O outro arquivo não muda. Se você fechar o aviso, a coluna *Status* continua dizendo *dublagem para juntar*, e o botão direito no vídeo faz o mesmo.
+
+Se não achar, o painel de informações (`F9`) mostra:
 - **Dublagem**: se ela existe, segundo o [MyDubList](https://mydublist.com). A lista só cobre animes e não separa português do Brasil e de Portugal.
 - **Onde assistir**: os serviços que têm a obra no seu país (dados do JustWatch, pelo TMDB). Eles não dizem o idioma do áudio: confira lá.
-- **Juntar a dublagem**: aparece quando outra cópia do mesmo episódio, com o áudio no seu idioma, está nas suas bibliotecas, em Downloads ou na última pasta usada em *Adicionar vídeo ou áudio…*. O botão traz só esse áudio e acerta a sincronia pelo som; o outro arquivo não muda.
 
 O app não procura nem baixa áudio na internet, e nada sobre os seus arquivos vai para o MyDubList: a lista é baixada inteira e consultada no seu computador. Precisa da chave do TMDB. Para desligar: *Configurações → Idiomas → Procurar a dublagem no meu idioma*.
 

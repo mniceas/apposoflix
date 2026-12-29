@@ -24,7 +24,16 @@ class StepTest(unittest.TestCase):
         self.assertEqual(s.text(140), "transcrevendo… 25% · faltam cerca de 1 min 20 s")
         self.assertEqual(s.text(230), "transcrevendo… 25% · quase no fim, há 2 min 10 s")
         self.assertEqual(Step("ouvindo", started=0).text(3), "ouvindo… · há 3 s")
-        self.assertEqual([duration(x) for x in (0, 59.6, 60, 725)], ["0 s", "1 min", "1 min", "12 min"])
+        self.assertEqual([duration(x) for x in (0, 59.6, 60, 725, 3600, 18600)],
+                         ["0 s", "1 min", "1 min", "12 min", "1 h", "5 h 10 min"])
+
+    def test_compressao_longa_diz_logo_quanto_falta(self):
+        s = Step("comprimindo", started=0.0, long=True, guess=18000.0)
+        s.advance(0.001, 20)
+        self.assertEqual(s.time_text(20), "faltam cerca de 5 h", "ainda sem ritmo: vale a estimativa")
+        s.advance(0.02, 480)
+        self.assertEqual(s.time_text(480), "faltam cerca de 6 h 30 min", "com 2% já vale o ritmo de verdade")
+        self.assertEqual(Step("x", fraction=0.02, started=0.0, measured=480.0).time_text(480), "há 8 min")
 
 
 class SincroniaMostraTest(unittest.TestCase):

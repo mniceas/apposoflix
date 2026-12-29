@@ -1,8 +1,16 @@
-# Novidades da versão 0.6.15
+# Novidades da versão 0.6.16
 
 As versões anteriores, com os pacotes para baixar, estão nas [releases do GitHub](https://github.com/mniceas/apposoflix/releases). Para atualizar sem sair do app: o botão **Procurar atualização**, no canto direito da barra de cima (veja [[Instalação]]).
 
 ## Nesta versão
+- **Tamanho antes de comprimir**: ao escolher uma compressão, o app mede uns trechos do seu vídeo e mostra, na *Saída desta aba*, que tamanho ele vai ter. Avisa também quando quase não compensa. Veja [[Formatos e compressão]].
+- **Tempo de compressão**: o app diz quanto deve levar antes de começar, e quanto falta desde o início (antes, só depois de 10%).
+- Ao clicar em Processar com uma dublagem achada e ainda não juntada, o app pergunta antes.
+- Corrigido: comprimir um vídeo HDR com a placa de vídeo reduzia as cores de 10 para 8 bits. Se você comprimiu algum assim, vale refazer a partir do original.
+- **Dolby Vision mantido ao comprimir pelo processador**. Pela placa de vídeo ele se perde: o app avisa e oferece a troca. O tipo que ficaria com as cores erradas (perfil 5) não pode ser comprimido.
+- **Juntar a dublagem** aparecia em dois lugares. Agora fica no aviso em cima da lista e no botão direito do vídeo, e a coluna *Status* lembra que há dublagem para juntar. O painel de informações ficou só com os dados da obra.
+
+## Editor de falas (0.6.15)
 - **Editor de falas**: corrija o texto e o tempo de uma legenda dentro do app, vendo a imagem do vídeo e a onda do som naquele ponto. Localiza e substitui, divide e junta falas, muda o tempo de várias de uma vez, compara com outra legenda e aponta as que passam rápido demais. O arquivo original não muda. Veja [[Faixas e idiomas]].
 - Corrigido: obra sem título em português no TMDB ficava com o nome só em japonês (ou coreano, chinês…). Agora vale o título em inglês. Quando o título original é outro, ele aparece embaixo do nome, no painel de informações, e na aba.
 

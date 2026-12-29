@@ -201,6 +201,21 @@ def warn_crowded(settings: QSettings) -> bool:
 # ------------------------------------------------------------------ levar as configurações para outro lugar
 
 # só o que é preferência. Contas, chaves, cotas e a posição da janela ficam de fora (lista do que entra, não do que sai)
+def encode_pace(settings: QSettings, encoder: str) -> float:
+    """Quanto o vídeo inteiro leva neste PC em relação aos trechos medidos (estimate.PACE até comprimir o primeiro)."""
+    from .estimate import PACE
+    try:
+        got = float(settings.value(f"tempo/{encoder}", 0) or 0)
+    except (TypeError, ValueError):
+        got = 0.0
+    return got if 0.1 <= got <= 5 else PACE.get(encoder, 1.0)
+
+
+def learn_pace(settings: QSettings, encoder: str, ratio: float) -> None:
+    """Um vídeo ficou pronto: a próxima estimativa de tempo anda meio caminho até o que ele levou (um jogo aberto não estraga a conta)."""
+    settings.setValue(f"tempo/{encoder}", round((encode_pace(settings, encoder) + min(max(ratio, 0.1), 5.0)) / 2, 3))
+
+
 EXPORTED = ("idiomas", "pastas", "padrao", "saida", "legendas", "traducao", "avisos", "atalhos", "aparencia")
 
 
@@ -307,7 +322,7 @@ def start_dir(settings: QSettings) -> str:
 OUTPUT_CHOICES = {
     "container": (("MKV (aceita tudo)", "mkv"), ("MP4", "mp4")),
     "compress": (("Não (rápido, sem perda)", None), ("AV1 alta qualidade", "high"),
-                 ("AV1 equilibrado (~10–15%)", "balanced"), ("AV1 compacto", "compact"),
+                 ("AV1 equilibrado", "balanced"), ("AV1 compacto", "compact"),
                  ("AV1 mais rápido (1/3 menos tempo, arquivo um pouco maior)", "fast")),
     "out_mode": (("Na mesma pasta do vídeo", "same"), ("Numa pasta nova junto do vídeo", "subfolder"),
                  ("Em outra pasta…", "custom"), ("Pastas %DO%, junto do vídeo", "library_here"),

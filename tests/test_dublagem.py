@@ -8,6 +8,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from PySide6.QtCore import QPoint
+
+from apposoflix import app as A
 from apposoflix import config, dubs
 from apposoflix.naming import EpisodeKey
 from apposoflix.tmdb import Work
@@ -141,7 +144,7 @@ class AbaTest(unittest.TestCase):
         for part in ("Dublagem em português", "existe", "Netflix", "MyDubList", "JustWatch"):
             self.assertIn(part, text)
         self.assertNotIn("with Ads", text)
-        self.assertTrue(self.ws.info.join_btn.isHidden())
+        self.assertNotIn("para juntar", self.status(0))
         self.assertEqual(config.dubs_status(self.win.settings)[0], "ok")
 
     def test_quem_ja_tem_dublagem_nao_ve_nada(self):
@@ -158,7 +161,40 @@ class AbaTest(unittest.TestCase):
         self.assertIsNone(self.ws.episodes[0].dub)
         self.assertEqual(self.ws.dub_queue, [])
 
-    def test_acha_a_copia_e_junta_so_o_audio(self):
+    def status(self, row):
+        return self.ws.table.item(row, A.COL_STATUS).text()
+
+    def press(self, how):
+        if how == "processar":
+            for ep in self.ws.episodes:
+                self.ws._mark(ep)
+            self.b.answer(lambda box: box.reject(), self.b.button("Juntar a dublagem"))
+            self.ws.start()                                          # Cancelar: nada acontece
+            self.assertFalse(self.ws.busy())
+            self.ws.start()
+            self.assertFalse(self.ws.busy_muxing(), "junta primeiro; processa no próximo clique")
+        elif how == "aviso":
+            row = self.ws.message.actions_row
+            next(w for w in (row.itemAt(i).widget() for i in range(row.count())) if w.text() == "Juntar a dublagem").click()
+        else:
+            self.ws.message.hide()                                   # fechou o aviso: sobra o botão direito
+            class Menu(A.QMenu):
+                def exec(menu, *_):
+                    next(x for x in menu.actions() if x.text() == "Juntar a dublagem").trigger()
+            self.ws.table.selectRow(0)
+            with mock.patch.object(A, "QMenu", Menu):
+                self.ws._episode_menu(QPoint(5, self.ws.table.rowViewportPosition(0) + 5))
+
+    def test_junta_pelo_aviso(self):
+        self.acha_a_copia_e_junta_so_o_audio("aviso")
+
+    def test_processar_avisa_que_falta_juntar(self):
+        self.acha_a_copia_e_junta_so_o_audio("processar")
+
+    def test_junta_pelo_botao_direito(self):
+        self.acha_a_copia_e_junta_so_o_audio("menu")
+
+    def acha_a_copia_e_junta_so_o_audio(self, how):
         for n in (1, 2):
             video(self.dir / f"Mirante S01E0{n}.mkv", "jpn")
         old = self.lib / "Mirante (2024) [tmdbid-9001]" / "Season 01"
@@ -167,14 +203,16 @@ class AbaTest(unittest.TestCase):
         a, b = self.open()
         self.assertEqual((a.dub.file, b.dub.file), (old / "Mirante S01E01.mkv", None))
         self.assertIn("Achei nos seus arquivos a dublagem em português de 1 vídeo", self.ws.message.full)
-        self.assertFalse(self.ws.info.join_btn.isHidden())
-        self.ws.info.join_btn.click()
+        self.assertTrue(self.ws.info.dub.isHidden(), "o painel é só de informações")
+        self.assertIn("dublagem para juntar", self.status(a.row))
+        self.assertNotIn("para juntar", self.status(b.row))
+        self.press(how)
         self.b.idle(self.ws)
         self.assertEqual([(t.language, t.donor is not None) for t in a.tracks if t.kind == "audio"][0], ("jpn", False))
         new = [t for t in a.tracks if t.donor]
         self.assertEqual([(t.kind, t.default, t.path) for t in new], [("audio", True, old / "Mirante S01E01.mkv")])
         self.assertEqual([t for t in b.tracks if t.donor], [])
-        self.assertTrue(self.ws.info.join_btn.isHidden(), "já juntou")
+        self.assertNotIn("para juntar", self.status(a.row), "já juntou")
 
     def test_obra_corrigida_pergunta_de_novo(self):
         video(self.dir / "Mirante S01E01.mkv", "jpn")
