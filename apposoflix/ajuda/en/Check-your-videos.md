@@ -52,7 +52,7 @@ The tab has all the videos with problems. The panel above the list says how many
 | Faulty automatic subtitle (looping lines, made-up times) | *Search for subtitles* or *Generate from audio* |
 | Translation that looks automatic and poor (Portuguese only) | *Search for subtitles* or, if you think it will do, *It is fine: keep* |
 | No subtitles | *Search for subtitles* or *Generate from audio* |
-| Subtitles only in another language | *Search for subtitles* or *Translate* (into Portuguese) |
+| Subtitles only in another language | *Search for subtitles* or *Translate* |
 | Sync that could not be confirmed | *Compare with the transcription* (about 1 minute per video). If that is not certain either, watch a clip with *Test a clip* and click *I checked: it is right* |
 | Subtitle from another episode (the lines do not match the audio at any point) | Shows up after *Compare with the transcription*. *Search for subtitles* or *Generate from audio*; if you checked and it is right, *I checked: it is right* |
 | Commentary audio (two audio tracks in the same language with different content) | If the subtitle shows which one belongs to the movie, the commentary comes unchecked (check it again if you want). If there is no certainty, *Listen to 20 s* and choose *Remove this audio* or *I listened: keep it* |
@@ -62,7 +62,7 @@ The tab has all the videos with problems. The panel above the list says how many
 
 When a video is ready, it is checked by itself. Click the episodes mentioned in the panel to select them all in the list.
 
-*Generate from audio* and *Translate* only show up when your main subtitle language is Portuguese, the language the translation writes in. For other languages, use *Generate subtitles from the audio, in the spoken language* in the right-click menu.
+*Generate from audio* and *Translate* only show up when your main subtitle language is English or Brazilian Portuguese, the ones the translation writes in. For other languages, use *Generate subtitles from the audio, in the spoken language* in the right-click menu.
 
 **Apply to all** copies the track choices of one video to the others. If the season has videos with different tracks, the app asks whether to apply to all or only to those with the same ones. None loses the subtitle it had in your language.
 

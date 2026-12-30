@@ -21,6 +21,7 @@ class FrasesTest(unittest.TestCase):
     def test_efeito_sonoro_sai(self):
         self.assertEqual(pieces_of([Cue(1, 2, "(CROWD CHEERS)"), Cue(2, 3, "♪ [music] ♪")]), [])
         self.assertEqual(split_speaker("REED: Follow me."), ("Reed", "Follow me."))
+        self.assertEqual([p.text for p in pieces_of([Cue(1, 2, "（悲しい音楽）"), Cue(2, 3, "（翁）はい ［笑い声］")])], ["はい"])   # japonês
 
     def test_reparte_sem_perder_palavra(self):
         text = "Pois todos os nossos dias se passam na tua ira, e gastamos os nossos anos como um conto que se conta."
@@ -66,7 +67,7 @@ class ElencoTest(unittest.TestCase):
 class PeloInglesTest(unittest.TestCase):
     """Japonês, chinês, coreano… passam pelo inglês; espanhol e inglês vão direto."""
 
-    def run_with(self, lang, cues):
+    def run_with(self, lang, cues, target="pt"):
         import re
         from unittest import mock
         from apposoflix import translate
@@ -78,7 +79,7 @@ class PeloInglesTest(unittest.TestCase):
             tag = "EN~" if asked[-1] == "en" else "PT~"          # sem colchetes: [isto] é tirado como efeito sonoro
             return "\n".join(re.sub(r"^(\d+): ", rf"\1: {tag} ", line) for line in body.splitlines() if re.match(r"\d+: ", line))
         with mock.patch.object(translate, "chat", fake_chat), mock.patch.object(translate, "unload", lambda *a, **k: None):
-            out = translate.translate_cues(cues, lang, translate.model_for(translate.FAST))
+            out = translate.translate_cues(cues, lang, translate.model_for(translate.FAST), target=target)
         return asked, out
 
     def test_japones_vai_pelo_ingles(self):
@@ -94,6 +95,31 @@ class PeloInglesTest(unittest.TestCase):
         from apposoflix.transcribe import Cue
         asked, _ = self.run_with("spa", [Cue(1, 2, "Hola."), Cue(3, 4, "¿Cómo estás?")])
         self.assertEqual(asked, ["pt"])
+
+    def test_para_o_ingles_numa_etapa_so(self):
+        from apposoflix.transcribe import Cue
+        for lang, cues in (("jpn", [Cue(1, 2, "これで二度目だ"), Cue(2.1, 3, "お前が問題を起こすのは")]),
+                           ("pt-br", [Cue(1, 2, "Se você encontrar"), Cue(2.1, 3, "a senhorita, avise.")])):
+            asked, out = self.run_with(lang, cues, "en")
+            self.assertEqual(asked, ["en"])
+            self.assertEqual([round(c.start, 1) for c in out], [1.0, 2.1])
+            self.assertTrue(all(c.text.startswith("EN~") for c in out), "fala por fala")
+
+
+class DestinoTest(unittest.TestCase):
+    """A tradução sai no idioma principal da pessoa: português (Brasil) ou inglês."""
+
+    def test_pelo_idioma_principal(self):
+        from unittest import mock
+        from apposoflix import fixes, naming, translate
+        for langs, goal, main in ((["pt-br", "eng"], "pt-br", True), (["eng"], "eng", True), (["eng", "pt-br"], "eng", True),
+                                  (["spa", "pt-br"], "pt-br", False), (["spa"], "eng", False), (["pt-pt"], "pt-br", False)):
+            with mock.patch.object(naming, "PREFERRED", langs):
+                self.assertEqual((translate.goal(), translate.serves_main()), (goal, main), langs)
+                actions = [b[2] for need in ("legenda", "traduzir") for b in fixes.buttons(need)]
+                self.assertEqual("gerar" in actions and "traduzir" in actions, main, langs)
+        self.assertTrue(translate.in_goal("por", "pt-br") and translate.in_goal("eng", "eng"))
+        self.assertFalse(translate.in_goal("eng", "pt-br") or translate.in_goal("por", "eng"))
 
 
 class LotesTest(unittest.TestCase):

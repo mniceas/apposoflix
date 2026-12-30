@@ -17,7 +17,7 @@
 ![Esquemas de cores em Configurações, Aparência](aparencia.jpg)
 
 ## Idioma do aplicativo
-*Geral → Idioma do aplicativo* troca entre português e inglês. Vale quando o app é reaberto. Os idiomas das legendas são outra coisa e ficam em *Idiomas e legendas*.
+*Geral → Idioma do aplicativo* troca entre português e inglês. O app oferece reiniciar e abre as mesmas pastas de novo; as escolhas feitas nas faixas não ficam. Os idiomas das legendas são outra coisa e ficam em *Idiomas e legendas*.
 
 ## Chave do TMDB (pôster, nomes e pastas)
 1. Crie uma conta grátis em [themoviedb.org](https://www.themoviedb.org).

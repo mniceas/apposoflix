@@ -33,8 +33,8 @@ Estes são os de fábrica. Para trocar, use *Configurações → Atalhos de tecl
 | Buscar legendas na internet | `Ctrl+F` |
 | Adicionar legenda ao vídeo | `Ctrl+L` |
 | Sincronizar as legendas | `Ctrl+Shift+S` |
-| Traduzir para português (Brasil) | `Ctrl+Shift+T` |
-| Gerar legenda em português pelo áudio | `Ctrl+Shift+G` |
+| Traduzir as legendas | `Ctrl+Shift+T` |
+| Gerar legenda no seu idioma pelo áudio | `Ctrl+Shift+G` |
 
 ## Faixas
 | Ação | Atalho |

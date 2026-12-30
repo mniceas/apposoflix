@@ -59,6 +59,53 @@ class TrocarTest(unittest.TestCase):
             reopen.assert_called_once()
             self.assertFalse(w.isVisible())
 
+    def test_volta_com_as_mesmas_pastas(self):
+        from apposoflix import update_ui
+        from tests.harness import video
+        b = Bench(self)
+        a = video(b.root / "Mirante" / "Season 01" / "Mirante S01E01.mkv")
+        c = video(b.root / "Filmes" / "Nora.Vidal.2001.1080p.WEB-DL.mkv")
+        w = b.window()
+        w.ws.add_paths([str(a.parent)])
+        w.new_tab([str(c)])
+        w.new_tab()
+        for ws in w.workspaces():
+            b.idle(ws)
+        w.tabs.setCurrentIndex(1)
+        with mock.patch.object(update_ui, "reopen") as reopen:
+            b.answer(b.button("Reiniciar agora"))             # uma pergunta só: ela já diz o que se perde
+            w._offer_restart()
+            reopen.assert_called_once()
+        self.assertFalse(w.isVisible(), b.dialogs)
+        new = b.window()
+        new.restore_tabs()
+        for ws in new.workspaces():
+            b.idle(ws)
+        self.assertEqual([[ep.pair.video for ep in ws.episodes] for ws in new.workspaces()], [[a], [c]])
+        self.assertEqual(new.tabs.currentIndex(), 1)
+        other = b.window()
+        other.restore_tabs()                                   # vale uma vez só
+        self.assertEqual([ws.episodes for ws in other.workspaces()], [[]])
+
+    def test_nao_reabre_o_que_e_antigo_ou_sumiu(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from apposoflix import comeback
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "x" / "reabrir.json"
+            comeback.save(f, [[]])
+            self.assertFalse(f.exists(), "nada aberto, nada a guardar")
+            comeback.save(f, [["/nao/existe"], [d]], 1)
+            self.assertEqual(comeback.take(f), ([[d]], 0))
+            self.assertFalse(f.exists())
+            comeback.save(f, [[d]])
+            f.write_text(json.dumps(json.loads(f.read_text()) | {"quando": 1}))
+            self.assertEqual(comeback.take(f), ([], 0))
+            for bad in ("", "[]", '{"quando": "x"}'):
+                f.write_text(bad)
+                self.assertEqual(comeback.take(f), ([], 0), bad)
+
     def test_ambiente_do_sistema_ao_reabrir(self):
         with mock.patch.dict(os.environ, {"LANGUAGE": "x"}), mock.patch.object(i18n, "LANG", "en"):
             i18n.desktop_language()

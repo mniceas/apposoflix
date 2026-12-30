@@ -7,20 +7,20 @@ flatpak install --user --from https://mniceas.github.io/apposoflix-flatpak/Appos
 ```
 This way your system's store (such as Discover) shows the logo and the version numbers. If you prefer to download the release file:
 ```
-flatpak install --user ApposoFlix-0.7.0.flatpak
+flatpak install --user ApposoFlix-0.7.1.flatpak
 ```
 The Flatpak can see your home folder, `/mnt`, `/media` and `/run/media`. Videos anywhere else are invisible to it.
 
 ## RPM (Fedora)
 ```
-sudo dnf install ./apposoflix-0.7.0-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
+sudo dnf install ./apposoflix-0.7.1-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
 ```
 The second package, `apposoflix-whisper`, is optional: it is only needed to **generate subtitles from the audio**. Everything else works without it.
 
 ## Optional
 | For | What it needs |
 |---|---|
-| Translating subtitles (into Portuguese) | [Ollama](https://ollama.com) installed and running. The model is installed with a button in *Settings → Translation and transcription* (3.3 GB) |
+| Translating subtitles | [Ollama](https://ollama.com) installed and running. The model is installed with a button in *Settings → Translation and transcription* (3.3 GB) |
 | Generating subtitles from the audio | A 1.6 GB model, downloaded the first time. A graphics card with Vulkan is much faster |
 | Poster, overview and correct names | A free [TMDB](https://www.themoviedb.org/settings/api) key |
 | Searching for subtitles online | A free [OpenSubtitles](https://www.opensubtitles.com/consumers) key and, optionally, a [SubDL](https://subdl.com) one |
@@ -30,7 +30,7 @@ Transcription needs a processor with AVX2 (most of them since 2013).
 **Settings → Status** shows what is already working.
 
 ## App language
-The app follows the system language: Portuguese if the system is in Portuguese, English otherwise. To choose, use *Settings → General → App language*; the change takes effect when the app is reopened.
+The app follows the system language: Portuguese if the system is in Portuguese, English otherwise. To choose, use *Settings → General → App language*; the app offers to restart and opens the same folders again.
 
 ## Updating
 Every time it opens, the app asks GitHub, in the background, whether there is a new version. If there is, the **Check for updates** button (in the right corner of the top bar, next to *Current version*) becomes **Update to X**, painted green. Clicking it opens a panel with what's new; you can close the panel and keep using the app while it downloads. Nothing is downloaded unless you ask. Clicked when there is no new version, it checks right away, and *Settings → General* turns off the check on startup.

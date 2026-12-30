@@ -1,5 +1,5 @@
 Name:           apposoflix
-Version:        0.7.0
+Version:        0.7.1
 Release:        1%{?dist}
 Summary:        Batch subtitle and audio track muxer for MKV/MP4
 # o app é GPL-3.0-only; o pykakasi que vai junto é GPL-3.0-or-later
@@ -72,6 +72,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.mniceas.App
 %{_datadir}/apposoflix/
 
 %changelog
+* Wed Dec 30 2026 Matheus Nicéas - 0.7.1-1
+- Tradução também para o inglês; reiniciar abre as mesmas pastas
+
 * Tue Dec 29 2026 Matheus Nicéas - 0.7.0-1
 - Interface e ajuda em inglês, seguindo o idioma do sistema
 

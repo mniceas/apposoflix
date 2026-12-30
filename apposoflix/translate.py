@@ -43,6 +43,27 @@ def via_english(src_lang: str) -> bool:
     return src_lang not in DIRECT
 
 
+PORTUGUESE = ("pt-br", "por")
+
+
+def goal() -> str:
+    """Idioma em que as traduções saem: "pt-br" ou "eng", os dois medidos. É o principal da pessoa; se for outro (espanhol, por
+    exemplo), o primeiro dos dois que estiver na lista dela, senão inglês."""
+    from .naming import PREFERRED
+    return next(("eng" if k == "eng" else "pt-br" for k in PREFERRED if k in ("eng", *PORTUGUESE, "pt-pt")), "eng")
+
+
+def serves_main() -> bool:
+    """A tradução sai no idioma principal da pessoa?"""
+    from .naming import is_main
+    return is_main(goal())
+
+
+def in_goal(language: str, target: str = "") -> bool:
+    """Esta legenda já está no idioma para o qual se traduz?"""
+    return language in (PORTUGUESE if (target or goal()) == "pt-br" else ("eng",))
+
+
 class TranslateError(RuntimeError):
     pass
 
@@ -391,7 +412,7 @@ def review(lines: list[str], draft: list[str], model: Model, window: int = 30, s
 
 # ---------------------------------------------------------------- legenda inteira
 
-_SDH = re.compile(r"\[[^\]]*\]|\([^)]*\)|♪+|<[^>]+>|\{[^}]*\}")
+_SDH = re.compile(r"\[[^\]]*\]|\([^)]*\)|（[^）]*）|［[^］]*］|♪+|<[^>]+>|\{[^}]*\}")
 _SPEAKER = re.compile(r"^\s*-?\s*([A-Z][A-Z0-9 .'\-]{1,30}):\s*")
 _DASH = re.compile(r"(?:^|\s)[-–—]\s*(?=\S)")
 MAX_UNIT = 220           # letras: frase maior que isso não é emendada
@@ -488,7 +509,8 @@ def share_out(text: str, weights: list[int]) -> list[str]:
     return out + [" ".join(words[at:])]
 
 
-_WEAK = set("a o as os um uma de da do das dos em no na nos nas e que com por para se ao à seu sua meu minha não".split())
+_WEAK = set("a o as os um uma de da do das dos em no na nos nas e que com por para se ao à seu sua meu minha não "
+            "the an of and to in on at for with that is are my your his her our their not i you we he she".split())
 
 
 def wrap(text: str) -> str:
@@ -505,10 +527,12 @@ def wrap(text: str) -> str:
 
 
 def translate_cues(cues, src_lang: str, model: Model, scene: Scene | None = None, reviewer: Model | None = None,
-                   progress=None, should_stop=lambda: False, base: str = OLLAMA):
-    """Traduz uma legenda (lista de Cue de transcribe.py) mantendo os tempos. Falas só de efeito somem."""
+                   progress=None, should_stop=lambda: False, base: str = OLLAMA, target: str = "pt"):
+    """Traduz uma legenda (lista de Cue de transcribe.py) mantendo os tempos. Falas só de efeito somem. target: "pt" ou "en"."""
     from .transcribe import Cue
-    if via_english(src_lang):
+    if target == "en":
+        reviewer = None                      # a revisão é feita em português
+    elif via_english(src_lang):
         first = 0.45 if not reviewer else 0.35
         try:
             cues = to_english(cues, src_lang, model, should_stop=should_stop, base=base, scene=scene,
@@ -520,13 +544,15 @@ def translate_cues(cues, src_lang: str, model: Model, scene: Scene | None = None
         if progress:
             outer = progress
             progress = lambda f: outer(first + f * (1 - first))      # noqa: E731
-    units = join_sentences(pieces_of(cues), cues)
+    pieces = pieces_of(cues)
+    # para o inglês, fala por fala: a nota empata com a das frases inteiras (medido em 4 idiomas), e letra de música não se embaralha
+    units = [[p] for p in pieces] if target == "en" else join_sentences(pieces, cues)
     lines = [re.sub(r"(?:\.\.\.|…)\s+(?:\.\.\.|…)\s*", " ", " ".join(p.text for p in u)) for u in units]
     who = [u[0].speaker for u in units]
     share = 0.6 if reviewer else 1.0
     try:
         out = translate_lines(lines, src_lang, model, scene=scene, speakers=who, should_stop=should_stop, base=base,
-                              progress=(lambda f: progress(f * share)) if progress else None)
+                              progress=(lambda f: progress(f * share)) if progress else None, target=target)
     finally:
         unload(model, base)
     if reviewer is not None:
@@ -535,7 +561,8 @@ def translate_cues(cues, src_lang: str, model: Model, scene: Scene | None = None
                             progress=(lambda f: progress(share + f * (1 - share))) if progress else None)
         finally:
             unload(reviewer, base)
-    out = [fix_known_slips(line, text) for line, text in zip(lines, out)]
+    if target == "pt":
+        out = [fix_known_slips(line, text) for line, text in zip(lines, out)]
     spoken: dict[int, list[str]] = {}
     for u, text in zip(units, out):
         for p, part in zip(u, share_out(text, [len(q.text) for q in u])):

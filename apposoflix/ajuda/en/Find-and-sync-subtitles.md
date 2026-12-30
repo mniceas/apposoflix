@@ -4,7 +4,7 @@ You need the key of at least one of the two sites (see [[Settings]]). With both,
 ![Search results](busca.jpg)
 
 - The `★ recommended` one is always in **your language** first and, within it, the closest to the video: made for that file, same fps, same source and quality.
-- **Download in English and translate into Portuguese** is for Portuguese speakers, when there is no good subtitle in Portuguese.
+- **Download in another language and translate** is for when there is no good subtitle in English. It shows up for the other languages in your list (*Settings → Languages and subtitles*).
 - **Does the site use another name for it?** The app finds out by itself from the episode names (needs the TMDB key) and shows the name it found. If there is still nothing, change the name or the season in the window itself and click *Search like this*.
 - Searching does not use the daily quota; downloading does. A subtitle already downloaded does not count again.
 - On SubDL, many subtitles come in whole-season packages: the app downloads only the file for the right episode.

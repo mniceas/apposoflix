@@ -6,13 +6,13 @@ Os comandos estão no botão direito dos vídeos:
 
 | O vídeo tem | Use |
 |---|---|
-| Legenda em outro idioma | *Traduzir legenda para português (Brasil)* |
+| Legenda em outro idioma | *Traduzir legenda para português* |
 | Nenhuma legenda | *Gerar legenda em português pelo áudio* (transcreve e traduz) |
 | Nenhuma, e você quer na língua falada | *Gerar legenda pelo áudio, na língua falada* |
 | Só legenda de imagem (PGS, de Blu-ray) em inglês | *Traduzir*: o texto é lido antes com o Tesseract |
 | Legenda de imagem no seu idioma | *Transformar legenda de imagem em texto (SRT)* |
 
-A tradução é sempre para português do Brasil, o único idioma em que foi testada.
+A tradução sai no **seu idioma principal** (o primeiro da lista em *Configurações → Idiomas e legendas*), se ele for português do Brasil ou inglês, os dois em que foi testada. Os nomes dos comandos acompanham: com inglês em primeiro, o menu diz *Traduzir legenda para inglês*.
 
 ## Legenda de imagem vira texto
 As legendas de Blu-ray (PGS) são **imagens**, não texto: não dá para editar, não cabem em MP4 e alguns aparelhos não mostram. Clique com o botão direito na legenda, ou nos vídeos da lista, e escolha **Transformar em texto (SRT)**.
@@ -27,9 +27,9 @@ As de DVD (VobSub) ainda não dá para ler.
 ## Outros idiomas: japonês, chinês, coreano, hindi…
 A transcrição entende dezenas de idiomas. Antes de transcrever, o app **ouve o áudio** para saber a língua falada (veja [[Faixas e idiomas]]). Assim a abertura cantada ou um trecho em outra língua não engana o modelo.
 
-Na tradução, japonês, chinês, coreano, hindi, árabe, russo e afins **passam pelo inglês** antes do português. Medido em animes com a legenda brasileira oficial, isso deixou a tradução bem mais fiel (japonês de 32,6 para 37,8 pontos; chinês de 28,8 para 35,1) e fala por fala, sem frases cortadas no lugar errado. Leva o dobro do tempo (cerca de 3 min por episódio). Espanhol, francês e italiano, próximos do português, vão direto.
+Na tradução, japonês, chinês, coreano, hindi, árabe, russo e afins **passam pelo inglês** antes do português. Medido em animes com a legenda brasileira oficial, isso deixou a tradução bem mais fiel (japonês de 32,6 para 37,8 pontos; chinês de 28,8 para 35,1) e fala por fala, sem frases cortadas no lugar errado. Leva o dobro do tempo (cerca de 3 min por episódio). Espanhol, francês e italiano, próximos do português, vão direto. Para o inglês, todos vão direto, em cerca de 2 min.
 
-**Hindi:** há um modelo opcional (1,1 GB) que ouve hindi e já escreve em inglês. Medido em dois trechos de um filme com a legenda brasileira oficial, foi de 31 para 48 e de 28 para 44 pontos. Instale e remova em *Configurações → Tradução e transcrição → Extras opcionais*. Ele só é usado em *Gerar legenda em português pelo áudio*. Em japonês, chinês e coreano o resultado empatou com o do modelo comum, por isso nesses o app não o usa.
+**Hindi:** há um modelo opcional (1,1 GB) que ouve hindi e já escreve em inglês. Medido em dois trechos de um filme com a legenda brasileira oficial, foi de 31 para 48 e de 28 para 44 pontos. Instale e remova em *Configurações → Tradução e transcrição → Extras opcionais*. Ele só é usado em *Gerar legenda em português pelo áudio* (ou em inglês, se esse é o seu idioma principal). Em japonês, chinês e coreano o resultado empatou com o do modelo comum, por isso nesses o app não o usa.
 
 ## Nomes da série
 Se outros episódios da mesma pasta já têm uma boa legenda em português, o app tira dela os **nomes de personagens, lugares e termos** ("Pavilhão Nebulin", "Seita do Vento Quieto") e passa ao tradutor, que passa a escrevê-los do mesmo jeito. Medido num desenho chinês: os nomes certos foram de 6 para 10 em 11 vezes. O resto da frase não muda. Só entram legendas de texto completas, não feitas pelo próprio app nem com cara de tradução automática; o episódio que está sendo traduzido nunca entra. Nada vem da internet.

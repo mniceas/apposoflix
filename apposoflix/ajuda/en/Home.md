@@ -27,4 +27,4 @@ For **TV shows, movies, anime, Asian dramas, cartoons** and whatever else you ha
 
 > The screenshots use made-up titles, test videos and a drawn poster.
 
-This documentation describes version **0.7.0**. This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
+This documentation describes version **0.7.1**. This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.

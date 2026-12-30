@@ -17,7 +17,7 @@ organiza **tudo de uma vez**, de um filme só a uma coleção inteira. Gera MKV 
 - **Juntar dois vídeos**: a imagem de um arquivo com o áudio e as legendas de outro, já em sincronia.
 - **Sincronizar sozinho**: corrige atraso, taxa de quadros e legenda de outra versão do vídeo.
 - **Buscar legendas** no OpenSubtitles, com a mais parecida com o seu vídeo já recomendada.
-- **Traduzir para português ou gerar a legenda pelo áudio**, tudo no seu computador.
+- **Traduzir para português (ou inglês) e gerar a legenda pelo áudio**, tudo no seu computador.
 - **Verificar os vídeos que você já tem**: na biblioteca, na pasta ou no vídeo que você apontar, acha legenda que falta, fora de sincronia, com defeito
   ou solta, e nomes fora do padrão. Já resolve o que dá e mostra o que falta.
 - **Organizar para Jellyfin, Plex, Emby ou Kodi**: pastas e nomes no padrão, na biblioteca certa, com pôster e dados do TMDB.
@@ -41,7 +41,7 @@ Os pacotes também estão em [releases](https://github.com/mniceas/apposoflix/re
 
 **RPM** (Fedora; o segundo pacote é opcional, para gerar legenda pelo áudio):
 
-    sudo dnf install ./apposoflix-0.7.0-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
+    sudo dnf install ./apposoflix-0.7.1-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
 
 ## Aprender a usar
 

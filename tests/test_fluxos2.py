@@ -270,8 +270,8 @@ class Fluxos2Test(unittest.TestCase):
         from apposoflix import transcribe, translate
         from apposoflix.transcribe import Cue
 
-        def fake_translate(cues, *a, progress=None, **k):
-            return [Cue(c.start, c.end, "[pt] " + c.text) for c in cues]
+        def fake_translate(cues, *a, progress=None, target="pt", **k):
+            return [Cue(c.start, c.end, f"[{target}] " + c.text) for c in cues]
 
         def fake_transcribe(info, audio, dest, *a, **k):
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -325,6 +325,46 @@ class Fluxos2Test(unittest.TestCase):
         kinds = [(t.language, t.keep) for t in ep.tracks if t.external]
         self.assertTrue(any(lang.startswith("pt") and keep for lang, keep in kinds), f"{kinds} {ep.status} {self.b.dialogs}")
         self.assertTrue(any(not keep for lang, keep in kinds), "a transcrição fica, desmarcada")
+
+    def english_person(self):
+        from apposoflix import naming
+        p = mock.patch.object(naming, "PREFERRED", ["eng"])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_quem_fala_ingles_traduz_para_o_ingles(self):
+        self.english_person()
+        self.fake_ai()
+        folder = self.b.root / "Mirante" / "Season 01"
+        v = video(folder / "Mirante S01E01.mkv", subs=False, audio=("kor",))
+        sub(v.with_suffix(".pt-BR.srt"), srt(30, text="Linha {n} aqui"))
+        ws = self.ws_with(folder)
+        ep = ws.episodes[0]
+        self.assertIn("só legenda em português (dá para traduzir)", ws._info_cell(ep)[0] + ws._what_is_missing(ep))
+        self.b.answer(self.yes, self.yes, self.yes)
+        ws.translate([ep])
+        self.b.idle(ws, 60)
+        eng = [t for t in ep.tracks if t.external and t.language == "eng"]
+        self.assertEqual(len(eng), 1, f"{ep.status} {self.b.dialogs}")
+        self.assertTrue(eng[0].path.name.endswith("[tradução].en.srt"), eng[0].path)
+        self.assertIn("[en] Linha 1 aqui", eng[0].path.read_text())
+        self.assertIn("para inglês", self.b.dialogs[-1])
+        self.assertEqual(ws._what_is_missing(ep), "pronto")
+
+    def test_audio_em_ingles_so_transcreve(self):
+        """Idioma principal inglês e áudio em inglês: a transcrição já é a legenda, e o Ollama nem precisa existir."""
+        from apposoflix import translate
+        self.english_person()
+        self.fake_ai()
+        v = video(self.b.root / "Filmes" / "Nora.Vidal.2001.1080p.WEB-DL.mkv", subs=False, audio=("eng",))
+        ws = self.ws_with(v)
+        ep = ws.episodes[0]
+        self.b.answer(self.yes, self.yes)
+        with mock.patch.object(translate, "installed_models", lambda *a, **k: []):
+            ws.transcribe([ep], then_translate=True)
+            self.b.idle(ws, 60)
+        self.assertEqual([(t.language, t.keep) for t in ep.tracks if t.external], [("eng", True)], f"{ep.status} {self.b.dialogs}")
+        self.assertNotIn("traduzida", " ".join(self.b.dialogs))
 
     def test_hindi_com_o_modelo_extra(self):
         """Com o extra instalado, o áudio em hindi é transcrito já em inglês; sem ele, segue o caminho comum e a janela avisa."""

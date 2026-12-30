@@ -17,7 +17,7 @@
 ![Color schemes in Settings, Appearance](aparencia.jpg)
 
 ## App language
-*General → App language* switches between English and Portuguese. The change takes effect when the app is reopened. The languages of the subtitles are separate, in *Languages and subtitles*: the first one in the list is your main language, the one the app looks for in every video.
+*General → App language* switches between English and Portuguese. The app offers to restart and opens the same folders again; the choices made in the tracks are not kept. The languages of the subtitles are separate, in *Languages and subtitles*: the first one in the list is your main language, the one the app looks for in every video.
 
 ## TMDB key (poster, names and folders)
 1. Create a free account at [themoviedb.org](https://www.themoviedb.org).

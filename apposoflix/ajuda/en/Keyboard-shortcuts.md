@@ -42,8 +42,8 @@ These are the defaults. To change them, use *Settings → Keyboard shortcuts*: c
 | Action | Shortcut |
 |---|---|
 | Sync the subtitles | `Ctrl+Shift+S` |
-| Translate into Portuguese (Brazil) | `Ctrl+Shift+T` |
-| Generate Portuguese subtitles from the audio | `Ctrl+Shift+G` |
+| Translate the subtitles | `Ctrl+Shift+T` |
+| Generate subtitles in your language from the audio | `Ctrl+Shift+G` |
 
 ## Tracks
 | Action | Shortcut |

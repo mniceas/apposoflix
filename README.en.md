@@ -16,7 +16,7 @@ media program (Jellyfin, Plex, Emby, Kodi) or for any player, without re-encodin
 - **Sync by itself**: fixes delays, frame rates and subtitles from another version of the video.
 - **Search for subtitles** on OpenSubtitles and SubDL, with the closest to your video already recommended.
 - **Join two videos**: the picture from one file with the audio and subtitles from another, in sync.
-- **Generate subtitles from the audio**, on your computer, in the spoken language. Translation is into Brazilian Portuguese only.
+- **Translate subtitles into English or generate them from the audio**, all on your computer.
 - **Turn image subtitles** (Blu-ray) into text, and **edit** subtitle lines and chapters.
 - **Check the videos you already have**: finds missing, out-of-sync or faulty subtitles and nonstandard names, and fixes what it can.
 - **Organize for Jellyfin, Plex, Emby or Kodi**: standard folders and names, with TMDB data.

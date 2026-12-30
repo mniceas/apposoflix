@@ -954,7 +954,7 @@ class SettingsDialog(QDialog):
         self.meta.setToolTip(tr("Títulos, sinopses e nomes de episódio do TMDB.\nTambém muda o nome das pastas e arquivos da biblioteca."))
         f.addRow(tr("Metadados (TMDB):"), self.meta)
         lay.addWidget(box)
-        lay.addWidget(note(tr("A tradução automática é sempre para português (Brasil), o único idioma em que ela foi testada.")))
+        lay.addWidget(note(tr("A tradução automática sai no seu idioma principal, se ele for português (Brasil) ou inglês, os dois em que ela foi testada.")))
 
     def _count_series(self):
         n = choices.count(choices.store_path(self.settings))

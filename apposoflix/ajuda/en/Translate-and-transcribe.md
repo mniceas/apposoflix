@@ -6,13 +6,13 @@ The commands are in the right-click menu of the videos:
 
 | The video has | Use |
 |---|---|
-| Subtitles in another language | *Translate subtitles into Portuguese (Brazil)* |
-| No subtitles | *Generate subtitles from the audio, in the spoken language* |
-| No subtitles, and you want them in Portuguese | *Generate Portuguese subtitles from the audio* (transcribes and translates) |
-| Only an image subtitle (PGS, from Blu-ray) in English | *Translate*: the text is read first with Tesseract |
+| Subtitles in another language | *Translate subtitles into English* |
+| No subtitles | *Generate English subtitles from the audio* (transcribes and, if needed, translates) |
+| No subtitles, and you want them in the spoken language | *Generate subtitles from the audio, in the spoken language* |
+| Only an image subtitle (PGS, from Blu-ray) in another language | *Translate*: the text is read first with Tesseract |
 | An image subtitle in your language | *Turn image subtitles into text (SRT)* |
 
-**The translation is only into Brazilian Portuguese**, the only language it was tested with. Transcription works in any language: an English audio gives an English subtitle.
+The translation is written in **your main language** (the first one in *Settings → Languages and subtitles*) if it is English or Brazilian Portuguese, the two it was tested with. The commands follow it: with Portuguese first, the menu says *Translate subtitles into Portuguese*. If the audio is already in English, the transcription is your subtitle and nothing is translated.
 
 ## Turning image subtitles into text
 Blu-ray subtitles (PGS) are **images**, not text: they cannot be edited, do not fit in MP4 and some devices do not show them. Right-click the subtitle, or the videos in the list, and choose **Turn into text (SRT)**.
@@ -27,9 +27,11 @@ DVD subtitles (VobSub) cannot be read yet.
 ## Other languages: Japanese, Chinese, Korean, Hindi…
 Transcription understands dozens of languages. Before transcribing, the app **listens to the audio** to find out the spoken language (see [[Tracks and languages]]). That way a sung opening or a passage in another language does not fool the model.
 
-When translating, Japanese, Chinese, Korean, Hindi, Arabic, Russian and similar languages **go through English** before Portuguese. Measured on anime with the official Brazilian subtitle, this made the translation much more faithful (Japanese from 32.6 to 37.8 points; Chinese from 28.8 to 35.1). It takes twice as long (about 3 min per episode). Spanish, French and Italian, close to Portuguese, go straight.
+Into English, every language goes straight, in about 2 min per episode. A subtitle made by people gives a better result than the transcription, so if the video has one in any language, the app offers to translate that one.
 
-**Hindi:** there is an optional model (1.1 GB) that hears Hindi and writes in English. Measured on two parts of a movie with the official Brazilian subtitle, it went from 31 to 48 and from 28 to 44 points. Install and remove it in *Settings → Translation and transcription → Optional extras*. It is only used in *Generate Portuguese subtitles from the audio*. For Japanese, Chinese and Korean the result tied with the regular model, so the app does not use it there.
+Into Portuguese, Japanese, Chinese, Korean, Hindi, Arabic, Russian and similar languages **go through English** first. Measured on anime with the official Brazilian subtitle, this made the translation much more faithful (Japanese from 32.6 to 37.8 points; Chinese from 28.8 to 35.1). It takes twice as long (about 3 min per episode). Spanish, French and Italian, close to Portuguese, go straight.
+
+**Hindi:** there is an optional model (1.1 GB) that hears Hindi and writes in English. Measured on two parts of a movie with the official Brazilian subtitle, it went from 31 to 48 and from 28 to 44 points. Install and remove it in *Settings → Translation and transcription → Optional extras*. It is only used in *Generate English subtitles from the audio* (or Portuguese, if that is your main language). For Japanese, Chinese and Korean the result tied with the regular model, so the app does not use it there.
 
 ## Names in the show
 If other episodes in the same folder already have a good Portuguese subtitle, the app takes from it the **names of characters, places and terms** and gives them to the translator, which then writes them the same way. Measured on a Chinese animation: correct names went from 6 to 10 out of 11. The rest of the sentence does not change. Only complete text subtitles count, not made by the app itself and not looking machine translated; the episode being translated is never included. Nothing comes from the internet.

@@ -19,7 +19,7 @@ Also install the `apposoflix-whisper` package. See [[Installation]].
 Look at *Settings → Status*: Ollama has to be running and the model installed. On Fedora: `sudo systemctl enable --now ollama`.
 
 **Can it translate into English?**
-Not yet: the translation is only into Brazilian Portuguese. Searching for subtitles, sync, transcription and everything else work in any language.
+Yes, if English is the first language in *Settings → Languages and subtitles*. With Brazilian Portuguese first, it translates into Portuguese. Other languages are not available yet.
 
 **The translation got very slow.**
 A game or another program is probably using the graphics card memory. Close it or leave it for later.

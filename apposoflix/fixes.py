@@ -8,6 +8,7 @@ from .i18n import tr
 from .check import FULL, JUNK_NAMES, Found
 from .naming import PREFERRED, in_text, is_main
 from .plan import Track
+from .translate import serves_main
 
 # o que falta → botões do painel: (texto, ícone, ação da aba)
 SEARCH = (tr("Buscar legendas"), "edit-find", "buscar")
@@ -28,9 +29,9 @@ OTHER_EPISODE = tr("a legenda parece ser de outro episódio (as falas não batem
 
 
 def buttons(need: str) -> tuple:
-    if is_main("pt-br"):
+    if serves_main():
         return BUTTONS[need]
-    return tuple(b for b in BUTTONS[need] if b[2] not in ("traduzir", "gerar"))    # só para português (Brasil)
+    return tuple(b for b in BUTTONS[need] if b[2] not in ("traduzir", "gerar"))    # saem em português (Brasil) ou inglês
 
 
 def condemned(found: list[Found], t: Track) -> bool:

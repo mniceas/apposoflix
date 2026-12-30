@@ -1,12 +1,18 @@
-# Novidades da versão 0.7.0
+# Novidades da versão 0.7.1
 
 As versões anteriores, com os pacotes para baixar, estão nas [releases do GitHub](https://github.com/mniceas/apposoflix/releases). Para atualizar sem sair do app: o botão **Procurar atualização**, no canto direito da barra de cima (veja [[Instalação]]).
 
 ## Nesta versão
+- **Reiniciar abre as mesmas pastas**: ao trocar o idioma do aplicativo, e depois de atualizar da 0.7.1 em diante, as abas voltam com as pastas e os arquivos que estavam abertos. As escolhas feitas nas faixas não ficam.
+- **Tradução também para o inglês**: quem tem o inglês como primeiro idioma de legenda agora traduz e gera legendas em inglês, a partir de qualquer idioma. Para quem usa português, tudo continua igual. Veja [[Traduzir e transcrever]].
+- **Verificar com inglês em primeiro**: os botões *Gerar pelo áudio* e *Traduzir* também aparecem.
+- O *Status* avisa quando o vídeo só tem legenda em outro idioma que dá para traduzir; antes, só se ela fosse em inglês.
+- Corrigido: ao traduzir legendas japonesas, as descrições de som, como "(música triste)", iam junto com as falas.
+
+## ApposoFlix em inglês (0.7.0)
 - **ApposoFlix em inglês**: janelas, avisos, ajuda e atalhos. O app segue o idioma do sistema (português ou, nos outros, inglês), e dá para escolher em *Configurações → Geral → Idioma do aplicativo*.
 - **Idiomas pelo sistema**: numa instalação nova, a lista de idiomas de legenda começa pelo do sistema. Para quem já usava o app, nada muda.
 - **Instalação do Flatpak por endereço**: a loja do sistema mostra a logo e o número da versão. Veja [[Instalação]].
-- A tradução de legendas continua só para português do Brasil.
 
 ## Tamanho e tempo da compressão (0.6.16)
 - **Tamanho antes de comprimir**: ao escolher uma compressão, o app mede uns trechos do seu vídeo e mostra, na *Saída desta aba*, que tamanho ele vai ter. Avisa também quando quase não compensa. Veja [[Formatos e compressão]].

@@ -36,7 +36,7 @@ from .i18n import LANG, choose, decimal, desktop_language, stamp, thousands, tr
 from .chapters_ui import ChaptersDialog
 from .dialogos import MessageBox as QMessageBox, fit, header   # janelas de aviso centralizadas
 
-from . import __version__, cartao, chapters, choices, config, donor, estimate, fixes, history, library, logbook, mediaserver, mkvedit, mkvindex, naming, nfo, notify, priority, subedit, tema, watch
+from . import __version__, cartao, chapters, choices, comeback, config, donor, estimate, fixes, history, library, logbook, mediaserver, mkvedit, mkvindex, naming, nfo, notify, priority, subedit, tema, translate, watch
 from .autosync import other_episode
 from .cartao import Card, Splitter
 from .check import SMALL
@@ -976,11 +976,12 @@ class TranslateWorker(Worker):
     done = Signal(object, object, object, str)   # Episode, Track (origem), Path|None, erro
     finished = Signal()
 
-    def __init__(self, jobs, folder: Path, model: str, reviewer: str | None, siblings=()):
+    def __init__(self, jobs, folder: Path, model: str, reviewer: str | None, siblings=(), target: str = "pt-br"):
         super().__init__()
         self.jobs, self.folder, self.model, self.reviewer = jobs, folder, model, reviewer
         from .translate import KNOWN_MODELS
         self.need = int(next((size for n, size, _ in KNOWN_MODELS if n == model), 3_300_000_000) * 1.15)
+        self.target = target                  # translate.goal(): "pt-br" ou "eng"
         self.siblings = list(siblings)        # vídeos da aba: as legendas pt boas deles dão os nomes da série
         self.glossaries: dict = {}
         self.stop = False
@@ -1038,9 +1039,10 @@ class TranslateWorker(Worker):
                 cues = subtitle_cues(ep.info, track, lambda f, e=ep: self.reading.emit(e, f), lambda e=ep: self.halted(e))
                 out = translate_cues(cues, track.language, model_for(self.model), scene=self.scene(ep),
                                      reviewer=model_for(self.reviewer) if self.reviewer else None,
-                                     progress=lambda f, e=ep: self.progress.emit(e, f), should_stop=lambda e=ep: self.halted(e))
+                                     progress=lambda f, e=ep: self.progress.emit(e, f), should_stop=lambda e=ep: self.halted(e),
+                                     target="en" if self.target == "eng" else "pt")
                 out = retimed_cues(out, track)            # a tradução já sai com a sincronia da original
-                dest = self.folder / f"{ep.pair.video.stem} [tradução].pt-BR.srt"
+                dest = self.folder / f"{ep.pair.video.stem} [tradução].{'en' if self.target == 'eng' else 'pt-BR'}.srt"
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text(write_srt(out), encoding="utf-8")
                 self.done.emit(ep, track, dest, "")
@@ -1923,7 +1925,7 @@ class OnlineDialog(QDialog):
         header(lay, "edit-find", tr("Escolha as legendas para baixar"),
                tr("★ = recomendada (já marcada): primeiro o seu idioma, depois a que mais combina com o vídeo. "
                "Legenda de outra qualidade ou versão serve: a sincronia é acertada depois de baixar, mesmo com "
-               "cenas cortadas. Marque mais de uma se quiser comparar, ou deixe o app traduzir a inglesa."))
+               "cenas cortadas. Marque mais de uma se quiser comparar, ou deixe o app traduzir uma de outro idioma."))
         self.tree = QTreeWidget()
         self.tree.setItemDelegateForColumn(0, tema.CheckGap(self.tree))
         self.tree.setHeaderHidden(True)
@@ -1985,18 +1987,23 @@ class OnlineDialog(QDialog):
                     self.items.append((ep, r, it))
                 g.setExpanded(k == order[0])
             # tradução: da legenda em inglês que já está no vídeo, ou da melhor em inglês da busca
-            english = next((r for r in results if r.language == "eng" and not r.foreign_parts_only), None)
+            goal = translate.goal()
+            english = next((r for r in results if not r.foreign_parts_only and (r.language == "eng" if goal == "pt-br" else
+                                                                                r.language != "eng")), None)
             inside = Workspace.pick_translation_source(ep.tracks or [])
-            inside = inside if inside is not None and inside.language == "eng" else None
-            if languages[0] == "pt-br" and (english or inside):
+            if inside is not None and (inside.language != "eng" if goal == "pt-br" else inside.language == "und" or is_transcript(inside)):
+                inside = None
+            if translate.serves_main() and (english or inside):
+                come = (inside or english).language
+                way = f"{flag(come)}→{flag(goal)} " if flag(come) else ""
                 if inside is not None:
-                    text = tr("🇺🇸→🇧🇷 Traduzir a legenda em inglês que já está no vídeo (não gasta a cota, já está em sincronia)")
+                    text = way + tr("Traduzir a legenda em {0} que já está no vídeo (não gasta a cota, já está em sincronia)", in_text(come))
                 else:
-                    text = (tr("🇺🇸→🇧🇷 Baixar em inglês e traduzir para português: {0}", english.release or english.file_name)
+                    text = (way + tr("Baixar em {0} e traduzir para {1}: {2}", in_text(come), in_text(goal), english.release or english.file_name)
                             + (f"  ({english.why})" if english.why else ""))
                 it = QTreeWidgetItem([text])
                 it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-                none_pt = not any(r.language == "pt-br" for r in results)
+                none_pt = not any(translate.in_goal(r.language) for r in results)
                 it.setCheckState(0, Qt.Checked if none_pt and not has_main else Qt.Unchecked)
                 it.setToolTip(0, tr("Tradução no seu computador (Ollama).\n"
                                  "Leva alguns minutos por episódio."))
@@ -2013,7 +2020,7 @@ class OnlineDialog(QDialog):
         ep0 = (empty or [found[0][0]])[0]
         site = next((ep.site for ep in empty if ep.site is not None), None)
         if site is not None:
-            note = QLabel(site_summary(site, ep0.pair.key is not None, is_main("pt-br")))
+            note = QLabel(site_summary(site, ep0.pair.key is not None, translate.serves_main()))
             note.setWordWrap(True)
             lay.addWidget(note)
         row = QHBoxLayout()
@@ -2035,10 +2042,10 @@ class OnlineDialog(QDialog):
         find.clicked.connect(lambda: self.done(self.SEARCH_AGAIN) if self.name.text().strip() else None)
         self.name.returnPressed.connect(find.click)
         row.addWidget(find)
-        if empty and is_main("pt-br"):
+        if empty and translate.serves_main():
             make = QPushButton(QIcon.fromTheme("audio-input-microphone"), tr("Gerar pelo áudio"))
             make.setAutoDefault(False)
-            make.setToolTip(tr("Transcreve o áudio e traduz para português, no seu computador (alguns minutos por vídeo)"))
+            make.setToolTip(tr("Transcreve o áudio e traduz para {0}, no seu computador (alguns minutos por vídeo)", in_text(translate.goal())))
             make.clicked.connect(lambda: self.done(self.MAKE))
             row.addWidget(make)
         lay.addLayout(row)
@@ -4615,8 +4622,8 @@ class Workspace(QWidget):
             return tr("pronto") if new else tr("já tem legenda em {0}", main)
         if ep.burned is not None and is_main(ep.burned.language):
             return tr("legenda em {0} já na imagem: não precisa de outra", main)
-        if main == tr("português") and any(t.language == "eng" for t in subs):
-            return tr("só legenda em inglês (dá para traduzir)")
+        if translate.serves_main() and (source := Workspace.pick_translation_source(subs)) is not None and source.language != "und":
+            return tr("só legenda em {0} (dá para traduzir)", in_text(source.language) or language_name(source.language))
         return tr("sem legenda em {0}", main)
 
     def _set_status(self, ep: Episode, text: str, tip: str = ""):
@@ -4945,11 +4952,11 @@ class Workspace(QWidget):
                 m.addAction(QIcon.fromTheme("chronometer", QIcon.fromTheme("player-time")),
                             tr("Sincronizar legendas automaticamente") + n, lambda: self.auto_sync_new(ready))
                 m.addAction(QIcon.fromTheme("audio-input-microphone", QIcon.fromTheme("media-record")),
-                            tr("Gerar legenda em português pelo áudio") + n,
+                            tr("Gerar legenda em {0} pelo áudio", in_text(translate.goal())) + n,
                             lambda: self.transcribe(ready, then_translate=True))
                 m.addAction(tr("Gerar legenda pelo áudio, na língua falada") + n, lambda: self.transcribe(ready))
                 m.addAction(QIcon.fromTheme("translate", QIcon.fromTheme("preferences-desktop-locale")),
-                            tr("Traduzir legenda para português (Brasil)") + n, lambda: self.translate(ready))
+                            tr("Traduzir legenda para {0}", in_text(translate.goal())) + n, lambda: self.translate(ready))
                 if any(is_pgs(t) for ep in ready for t in ep.tracks):
                     m.addAction(QIcon.fromTheme("text-x-generic"), tr("Transformar legenda de imagem em texto (SRT)") + n,
                                 lambda: self.read_images(ready))
@@ -5444,9 +5451,9 @@ class Workspace(QWidget):
                 m.addAction(QIcon.fromTheme("text-x-generic"), tr("Transformar em texto (SRT)"), lambda: self.read_images([ep], source=t))
                 if len(self.episodes) > 1:
                     m.addAction(tr("Transformar em texto as legendas de imagem de todos os vídeos da aba"), lambda: self.read_images(self.episodes))
-            if t.kind == "subtitle" and t.image and t.language not in ("pt-br", "por"):
+            if t.kind == "subtitle" and t.image and not translate.in_goal(t.language):
                 m.addAction(QIcon.fromTheme("translate", QIcon.fromTheme("preferences-desktop-locale")),
-                            tr("Ler esta legenda de imagem e traduzir para português (Brasil)"),
+                            tr("Ler esta legenda de imagem e traduzir para {0}", in_text(translate.goal())),
                             lambda: self.translate([ep], source=t))
             if t.kind == "subtitle" and not t.image:
                 m.addAction(QIcon.fromTheme("document-edit"), tr("Editar as falas…"), lambda: self.edit_lines(ep, t))
@@ -5458,9 +5465,9 @@ class Workspace(QWidget):
                     m.addAction(tr("Sincronizar esta legenda em todos os vídeos da aba"), lambda: self.auto_sync_all(t))
                 if t.retimed:
                     m.addAction(tr("Zerar a sincronia"), lambda: self._edit(t, offset=0.0, scale=1.0, segments=()))
-                if t.language not in ("pt-br", "por"):
+                if not translate.in_goal(t.language):
                     m.addAction(QIcon.fromTheme("translate", QIcon.fromTheme("preferences-desktop-locale")),
-                                tr("Traduzir esta legenda para português (Brasil)"), lambda: self.translate([ep], source=t))
+                                tr("Traduzir esta legenda para {0}", in_text(translate.goal())), lambda: self.translate([ep], source=t))
             if t.kind == "audio" and (t.donor or sum(x.kind == "audio" for x in ep.tracks) > 1):
                 m.addAction(QIcon.fromTheme("chronometer", QIcon.fromTheme("player-time")),
                             tr("Sincronizar este áudio com o vídeo"), lambda: self.auto_sync(t))
@@ -6798,16 +6805,21 @@ class Workspace(QWidget):
         if not self._whisper_ready(lambda: self.transcribe(eps, audio, then_translate)):
             return
         names = {j[1].language for j in jobs}
-        if then_translate and not self._translation_ready():
+        known = {a.heard if a.language == "und" else a.language for _, a in jobs}
+        spoken_goal = all(translate.in_goal(x) for x in known)        # o áudio já é no idioma pedido: a transcrição basta
+        if then_translate and not spoken_goal and not self._translation_ready():
             return
-        if then_translate and audio is None:
+        if then_translate and audio is None and not spoken_goal:
             ready = {id(ep): self.pick_translation_source([t for t in ep.tracks if not is_transcript(t)]) for ep, _ in jobs}
-            have = [ep for ep, _ in jobs if ready[id(ep)] is not None and ready[id(ep)].language == "eng"]
+            # para o português, a legenda em inglês é a que rende; para o inglês, qualquer uma feita por gente
+            have = [ep for ep, _ in jobs if ready[id(ep)] is not None and ready[id(ep)].language in
+                    (("eng",) if translate.goal() == "pt-br" else (ready[id(ep)].language,)) and ready[id(ep)].language != "und"]
             if have:
-                box = QMessageBox(QMessageBox.Question, APP, tr("{0} de {1} já {2} legenda em inglês. Traduzir essa legenda dá um resultado "
+                langs = ", ".join(dict.fromkeys(in_text(ready[id(ep)].language) for ep in have))
+                box = QMessageBox(QMessageBox.Question, APP, tr("{0} de {1} já {2} legenda em {3}. Traduzir essa legenda dá um resultado "
                                                                 "melhor e mais rápido do que transcrever o áudio, que erra nomes e gírias.",
-                                                                len(have), many_videos(len(jobs)), tr('tem') if len(have) == 1 else tr('têm')), parent=self)
-                use = box.addButton(tr("Traduzir a legenda em inglês"), QMessageBox.AcceptRole)
+                                                                len(have), many_videos(len(jobs)), tr('tem') if len(have) == 1 else tr('têm'), langs), parent=self)
+                use = box.addButton(tr("Traduzir a legenda em {0}", langs), QMessageBox.AcceptRole)
                 hear = box.addButton(tr("Transcrever o áudio mesmo assim"), QMessageBox.ActionRole)
                 box.addButton(QMessageBox.Cancel)
                 box.setDefaultButton(use)
@@ -6819,8 +6831,8 @@ class Workspace(QWidget):
                     return
         q = (tr("Transcrever o áudio de {0} vídeo{1}? Leva cerca de 1 minuto por episódio na placa de vídeo (áudio usado: {2}).\n\n",
                 len(jobs), plural_s(len(jobs)), ', '.join(language_name(n) or n for n in names))
-             + (tr("Depois a legenda é traduzida para português (mais uns 3 minutos por episódio). ")
-                if then_translate else tr("A legenda gerada entra como faixa nova, na língua falada. "))
+             + (tr("Depois a legenda é traduzida para {0} (mais uns 3 minutos por episódio). ", in_text(translate.goal()))
+                if then_translate and not spoken_goal else tr("A legenda gerada entra como faixa nova, na língua falada. "))
              + tr("Confira antes de processar: legenda automática erra nomes e gírias.") + self._better_model(jobs, then_translate))
         if QMessageBox.question(self, APP, q) != QMessageBox.Yes:
             return
@@ -6872,7 +6884,7 @@ class Workspace(QWidget):
         self.hint.setText(tr("Transcrição: {0} legenda{1} gerada{1}. Use 📄 para conferir as falas.", len(self.transcribed), plural_s(len(self.transcribed))))
         worker = self.ai.worker
         if worker.then_translate and not worker.stop:
-            jobs = [(ep, t) for ep, t in self.transcribed if t.language not in ("pt-br", "por") and ep in self.episodes]
+            jobs = [(ep, t) for ep, t in self.transcribed if not translate.in_goal(t.language) and ep in self.episodes]
             if jobs:
                 self._start_translation(jobs)        # antes dos outros que esperam na fila
         self._next_ai()
@@ -6986,14 +6998,18 @@ class Workspace(QWidget):
     def pick_translation_source(tracks: list[Track]) -> Track | None:
         """Legenda a traduzir: inglês de texto > inglês de imagem (OCR) > transcrição > outra língua.
 
-        Legenda feita por gente vem antes da transcrição, que erra nomes e gírias. Nunca pt, nem forçada."""
+        Legenda feita por gente vem antes da transcrição, que erra nomes e gírias. Nunca uma que já está no idioma pedido,
+        nem forçada. Para o inglês: qualquer outro idioma > transcrição."""
         from .ocr import available, is_pgs
         from .plan import TEXT_SUB_CODECS
-        cands = [t for t in tracks if t.kind == "subtitle" and not t.forced and t.language not in ("pt-br", "por")
+        cands = [t for t in tracks if t.kind == "subtitle" and not t.forced and not translate.in_goal(t.language)
                  and ((t.external and t.path.suffix.lower() in (".srt", ".vtt", ".ass", ".ssa"))
                       or (not t.external and t.codec in TEXT_SUB_CODECS) or (is_pgs(t) and available(t.language)))]
-        cands.sort(key=lambda t: (t.language not in ("eng", "und"), is_transcript(t),
-                                  t.image, not t.keep))
+        if translate.goal() == "eng":            # português, espanhol, francês… rendem mais do que japonês ou chinês
+            cands.sort(key=lambda t: (is_transcript(t), translate.via_english(t.language), t.language == "und", t.image, not t.keep))
+        else:
+            cands.sort(key=lambda t: (t.language not in ("eng", "und"), is_transcript(t),
+                                      t.image, not t.keep))
         return cands[0] if cands else None
 
     def _not_pending(self, eps) -> list[Episode]:
@@ -7017,8 +7033,8 @@ class Workspace(QWidget):
             self.say(tr("Não achei uma legenda em outra língua que dê para traduzir nesses vídeos. ")
                      + (tr("A que está no vídeo é de imagem (não é texto) e falta o leitor de imagens (Tesseract) para esse "
                         "idioma, ou é de um tipo que não sei ler (VobSub, de DVD). ") if images else "")
-                     + tr("Outras saídas: “Buscar legendas” (a janela oferece baixar em inglês e traduzir) ou “Gerar legenda em "
-                       "português pelo áudio”."), "warning")
+                     + tr("Outras saídas: “Buscar legendas” (a janela oferece baixar em outro idioma e traduzir) ou “Gerar legenda em "
+                       "{0} pelo áudio”.", in_text(translate.goal())), "warning")
             return
         if not self._translation_ready():
             return
@@ -7030,7 +7046,7 @@ class Workspace(QWidget):
         from .translate import BEST, FAST, installed_models
         models = installed_models()
         current = translate_config(self.settings)["model"]
-        text = tr("Traduzir para português (Brasil) a legenda de {0} vídeo{1}?", n, plural_s(n))
+        text = tr("Traduzir para {2} a legenda de {0} vídeo{1}?", n, plural_s(n), in_text(translate.goal()))
         if image:
             text += tr("\n\nA legenda é de imagem (Blu-ray): primeiro o texto é lido das imagens (uns 15 s).")
         if missing:
@@ -7055,11 +7071,12 @@ class Workspace(QWidget):
 
     def _start_translation(self, jobs):
         cfg = translate_config(self.settings)
-        folder = subtitles_dir(self.settings, "traduzidas")
+        folder, goal = subtitles_dir(self.settings, "traduzidas"), translate.goal()
 
         def start(jobs):
             self.translated, self.ai_finished = [], set()
-            worker = TranslateWorker(jobs, folder, cfg["model"], cfg["reviewer"] or None, siblings=list(self.episodes))
+            worker = TranslateWorker(jobs, folder, cfg["model"], cfg["reviewer"] or None, siblings=list(self.episodes),
+                                     target=goal)
             self._spawn(worker, self._translate_finished, done=self._translated,
                         started_ep=lambda ep: self._ai_step(ep, "traduzindo"),
                         progress=lambda ep, f: self._ai_step(ep, "traduzindo", f),
@@ -7079,8 +7096,8 @@ class Workspace(QWidget):
         self._add_track(ep, Path(path), origin=False, sync=False)
         if len(ep.tracks) > before:
             t = ep.tracks[-1]
-            t.language = "pt-br"
-            t.title = tr("Português (Brasil) (tradução automática)")
+            t.language = self.ai.worker.target
+            t.title = tr("{0} (tradução automática)", language_name(t.language))
             self.translated.append(ep)
             if is_transcript(source):
                 source.keep = False     # a transcrição em inglês era só um passo: não vai para o vídeo
@@ -7091,11 +7108,11 @@ class Workspace(QWidget):
     def _translate_finished(self):
         self._ai_ended()
         worker = self.ai.worker
-        self.hint.setText(tr("Tradução: {0} legenda{1} em português. Confira as falas (📄) antes de processar: tradução automática pode errar "
+        self.hint.setText(tr("Tradução: {0} legenda{1} em {2}. Confira as falas (📄) antes de processar: tradução automática pode errar "
                              "gênero e nomes.",
-                             len(self.translated), plural_s(len(self.translated))))
+                             len(self.translated), plural_s(len(self.translated)), in_text(worker.target)))
         self._next_ai()
-        self._ai_notice(worker, tr("{0} legenda{1} traduzida{1} para português.", len(self.translated), plural_s(len(self.translated))))
+        self._ai_notice(worker, tr("{0} legenda{1} traduzida{1} para {2}.", len(self.translated), plural_s(len(self.translated)), in_text(worker.target)))
 
     def _ai_notice(self, worker, text: str):
         """Só avisa quando a fila acabou (não a cada etapa) e não foi a pessoa que parou."""
@@ -7776,6 +7793,7 @@ class MainWindow(QMainWindow):
         tema.links(self)
         self.apply_style()
         self.apply_appearance()
+        self.restarting = False          # a pergunta de reiniciar já avisou do que se perde
         self.look_timer = QTimer(self)               # pelo horário, e o sistema que trocou com o app forçando outro
         self.look_timer.setInterval(60_000)
         self.look_timer.timeout.connect(self.apply_appearance)
@@ -7974,6 +7992,7 @@ class MainWindow(QMainWindow):
         from .update_ui import reopen
         kind = self.update_panel.kind
         if self.close():
+            self.remember_tabs()
             reopen(kind)
 
     def resizeEvent(self, e):
@@ -8339,14 +8358,37 @@ class MainWindow(QMainWindow):
         """O idioma da interface é lido ao abrir: trocou, oferece reabrir (fechar pergunta, se há trabalho a perder)."""
         from .update_ui import reopen
         box = QMessageBox(QMessageBox.Question, APP, tr("Reiniciar o ApposoFlix para mudar o idioma?"), parent=self)
-        box.setInformativeText(tr("A lista de vídeos desta janela não é guardada."))
+        if any(ws.sources for ws in self.workspaces()):
+            box.setInformativeText(tr("As mesmas pastas e arquivos abrem de novo, mas as escolhas feitas aqui (faixas, nomes, sincronia) "
+                                      "se perdem."))
         now = box.addButton(tr("Reiniciar agora"), QMessageBox.AcceptRole)
         box.addButton(tr("Depois"), QMessageBox.RejectRole)
         box.setDefaultButton(now)
         box.exec()
-        if box.clickedButton() is now and self.close():
+        if box.clickedButton() is not now:
+            return
+        self.restarting = True                 # esta janela já avisou do que se perde: não pergunta de novo
+        closed = self.close()
+        self.restarting = False
+        if closed:
             from .updates import how_installed
+            self.remember_tabs()
             reopen(how_installed())
+
+    @staticmethod
+    def _comeback_file() -> Path:
+        return config.cache_dir() / "reabrir.json"
+
+    def remember_tabs(self):
+        """O app vai reiniciar: guarda o que está aberto em cada aba, para restore_tabs."""
+        comeback.save(self._comeback_file(), [ws.sources for ws in self.workspaces()], self.tabs.currentIndex())
+
+    def restore_tabs(self):
+        tabs, current = comeback.take(self._comeback_file())
+        for i, paths in enumerate(tabs):
+            self.ws.add_paths(paths) if i == 0 else self.new_tab(paths)
+        if tabs:
+            self.tabs.setCurrentIndex(current)
 
     def _preview_look(self, mode: tuple, accent: str, scheme: str):
         """Cores escolhidas nas Configurações, ainda sem gravar: já aparecem no app."""
@@ -8591,7 +8633,7 @@ class MainWindow(QMainWindow):
             busy.append(tr("instalando o modelo"))
         if self.update_panel is not None and self.update_panel.running():
             busy.append(tr("baixando a atualização"))
-        return confirm_loss(self, busy, self.workspaces(), tr("Parar e sair") if busy else tr("Sair sem processar"))
+        return confirm_loss(self, busy, [] if self.restarting else self.workspaces(), tr("Parar e sair") if busy else tr("Sair sem processar"))
 
     def closeEvent(self, e):
         self.settings.setValue("janela/geometria", self.saveGeometry())
@@ -8635,6 +8677,7 @@ def main():
     w.show()
     QTimer.singleShot(500, watcher.check_last_time)
     QTimer.singleShot(0, w.look_for_media)
+    w.restore_tabs()
     if len(sys.argv) > 1:
         w.ws.add_paths(sys.argv[1:])
     code = app.exec()
