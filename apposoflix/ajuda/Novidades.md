@@ -1,8 +1,13 @@
-# Novidades da versão 0.7.1
+# Novidades da versão 0.7.2
 
 As versões anteriores, com os pacotes para baixar, estão nas [releases do GitHub](https://github.com/mniceas/apposoflix/releases). Para atualizar sem sair do app: o botão **Procurar atualização**, no canto direito da barra de cima (veja [[Instalação]]).
 
 ## Nesta versão
+- **Sincronia de filmes mais rápida**: para conferir a legenda pelas falas, o app agora ouve só trechos espalhados pelo filme. Nos filmes medidos, caiu de 2 a 3 minutos para cerca de 1. Se os trechos não derem certeza, ele transcreve tudo, como antes. Veja [[Buscar e sincronizar legendas]].
+- Corrigido: medir o tamanho da compressão ao mesmo tempo que a sincronia, a transcrição ou a tradução atrasava as duas. Agora a medição espera a vez.
+- **As faixas aparecem inteiras**: quando sobra lugar vazio na lista de vídeos, ele vai para a seção das faixas. Se você arrastar a divisão, vale a sua posição.
+
+## Tradução para o inglês (0.7.1)
 - **Reiniciar abre as mesmas pastas**: ao trocar o idioma do aplicativo, e depois de atualizar da 0.7.1 em diante, as abas voltam com as pastas e os arquivos que estavam abertos. As escolhas feitas nas faixas não ficam.
 - **Tradução também para o inglês**: quem tem o inglês como primeiro idioma de legenda agora traduz e gera legendas em inglês, a partir de qualquer idioma. Para quem usa português, tudo continua igual. Veja [[Traduzir e transcrever]].
 - **Verificar com inglês em primeiro**: os botões *Gerar pelo áudio* e *Traduzir* também aparecem.

@@ -110,6 +110,8 @@ class Episode:
     @property
     def marks(self) -> list:
         """Os capítulos como vão ficar: os editados ou os do vídeo da imagem."""
+        if self.info is None:                  # arquivo que não deu para ler
+            return []
         return self.info.chapters if self.edited_marks is None else self.edited_marks
 
     @property
@@ -350,6 +352,9 @@ class SyncWorker(Worker):
                 lang = spoken_language(ep.info, audio, lambda: self.halted(ep))
             path = self.folder / f"{ep.pair.video.stem} [transcrição].{transcript_code(lang or 'und')}.srt"
             if not path.exists():
+                quick = self._by_clips(ep, t, audio, lang)
+                if quick is not None or self.halted(ep):
+                    return quick
                 doing = tr("transcrevendo para conferir a sincronia")
                 if self.whisper.locked():
                     self.step.emit(ep, tr("esperando a vez de transcrever"), -1.0)
@@ -374,6 +379,28 @@ class SyncWorker(Worker):
             if by_text is not None and (by_text.reliable or result is None or other_episode(by_text)):
                 result = by_text
         return result
+
+    def _by_clips(self, ep, t, audio, lang: str):
+        """Filme longo: ouve só 64 trechos de 30 s. None = sem certeza (ou cena cortada): aí se transcreve tudo."""
+        from . import autosync as A
+        from .transcribe import transcribe_clips
+        if (ep.info.duration or 0) < A.CLIPS_FROM or A.longer_than_video(ep.info, t):
+            return None
+        doing, starts = tr("ouvindo uns trechos para conferir a sincronia"), A.clip_starts(ep.info.duration)
+        if self.whisper.locked():
+            self.step.emit(ep, tr("esperando a vez de transcrever"), -1.0)
+        try:
+            with self.whisper:
+                if self.halted(ep):
+                    return None
+                self.step.emit(ep, doing, 0.0)
+                heard = A.HEARD.get(ep.info.path, (audio.stream, lang), lambda: transcribe_clips(
+                    ep.info, audio, starts, A.CLIP_SPAN, lambda f: self.step.emit(ep, doing, f), lambda: self.halted(ep), language=lang))
+            return A.sync_with_clips(ep.info, t, starts, heard)
+        except Exception as e:  # noqa: BLE001
+            if not self.halted(ep):
+                self.problem(e)
+            return None
 
     def _by_text(self, ep, t, path: Path, lang: str):
         """Sincronia pelo texto: traduz a transcrição (só com o modelo leve, uma vez; fica guardada) e alinha as falas que dizem
@@ -1230,6 +1257,16 @@ def others_working(me) -> bool:
 def short_tasks() -> bool:
     """O próprio app está numa das conferências curtas de quando abre os vídeos?"""
     return any(isinstance(w, (ProbeWorker, LanguageWorker, BurnedWorker, DubWorker)) and not t.isFinished() for t, w in list(_THREADS))
+
+
+def ahead_of_sizing(worker) -> bool:
+    """Trabalho que a pessoa espera e que disputaria o computador com a medição do tamanho: a medição fica para depois.
+    (Num filme 4K, medir e transcrever ao mesmo tempo atrasava os dois em minutos.)"""
+    return isinstance(worker, (SyncWorker, TranscribeWorker, TranslateWorker, ReadWorker))
+
+
+def sizing_waits() -> bool:
+    return any(ahead_of_sizing(w) and not t.isFinished() for t, w in list(_THREADS))
 
 
 class Note(QLabel):
@@ -2852,6 +2889,11 @@ class Workspace(QWidget):
         for sp in self.splitters.values():
             sp.setChildrenCollapsible(False)
             sp.setHandleWidth(8)
+        # a altura da lista e das faixas se ajusta ao que há nelas (_fit_split), a partir da divisão lembrada
+        self.split_share, self.split_state, self.split_by_hand = 0.5, None, False
+        self.split_timer = QTimer(self, singleShot=True, interval=0)
+        self.split_timer.timeout.connect(self._fit_split)
+        left.splitterMoved.connect(self._split_moved)
         self.show_info(settings.value(info_key(), not self.compact, type=bool))
         lay.addWidget(across, 1)
 
@@ -3028,6 +3070,7 @@ class Workspace(QWidget):
         for w in (self.cancel, self.peek, self.open_out):
             w.setMinimumHeight(tall)
         self.tracks.setMinimumHeight(62 if short else 110)
+        self.table.setMinimumHeight(78 if short else 0)          # o cabeçalho e um vídeo (0 = o normal da tabela)
         self._tracks_title(getattr(self, "tracks_title_text", self.tracks_box.title()))
         self._place_output(summary=narrow or short)
         self.fix_bar.set_compact(short)
@@ -3342,6 +3385,7 @@ class Workspace(QWidget):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Resize and obj is self.tracks.viewport():
             self.fit_timer.start()
+            self.split_timer.start()
         return super().eventFilter(obj, event)
 
     @staticmethod
@@ -3351,6 +3395,50 @@ class Workspace(QWidget):
             combo.addItem(text, data)
             if full != text:
                 combo.setItemData(i, full, Qt.ToolTipRole)
+
+    def _remember_split(self):
+        """A divisão escolhida (a lembrada ou a arrastada); os ajustes automáticos partem dela e não são gravados."""
+        sizes = self.splitters["lista"].sizes()
+        self.split_state = self.splitters["lista"].saveState()
+        if sum(sizes):
+            self.split_share = sizes[0] / sum(sizes)
+
+    def _split_moved(self, *_):
+        self.split_by_hand = True              # arrastou: nesta aba fica onde a pessoa deixou
+        self._remember_split()
+
+    @staticmethod
+    def _table_need(table: QTableWidget, rows: int) -> int:
+        """Altura para mostrar tantas linhas sem rolar."""
+        bar = table.horizontalScrollBar()
+        height = max((table.rowHeight(r) for r in range(min(table.rowCount(), 50))), default=table.verticalHeader().defaultSectionSize())
+        return (table.horizontalHeader().height() + rows * height + 2 * table.frameWidth()
+                + (bar.sizeHint().height() if bar.maximum() > 0 else 0))
+
+    def _fit_split(self):
+        """Faixas cortadas com lugar vazio na lista de vídeos? O vazio vai para as faixas. Com a lista cheia, as duas dividem.
+        Conta o vídeo com mais faixas da aba, para a divisão não pular a cada vídeo escolhido."""
+        split = self.splitters["lista"]
+        top, low = split.sizes()
+        total = top + low
+        if self.split_by_hand or not self.isVisible() or not total:
+            return
+        want = total - round(total * self.split_share)
+        form = self.output_form
+        if form.isVisible() and form.parent() is self.output_box:        # o que a saída já ganhou da lista (_fit_form) continua dela
+            tree = self.tree
+            extra = tree.sizeHint().height() + form.layout().verticalSpacing() if tree.text() and tree.isHidden() else 0
+            least = max(split.widget(0).minimumSizeHint().height(), 150)
+            want = max(want, min(low + form.need() + extra - form.height(), total - least))
+        rows = max((len(e.pictures) + len(e.tracks) + bool(e.marks) for e in self.episodes if e.tracks is not None), default=0)
+        if rows:
+            count = max(self.table.rowCount(), 1)
+            # todas as faixas, se todos os vídeos continuam à vista; ao menos três, se ficam três vídeos
+            for show, keep in ((rows, count), (min(rows, 3), min(count, 3))):
+                videos = max(top - self.table.height() + self._table_need(self.table, keep), split.widget(0).minimumSizeHint().height())
+                want = max(want, min(low + self._table_need(self.tracks, show) - self.tracks.height(), total - videos))
+        if abs(want - low) > 2:
+            split.setSizes([total - want, want])
 
     def _form_changed(self, grew: bool):
         self.form_grew = self.form_grew or grew
@@ -3684,7 +3772,9 @@ class Workspace(QWidget):
                 tone, text = "neutral", text + tr(". Quase não economiza: melhor não comprimir.")
             tip = tr("Pode variar uns {0}% para mais ou para menos.\n", max(5, round(error * 100))) + tip
             if missing and not self.size_trouble:
-                text += tr(" · refinando…")
+                text += tr(" · refinando…") if not sizing_waits() else ""
+        elif fit and sizing_waits():
+            text = tr("Tamanho: meço quando a tarefa em andamento terminar.")
         elif fit:
             done = self.size_book.count([ep.info for ep in fit], opt)
             text = tr("Tamanho: medindo uns trechos…") + (tr(" ({0} de {1})", done, estimate.SHOW_AT) if done and len(fit) == 1 else "")
@@ -3708,6 +3798,9 @@ class Workspace(QWidget):
             return
         if short_tasks():
             self.size_timer.start()            # o app ainda confere os vídeos: atrapalharia, e pareceria "computador ocupado"
+            return
+        if sizing_waits():
+            self._refresh_size()               # diz que espera, e tenta de novo daqui a pouco
             return
         jobs = self.size_book.missing([ep.info for ep in self._size_targets()], opt)
         if jobs:
@@ -3796,6 +3889,7 @@ class Workspace(QWidget):
             if state is not None:
                 sp.restoreState(state)
                 sp.setChildrenCollapsible(False)
+        self._remember_split()
         self._refresh_output_rows()
 
     def _split_key(self, name: str) -> str:
@@ -3807,7 +3901,7 @@ class Workspace(QWidget):
             return                             # "trocar o original" não pode virar o padrão das próximas abas
         s = self.settings
         for name, sp in self.splitters.items():
-            s.setValue(self._split_key(name), sp.saveState())
+            s.setValue(self._split_key(name), self.split_state if name == "lista" and self.split_state is not None else sp.saveState())
         for attr, key in self.SAVED:
             s.setValue(f"saida/{key}", str(getattr(self, attr).currentData()))
         if self.dir_mode in self.mode_dirs:
@@ -4066,7 +4160,8 @@ class Workspace(QWidget):
         left = self.splitters["lista"]
         room = sum(left.sizes()) or 840
         share = 0.5 if self.compact else 0.6
-        left.setSizes([round(room * share), round(room * (1 - share))])   # o painel ocupa lugar: a lista precisa de mais
+        left.setSizes([round(room * share), round(room * (1 - share))])   # o painel ocupa lugar: a lista precisa de mais…
+        self.split_share, self.split_by_hand = share, False               # …se tiver vídeos para mostrar (_fit_split)
         self.after_open = self._apply_findings
         self.load([str(p) for v, f in self.findings.items() for p in (v, *f[0].subtitles)])
 
@@ -5070,6 +5165,7 @@ class Workspace(QWidget):
             if where is not None:
                 self._scroll_tracks(where)
                 QTimer.singleShot(0, lambda w=where, e=ep: self._tracks_of is e and self._scroll_tracks(w))
+        self.split_timer.start()
         self._update_buttons()
 
     def _scroll_tracks(self, where):
@@ -6399,7 +6495,7 @@ class Workspace(QWidget):
         self._refresh_doing()
         if f == 0 and not self.main.worker.compare:
             self.hint.setText(tr("O áudio sozinho não deu certeza, então estou transcrevendo as falas para conferir. Leva de 1 a "
-                              "poucos minutos por vídeo e fica guardado: da próxima vez é rápido."))
+                              "poucos minutos por vídeo."))
 
     # barra de status: o que a aba está fazendo agora
 
@@ -6509,7 +6605,7 @@ class Workspace(QWidget):
             return
         text = self._sync_text(result).removeprefix(tr("sincronia: "))
         near = not result.segments and result.scale == 1 and abs(result.offset) < SMALL
-        if near and self.main.worker.compare and result.confidence >= 4:     # mesma regra da verificação: já estava no lugar
+        if near and self.main.worker.compare and (result.reliable or result.confidence >= 4):     # mesma regra da verificação: já estava no lugar
             result.confidence = max(result.confidence, result.threshold)
             result.offset = 0.0
             text = tr("conferida pela transcrição, já estava certa")
@@ -7573,6 +7669,10 @@ class Workspace(QWidget):
         lane.thread, lane.worker, lane.relays, lane.active = thread, worker, [], True
         lane.seen, lane.step = 0, Step("")
         running_threads()                         # esquece as que já terminaram
+        if ahead_of_sizing(worker):
+            for _t, w in _THREADS:                # em qualquer aba; o que já mediu fica guardado, e continua depois
+                if isinstance(w, SizeWorker) and not w.pace:
+                    w.stop = True
         _THREADS.append((thread, worker))
         worker.moveToThread(thread)
 

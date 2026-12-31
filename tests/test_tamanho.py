@@ -198,6 +198,37 @@ class AbaTest(unittest.TestCase):
             self.assertIn("medindo", ws.size_note.text())
             ws._stop_sizing()
 
+    def test_espera_a_transcricao_e_a_traducao(self):
+        """As duas disputavam o computador: o filme demorava minutos a mais para sincronizar."""
+        import threading
+        from apposoflix import app
+        from PySide6.QtCore import Signal
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        class Lento(app.SyncWorker):
+            finished = Signal()
+
+            def work(self):
+                gate.wait(20)
+                self.finished.emit()
+        ws, other = self.open(), self.b.workspace()
+        ws.compress.setCurrentIndex(ws.compress.findData("high"))
+        ws.size_timer.stop()
+        sizing = app.SizeWorker([], ws.options())
+        pace = app.SizeWorker([], ws.options(), pace=True)
+        with mock.patch.object(app, "_THREADS", [(mock.Mock(isFinished=lambda: False), w) for w in (sizing, pace)]):
+            other._spawn(Lento([], self.b.root))                 # em outra aba também vale
+            self.assertTrue(sizing.stop, "a medição que já rodava para")
+            self.assertFalse(pace.stop, "a do ritmo é curta e não recomeça sozinha")
+            ws._measure_size()
+            self.assertEqual(self.asked, [])
+            self.assertIn("quando a tarefa em andamento terminar", ws.size_note.text())
+            self.assertTrue(ws.size_timer.isActive(), "tenta de novo sozinho")
+            gate.set()
+            self.b.wait(lambda: self.asked and not ws.sizing.running() and not ws.size_timer.isActive(), 15, "a estimativa depois")
+        self.assertNotIn("quando a tarefa", ws.size_note.text())
+
     def test_recados_nao_espremem_o_exemplo_das_pastas(self):
         ws = self.open()
         ws.resize(1650, 900)

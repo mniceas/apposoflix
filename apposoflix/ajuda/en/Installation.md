@@ -7,13 +7,13 @@ flatpak install --user --from https://mniceas.github.io/apposoflix-flatpak/Appos
 ```
 This way your system's store (such as Discover) shows the logo and the version numbers. If you prefer to download the release file:
 ```
-flatpak install --user ApposoFlix-0.7.1.flatpak
+flatpak install --user ApposoFlix-0.7.2.flatpak
 ```
 The Flatpak can see your home folder, `/mnt`, `/media` and `/run/media`. Videos anywhere else are invisible to it.
 
 ## RPM (Fedora)
 ```
-sudo dnf install ./apposoflix-0.7.1-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
+sudo dnf install ./apposoflix-0.7.2-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
 ```
 The second package, `apposoflix-whisper`, is optional: it is only needed to **generate subtitles from the audio**. Everything else works without it.
 

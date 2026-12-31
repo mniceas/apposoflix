@@ -60,6 +60,8 @@ OTHER_EPISODE = 4.5
 def other_episode(r: "SyncResult") -> bool:
     if r.reference.startswith(BY_TEXT):
         return r.confidence < TEXT_OTHER
+    if r.reference == CLIPS_REFERENCE:         # outra medida, e só existe quando deu certeza
+        return False
     return (not r.segments and r.reference.startswith(tr("transcrição")) and r.confidence < OTHER_EPISODE)
 
 
@@ -67,7 +69,7 @@ class SyncError(RuntimeError):
     pass
 
 
-_SIGNALS, _CUES = Memo(12), Memo(60)
+_SIGNALS, _CUES, HEARD = Memo(12), Memo(60), Memo(8)      # HEARD: falas ouvidas em trechos (sync_with_clips)
 _DECODERS = threading.BoundedSemaphore(max(2, (os.cpu_count() or 4) // 2))     # ffmpeg ao mesmo tempo, no app todo
 PART = 480          # o áudio é lido em pedaços de pelo menos 8 min, ao mesmo tempo (o decodificador usa um núcleo só)
 
@@ -420,6 +422,90 @@ def sync_with_transcript(info: MediaInfo, target: Track, transcript: Track,
     offset, scale, conf = find_offset(cue_signal(ref_cues, length), cues)
     plain = SyncResult(offset, scale, conf, tr("transcrição do áudio (falas achadas pelo whisper)"), TRANSCRIPT_THRESHOLD)
     return _with_pieces(info, target, plain, ref_cues, transcript, 0.5, ffmpeg)
+
+
+# ---------------------------------------------------------------- só uns trechos do áudio (filme longo)
+
+# Ouvir 64 trechos de 30 s basta para achar o ajuste de um filme (28 vídeos reais, build/estudos/amostra). O encaixe
+# (correlação das falas ouvidas com as da legenda, 0 a 1) separa bem a legenda certa (≥ 0,28) da de outro vídeo (≤ 0,14).
+CLIPS, CLIP_SPAN = 64, 30.0
+CLIPS_FROM = 75 * 60      # vídeo mais curto que isto: a transcrição inteira leva quase o mesmo tempo
+CLIPS_THRESHOLD = 0.3
+CLIPS_ODD = 1.0           # quanto um começo, meio ou fim do vídeo pode preferir outro lugar: acima disto, há cena a mais ou a menos
+_ODD_REACH = 100          # segundos em volta do ajuste onde essa parte é procurada
+_ODD_CUES = 15            # falas ouvidas que uma parte precisa ter para opinar
+_ODD_STEP = 5             # centésimos de segundo
+CLIPS_REFERENCE = tr("transcrição de trechos do áudio")
+
+
+def clip_starts(duration: float) -> list[float]:
+    """Onde começa cada trecho: espalhados por igual, sem a abertura e os créditos."""
+    a, b = 0.06 * duration, 0.90 * duration
+    step = (b - a) / CLIPS
+    return [a + k * step + (step - CLIP_SPAN) / 2 for k in range(CLIPS)]
+
+
+def sync_with_clips(info: MediaInfo, target: Track, starts: list[float], heard: list[list[tuple[float, float]]],
+                    ffmpeg: str = "ffmpeg") -> SyncResult | None:
+    """Ajuste único pelas falas ouvidas só em alguns trechos. None = não dá para ter certeza (poucas falas, legenda de outro
+    vídeo, ou uma parte do vídeo que encaixa em outro ponto: cena cortada) e é preciso ouvir tudo."""
+    cues = track_cues(info, target, ffmpeg)
+    length = int(max(info.duration, max((b for _, b in cues), default=0)) * RATE) + 1
+    ref, listened = cue_signal([c for clip in heard for c in clip], length), np.zeros(length, dtype=bool)
+    for at in starts:
+        listened[int(at * RATE):int((at + CLIP_SPAN) * RATE)] = True
+    if not ref[listened].any():
+        return None
+    ref[listened] -= ref[listened].mean()          # fora dos trechos não se sabe: zero, nem fala nem silêncio
+    ref[~listened] = 0.0
+    offset, scale, _ = find_offset(ref, cues)
+    if 0 < abs(scale - 1) < 0.002:                 # 24 × 23,976: 7 s em 2 h, igual a uma cena de 6 s a mais espalhada pelo filme
+        return None
+    curves = [c for at, clip in zip(starts, heard) if (c := _clip_curve(at, clip, cues, offset, scale)) is not None]
+    if len(curves) < 8 or curves[0][0] > 0.2 * info.duration or curves[-1][0] < 0.75 * info.duration:
+        return None
+    near = _ODD_REACH * RATE // _ODD_STEP          # posição do ajuste nas curvas
+    corr, power = np.cumsum([c[1] for c in curves], axis=0), np.cumsum([c[3] for c in curves], axis=0)
+    energy, said = np.cumsum([c[2] for c in curves]), np.concatenate([[0], np.cumsum([c[4] for c in curves])])
+
+    def match(i: int, j: int) -> tuple[int, float, float]:
+        """Trechos i a j−1 juntos: (melhor lugar, encaixe ali, encaixe no ajuste)."""
+        c, e, v = (x[j - 1] - (x[i - 1] if i else 0) for x in (corr, energy, power))
+        r = c / np.sqrt(e * np.maximum(v, e * 0.3))
+        k = int(np.argmax(r))
+        return k - near, float(r[k]), float(r[near - 16:near + 17].max())
+
+    n = len(curves)
+    _, _, fit = match(0, n)
+    parts = [(0, j) for j in range(2, n) if said[j] >= _ODD_CUES] + \
+            [(i, n) for i in range(1, n - 1) if said[n] - said[i] >= _ODD_CUES] + \
+            [(i, j) for i in range(1, n - 1)
+             for j in [next((j for j in range(i + 2, n) if said[j] - said[i] >= 2 * _ODD_CUES), 0)] if j]
+    for i, j in parts:
+        lag, best, here = match(i, j)
+        if abs(lag) > 16 and (best - here) * np.sqrt(said[j] - said[i]) > CLIPS_ODD:
+            return None
+    return SyncResult(offset, scale, fit, CLIPS_REFERENCE, CLIPS_THRESHOLD) if fit >= CLIPS_THRESHOLD else None
+
+
+def _clip_curve(at: float, clip, cues, offset: float, scale: float):
+    """(começo, correlação a cada deslocamento, energia do que se ouviu, energia da legenda, falas) de um trecho;
+    None = quase sem fala. Fala de 20 s é invenção do whisper, e uma só num trecho costuma ser também."""
+    clip = [(a - at, min(b, a + 7) - at) for a, b in clip]
+    if len(clip) < 2:
+        return None
+    n, reach = int(CLIP_SPAN * RATE), _ODD_REACH * RATE
+    x = cue_signal(clip, n)
+    x -= x.mean()
+    energy = float((x * x).sum())
+    if energy < 100:
+        return None
+    y = cue_signal([(a * scale + offset - at + _ODD_REACH, b * scale + offset - at + _ODD_REACH) for a, b in cues], n + 2 * reach)
+    size = _fft_size(2 * n + 2 * reach)
+    corr = np.fft.irfft(np.conj(np.fft.rfft(x, size)) * np.fft.rfft(y, size), size)[:2 * reach + 1]
+    total = np.concatenate([[0], np.cumsum(y, dtype=np.float64)])
+    share = (total[n:n + 2 * reach + 1] - total[:2 * reach + 1]) / n
+    return at, corr[::_ODD_STEP], energy, (n * share * (1 - share))[::_ODD_STEP], len(clip)
 
 
 # ---------------------------------------------------------------- cenas cortadas (sincronia por trechos)

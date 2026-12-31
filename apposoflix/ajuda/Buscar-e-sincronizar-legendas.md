@@ -15,7 +15,7 @@ As legendas que entram são comparadas com as falas do áudio ou com outra legen
 - legenda feita para outra taxa de quadros (25 × 23,976 fps);
 - **legenda de outra versão do vídeo** (estendida, da TV, com cenas cortadas): cada trecho recebe um ajuste e as falas das cenas que faltam saem.
 
-Costuma levar alguns segundos. Quando o áudio sozinho não dá certeza, *Auto* e a busca de legendas transcrevem as falas para conferir, o que leva de 1 a poucos minutos por vídeo. O *Status* mostra a etapa, a porcentagem e quanto falta; *Parar* deixa a legenda como estava.
+Costuma levar alguns segundos. Quando o áudio sozinho não dá certeza, *Auto* e a busca de legendas transcrevem as falas para conferir, o que leva de 1 a poucos minutos por vídeo. Em filmes (mais de 1h15), o app ouve primeiro 64 trechos de meio minuto, o que leva cerca de 1 minuto, e só transcreve o resto se eles não derem certeza ou se parecer que falta ou sobra uma cena. O *Status* mostra a etapa, a porcentagem e quanto falta; *Parar* deixa a legenda como estava.
 
 Ela só é aplicada quando há certeza. Na dúvida, o app não mexe e avisa na coluna *Status*.
 

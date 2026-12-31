@@ -296,6 +296,56 @@ def transcribe(info: MediaInfo, audio: Track, dest: Path, progress=None, should_
     return dest
 
 
+def transcribe_clips(info: MediaInfo, audio: Track, starts: list[float], span: float, progress=None, should_stop=lambda: False,
+                     whisper: Path | None = None, model: Path | None = None, language: str = "") -> list[list[tuple[float, float]]]:
+    """Tempos das falas (no tempo do vídeo) em trechos curtos do áudio, sem ouvir o resto: uma lista por trecho.
+    Uma chamada só do whisper, com um arquivo por trecho (o modelo carrega uma vez)."""
+    from concurrent.futures import ThreadPoolExecutor
+    whisper, model = whisper or find_whisper(), model or find_model()
+    if whisper is None or model is None:
+        raise TranscribeError(tr("o whisper.cpp ou o modelo de transcrição não está instalado"))
+    lang = WHISPER_LANG.get(language or audio.language, "auto")
+    af = "pan=mono|c0=FC," if audio.channels >= 6 else ""
+    with tempfile.TemporaryDirectory(prefix="apposoflix-trechos-") as d:
+        files = [Path(d) / f"{i:03}.wav" for i in range(len(starts))]
+
+        def cut(i):
+            if not should_stop():
+                subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", f"{starts[i]:.3f}", "-t", f"{span:g}", "-i",
+                                str(info.path), "-map", f"0:{audio.stream}", "-af", af + "aresample=16000", "-ac", "1",
+                                "-c:a", "pcm_s16le", str(files[i])], capture_output=True)
+        with ThreadPoolExecutor(6) as pool:
+            list(pool.map(cut, range(len(starts))))
+        ready = [f for f in files if f.exists() and f.stat().st_size > 1000]
+        if should_stop():
+            raise TranscribeError("cancelado")
+        if len(ready) < len(files) / 2:
+            raise TranscribeError(tr("não deu para extrair o áudio"))
+        cmd = [str(whisper), "-m", str(model)] + [x for f in ready for x in ("-f", str(f))] + \
+              ["-l", lang, "-osrt", "-ml", "60", "-sow", "-mc", "0", "-np"]
+        with open(Path(d) / "erros.txt", "w+") as errors, subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=errors) as proc:
+            while proc.poll() is None:
+                try:
+                    proc.wait(0.25)
+                except subprocess.TimeoutExpired:
+                    pass
+                if should_stop():
+                    proc.terminate()
+                    proc.wait(10)
+                    raise TranscribeError("cancelado")
+                if progress:
+                    progress(sum(1 for _ in Path(d).glob("*.srt")) / len(ready))
+            if proc.returncode != 0:
+                errors.seek(0)
+                raise TranscribeError(tr("o whisper.cpp falhou: ") + errors.read()[-300:].strip())
+        heard = []
+        for at, f in zip(starts, files):
+            srt = Path(f"{f}.srt")
+            cues = clean(parse_srt(srt.read_text(encoding="utf-8", errors="replace"))) if srt.exists() else []
+            heard.append([(at + c.start, at + min(c.end, span)) for c in cues if c.start < span])
+        return heard
+
+
 def subtitle_cues(info: MediaInfo, track: Track, progress=None, should_stop=lambda: False) -> list[Cue]:
     """Falas (com texto) de uma legenda, de arquivo ou de dentro do vídeo. A de imagem (PGS) passa por OCR."""
     from .ocr import is_pgs, ocr_track

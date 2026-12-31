@@ -15,7 +15,7 @@ Subtitles that join the videos are compared with the speech in the audio or with
 - a subtitle made for another frame rate (25 × 23.976 fps);
 - **a subtitle from another version of the video** (extended, TV, with cut scenes): each part gets its own adjustment and the lines of missing scenes are removed.
 
-It usually takes a few seconds. When the audio alone is not certain, *Auto* and the subtitle search transcribe the speech to check, which takes one to a few minutes per video. *Status* shows the step, the percentage and how much is left; *Stop* leaves the subtitle as it was.
+It usually takes a few seconds. When the audio alone is not certain, *Auto* and the subtitle search transcribe the speech to check, which takes one to a few minutes per video. In films (over 1 h 15 min), the app first listens to 64 half-minute parts, which takes about 1 minute, and only transcribes the rest if they are not certain or if a scene seems to be missing or extra. *Status* shows the step, the percentage and how much is left; *Stop* leaves the subtitle as it was.
 
 The adjustment is only applied when it is certain. If in doubt, the app does nothing and says so in the *Status* column.
 

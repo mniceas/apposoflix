@@ -7,13 +7,13 @@ flatpak install --user --from https://mniceas.github.io/apposoflix-flatpak/Appos
 ```
 Assim, a loja do sistema (como o Discover) mostra a logo e o número das versões. Se preferir baixar o arquivo da release:
 ```
-flatpak install --user ApposoFlix-0.7.1.flatpak
+flatpak install --user ApposoFlix-0.7.2.flatpak
 ```
 O Flatpak enxerga a sua pasta pessoal, `/mnt`, `/media` e `/run/media`. Vídeos em outros lugares não aparecem para ele.
 
 ## RPM (Fedora)
 ```
-sudo dnf install ./apposoflix-0.7.1-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
+sudo dnf install ./apposoflix-0.7.2-1.fc45.noarch.rpm ./apposoflix-whisper-1.9.6-1.fc45.x86_64.rpm
 ```
 O segundo pacote, `apposoflix-whisper`, é opcional: só serve para **gerar legenda pelo áudio**. Sem ele, o resto funciona igual.
 

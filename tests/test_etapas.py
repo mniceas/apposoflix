@@ -113,6 +113,19 @@ class SincroniaMostraTest(unittest.TestCase):
         self.assertTrue(self.ws.total.isHidden() and self.ws.doing.isHidden())
         self.assertFalse(self.ws.steps)
 
+    def test_pelos_trechos_a_legenda_certa_nao_ganha_ajuste(self):
+        """A nota dos trechos vai de 0 a 1: não pode ser comparada com os números da transcrição inteira."""
+        from types import SimpleNamespace
+        from apposoflix.autosync import CLIPS_REFERENCE, CLIPS_THRESHOLD
+        t = self.ep.tracks[-1]
+        with mock.patch.object(self.ws.main, "worker", SimpleNamespace(compare=True, stop=False)):
+            self.ws.sync_results = []
+            self.ws._synced(self.ep, t, SyncResult(0.12, 1.0, 0.53, CLIPS_REFERENCE, CLIPS_THRESHOLD), "")
+            self.assertEqual(t.offset, 0.0)
+            self.assertIn("já estava certa", self.ep.status)
+            self.ws._synced(self.ep, t, SyncResult(-7.2, 1.0, 0.53, CLIPS_REFERENCE, CLIPS_THRESHOLD), "")
+            self.assertEqual(t.offset, -7.2)
+
     def test_parar_nao_pergunta_nem_aplica(self):
         from apposoflix.dialogos import MessageBox as QMessageBox
         self.run_sync()
